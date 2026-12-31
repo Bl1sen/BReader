@@ -1,0 +1,105 @@
+//! Line icons on a 20 × 20 grid, written like SVG paths. Knows only straight lines.
+
+use eframe::egui::{Color32, Painter, Pos2, Rect, Stroke, epaint::PathShape, vec2};
+
+pub const BACK: &str = "M12 4l-6 6 6 6";
+pub const FORWARD: &str = "M8 4l6 6-6 6";
+pub const FOLDER: &str = "M2.5 5h5l2 2h8v9h-15z";
+pub const FILE: &str = "M5 2.5h6l4 4v11h-10zM11 2.5v4h4";
+pub const ONE: &str = "M5 3h10v14h-10z";
+pub const TWO: &str = "M2 4h8v12h-8zM10 4h8v12h-8z";
+pub const STRIP: &str = "M6 1v18M14 1v18M6 7h8M6 13h8";
+pub const SHIFT: &str = "M2 5h5v10h-5zM13 5h5v10h-5zM8.5 10h3M10 8.5l1.5 1.5-1.5 1.5";
+pub const CROP: &str = "M5 1v14h14M1 5h14v14";
+pub const LENS: &str =
+    "M8.5 3l3.9 1.6 1.6 3.9-1.6 3.9-3.9 1.6-3.9-1.6-1.6-3.9 1.6-3.9zM12.6 12.6l5 5M8.5 6v5M6 8.5h5";
+pub const TUNE: &str = "M3 5h14M3 10h14M3 15h14M7 3v4M13 8v4M8 13v4";
+pub const HIDE: &str = "M3 7v-4h4M13 3h4v4M17 13v4h-4M7 17h-4v-4";
+pub const KEYS: &str = "M2 5h16v10h-16zM5 8h1M9.5 8h1M14 8h1M6 12h8";
+pub const PAUSE: &str = "M7 4v12M13 4v12";
+pub const DOWN: &str = "M10 3v13M5 11l5 5 5-5";
+
+pub fn draw(painter: &Painter, icon: &str, area: Rect, color: Color32) {
+    let scale = area.width() / 20.0;
+    let stroke = Stroke::new(1.7 * scale, color);
+    for (points, closed) in lines(icon) {
+        let points: Vec<Pos2> = points
+            .into_iter()
+            .map(|(x, y)| area.min + vec2(x, y) * scale)
+            .collect();
+        painter.add(if closed {
+            PathShape::closed_line(points, stroke)
+        } else {
+            PathShape::line(points, stroke)
+        });
+    }
+}
+
+type Line = (Vec<(f32, f32)>, bool);
+
+fn lines(path: &str) -> Vec<Line> {
+    let mut lines: Vec<Line> = Vec::new();
+    let mut at = (0.0, 0.0);
+    let mut rest = path;
+    while let Some(command) = rest.chars().next() {
+        rest = &rest[1..];
+        let end = rest.find(char::is_alphabetic).unwrap_or(rest.len());
+        let numbers = numbers(&rest[..end]);
+        rest = &rest[end..];
+        match command {
+            'M' => {
+                at = (numbers[0], numbers[1]);
+                lines.push((vec![at], false));
+                continue;
+            }
+            'z' => {
+                if let Some(line) = lines.last_mut() {
+                    line.1 = true;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let steps: Vec<(f32, f32)> = match command {
+            'h' => numbers.iter().map(|&x| (x, 0.0)).collect(),
+            'v' => numbers.iter().map(|&y| (0.0, y)).collect(),
+            _ => numbers
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| (p[0], p[1]))
+                .collect(),
+        };
+        for (x, y) in steps {
+            at = (at.0 + x, at.1 + y);
+            if let Some(line) = lines.last_mut() {
+                line.0.push(at);
+            }
+        }
+    }
+    lines
+}
+
+/// "6-6 6" is three numbers: a minus sign also begins a new one.
+fn numbers(text: &str) -> Vec<f32> {
+    text.replace('-', " -")
+        .split_whitespace()
+        .filter_map(|n| n.parse().ok())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_are_understood() {
+        assert_eq!(
+            lines("M12 4l-6 6 6-6M1 1h2v3z"),
+            [
+                (vec![(12.0, 4.0), (6.0, 10.0), (12.0, 4.0)], false),
+                (vec![(1.0, 1.0), (3.0, 1.0), (3.0, 4.0)], true)
+            ]
+        );
+    }
+}

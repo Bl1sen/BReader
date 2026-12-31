@@ -1,0 +1,36 @@
+[package]
+name = "manga-reader"
+version = "0.1.0"
+edition = "2024"
+description = "A manga and webtoon reader for PC"
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+eframe = "0.38.1"
+fast_image_resize = "6.2.0"
+hayro = "0.10.0"
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+quick-xml = "0.43.0"
+rfd = "0.18.0"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.158"
+sevenz-rust2 = { version = "0.30.0", default-features = false, features = ["aes256", "bzip2", "deflate", "ppmd", "util"] }
+tempfile = "3.27.0"
+unrar = "0.5.8"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+egui_kittest = { version = "0.38.1", features = ["eframe", "wgpu"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.34"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# The default panic mode stays: a damaged picture must not close the app.
+[profile.release]
+lto = "thin"
+strip = true
