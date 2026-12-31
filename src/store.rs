@@ -1,6 +1,6 @@
 //! Settings and reading progress, in one SQLite file.
 
-use crate::{book::Direction, pairing::Fixes, picture::Scaling};
+use crate::{book::Direction, pairing::Fixes, picture::Scaling, shelf::Found};
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-const VERSION: i32 = 1;
+const VERSION: i32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Layout {
@@ -34,6 +34,13 @@ pub enum Behind {
     Paper,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Sort {
+    LastRead,
+    Title,
+    Added,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -52,6 +59,11 @@ pub struct Settings {
     pub strip_width: f32,
     /// From 1 to 10.
     pub scroll_speed: f32,
+    /// The window takes its colours from the cover.
+    pub follow: bool,
+    /// Points from the left to the right of a cover in the library.
+    pub cover_size: f32,
+    pub sort: Sort,
     /// Shortcuts that differ from the usual ones, as action and key names.
     pub keys: BTreeMap<String, String>,
 }
@@ -71,6 +83,9 @@ impl Default for Settings {
             warmth: 0.0,
             strip_width: 62.0,
             scroll_speed: 3.0,
+            follow: true,
+            cover_size: 180.0,
+            sort: Sort::LastRead,
             keys: BTreeMap::new(),
         }
     }
@@ -90,6 +105,44 @@ pub struct Progress {
     pub layout: Option<Layout>,
     pub direction: Option<Direction>,
     pub fixes: Fixes,
+}
+
+/// What opening a book tells about it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Details {
+    pub pages: usize,
+    pub accent: Option<[u8; 3]>,
+}
+
+/// A book in the library.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Volume {
+    pub id: String,
+    pub label: String,
+    pub added_at: i64,
+    pub pages: Option<usize>,
+    pub accent: Option<[u8; 3]>,
+    /// Why it cannot be opened.
+    pub problem: Option<String>,
+    pub progress: Option<Progress>,
+    /// In milliseconds since 1970, or 0.
+    pub read_at: i64,
+}
+
+pub struct Row {
+    pub folder: i64,
+    pub series: String,
+    pub series_title: String,
+    pub volume: Volume,
+}
+
+/// One stretch of reading, for the statistics.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sitting {
+    /// In milliseconds since 1970.
+    pub started_at: i64,
+    pub time: Duration,
+    pub pages: usize,
 }
 
 pub struct Store {
@@ -116,6 +169,7 @@ impl Store {
 
     fn prepare(mut db: Connection) -> Result<Self> {
         db.busy_timeout(Duration::from_secs(5))?;
+        db.pragma_update(None, "foreign_keys", "ON")?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         // With WAL this can lose the last page turn in a power cut, but never damages the file.
         db.pragma_update(None, "synchronous", "NORMAL")?;
@@ -133,6 +187,35 @@ impl Store {
                      read_at INTEGER NOT NULL
                  ) WITHOUT ROWID;
                  CREATE INDEX books_by_time ON books(read_at DESC);",
+            )?;
+        }
+        if version < 2 {
+            change.execute_batch(
+                "CREATE TABLE folders(
+                     number INTEGER PRIMARY KEY AUTOINCREMENT,
+                     path TEXT NOT NULL UNIQUE COLLATE NOCASE
+                 );
+                 CREATE TABLE volumes(
+                     id TEXT PRIMARY KEY COLLATE NOCASE,
+                     folder INTEGER NOT NULL REFERENCES folders(number) ON DELETE CASCADE,
+                     series TEXT NOT NULL,
+                     series_title TEXT NOT NULL,
+                     label TEXT NOT NULL,
+                     stamp INTEGER NOT NULL,
+                     added_at INTEGER NOT NULL,
+                     -- Known once the book has been opened.
+                     pages INTEGER,
+                     accent INTEGER,
+                     problem TEXT
+                 ) WITHOUT ROWID;
+                 CREATE INDEX volumes_by_folder ON volumes(folder);
+                 CREATE TABLE sittings(
+                     started_at INTEGER NOT NULL,
+                     id TEXT NOT NULL COLLATE NOCASE,
+                     seconds INTEGER NOT NULL,
+                     pages INTEGER NOT NULL,
+                     PRIMARY KEY(started_at, id)
+                 ) WITHOUT ROWID;",
             )?;
         }
         change.pragma_update(None, "user_version", VERSION)?;
@@ -176,11 +259,215 @@ impl Store {
         Ok(())
     }
 
-    /// The books read last, newest first.
-    pub fn recent(&self, most: usize) -> Result<Vec<(String, Progress)>> {
+    pub fn folders(&self) -> Result<Vec<(i64, PathBuf)>> {
         let mut query = self
             .db
-            .prepare_cached("SELECT id, progress FROM books ORDER BY read_at DESC LIMIT ?1")?;
+            .prepare_cached("SELECT number, path FROM folders ORDER BY path")?;
+        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?.into())))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Adds a library folder. One that lies inside it is replaced; its books are found again.
+    pub fn add_folder(&mut self, path: &Path) -> Result<()> {
+        let inside = |inner: &Path, outer: &Path| {
+            let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+            lower(inner).starts_with(lower(outer))
+        };
+        let folders = self.folders()?;
+        if let Some((_, outer)) = folders.iter().find(|(_, old)| inside(path, old)) {
+            bail!("{} is already in your library", outer.display());
+        }
+        let change = self.db.transaction()?;
+        change.execute(
+            "INSERT INTO folders(path) VALUES(?1)",
+            [path.to_string_lossy()],
+        )?;
+        let number = change.last_insert_rowid();
+        for (old, _) in folders.iter().filter(|(_, old)| inside(old, path)) {
+            // Keeps when they were added.
+            change.execute(
+                "UPDATE volumes SET folder = ?1 WHERE folder = ?2",
+                [number, *old],
+            )?;
+            change.execute("DELETE FROM folders WHERE number = ?1", [old])?;
+        }
+        change.commit()?;
+        Ok(())
+    }
+
+    /// Takes a folder out of the library. Reading progress stays, and so do the files.
+    pub fn remove_folder(&self, number: i64) -> Result<()> {
+        self.db
+            .execute("DELETE FROM folders WHERE number = ?1", [number])?;
+        Ok(())
+    }
+
+    /// Stores what a folder holds now, and forgets what is gone from it.
+    pub fn save_found(&mut self, folder: i64, found: &[Found]) -> Result<()> {
+        let change = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let there: bool = change.query_row(
+            "SELECT EXISTS(SELECT 1 FROM folders WHERE number = ?1)",
+            [folder],
+            |r| r.get(0),
+        )?;
+        if !there {
+            // Removed while it was being looked through.
+            return Ok(());
+        }
+        change.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS seen(id TEXT PRIMARY KEY COLLATE NOCASE) WITHOUT ROWID;
+             DELETE FROM seen;",
+        )?;
+        {
+            let mut see = change.prepare_cached("INSERT OR IGNORE INTO seen VALUES(?1)")?;
+            // Problems are cleared, so that such books are tried again.
+            let mut save = change.prepare_cached(
+                "INSERT INTO volumes(id, folder, series, series_title, label, stamp, added_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, unixepoch())
+                 ON CONFLICT(id) DO UPDATE SET
+                     folder = excluded.folder,
+                     series = excluded.series,
+                     series_title = excluded.series_title,
+                     label = excluded.label,
+                     pages = CASE WHEN stamp = excluded.stamp THEN pages END,
+                     problem = NULL,
+                     stamp = excluded.stamp",
+            )?;
+            for book in found {
+                see.execute([&book.id])?;
+                save.execute(params![
+                    book.id,
+                    folder,
+                    book.series,
+                    book.series_title,
+                    book.label,
+                    book.stamp
+                ])?;
+            }
+        }
+        change.execute(
+            "DELETE FROM volumes WHERE folder = ?1 AND id NOT IN (SELECT id FROM seen)",
+            [folder],
+        )?;
+        change.commit()?;
+        Ok(())
+    }
+
+    /// Stores what was learned by opening these books: pages and colour, or why they do not open.
+    pub fn save_details(&mut self, all: &[(String, Result<Details, String>)]) -> Result<()> {
+        let change = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for (id, details) in all {
+            match details {
+                Ok(Details { pages, accent }) => {
+                    let accent = accent.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b]));
+                    change.execute(
+                        "UPDATE volumes SET pages = ?2, accent = ?3, problem = NULL WHERE id = ?1",
+                        params![id, *pages as i64, accent],
+                    )?
+                }
+                Err(why) => change.execute(
+                    "UPDATE volumes SET problem = ?2 WHERE id = ?1",
+                    params![id, why],
+                )?,
+            };
+        }
+        change.commit()?;
+        Ok(())
+    }
+
+    /// Every book in the library with its progress, in no particular order.
+    pub fn volumes(&self) -> Result<Vec<Row>> {
+        let mut query = self.db.prepare_cached(
+            "SELECT v.id, v.folder, v.series, v.series_title, v.label, v.added_at, v.pages,
+                    v.accent, v.problem, b.progress, coalesce(b.read_at, 0)
+             FROM volumes v LEFT JOIN books b ON b.id = v.id",
+        )?;
+        let rows = query.query_map([], |r| {
+            let accent: Option<u32> = r.get(7)?;
+            let progress: Option<String> = r.get(9)?;
+            Ok(Row {
+                folder: r.get(1)?,
+                series: r.get(2)?,
+                series_title: r.get(3)?,
+                volume: Volume {
+                    id: r.get(0)?,
+                    label: r.get(4)?,
+                    added_at: r.get(5)?,
+                    pages: r.get::<_, Option<i64>>(6)?.map(|n| n as usize),
+                    accent: accent.map(|c| {
+                        let [_, r, g, b] = c.to_be_bytes();
+                        [r, g, b]
+                    }),
+                    problem: r.get(8)?,
+                    progress: progress.and_then(|p| serde_json::from_str(&p).ok()),
+                    read_at: r.get(10)?,
+                },
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Marks books as read or unread. What was chosen for them, such as the layout, stays.
+    pub fn mark(&mut self, volumes: &[Volume], read: bool) -> Result<()> {
+        let change = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for volume in volumes {
+            let old: Option<String> = change
+                .query_row(
+                    "SELECT progress FROM books WHERE id = ?1",
+                    [&volume.id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let known = old.is_some();
+            let mut progress: Progress = old
+                .and_then(|p| serde_json::from_str(&p).ok())
+                .unwrap_or_default();
+            if progress.finished == read && known == read {
+                continue;
+            }
+            progress.finished = read;
+            progress.page = 0;
+            progress.within = 0.0;
+            if progress.title.is_empty() {
+                progress.title.clone_from(&volume.label);
+            }
+            progress.pages = progress.pages.max(volume.pages.unwrap_or(1));
+            // Marking is not reading, so the time read last does not change.
+            change.execute(
+                "INSERT INTO books VALUES(?1, ?2, 0)
+                 ON CONFLICT(id) DO UPDATE SET progress = excluded.progress,
+                     read_at = CASE WHEN ?3 THEN read_at ELSE 0 END",
+                params![volume.id, serde_json::to_string(&progress)?, read],
+            )?;
+        }
+        change.commit()?;
+        Ok(())
+    }
+
+    /// Stores one sitting with a book. Saving the same one again replaces it.
+    pub fn save_sitting(&self, id: &str, sitting: &Sitting) -> Result<()> {
+        self.db
+            .prepare_cached("INSERT OR REPLACE INTO sittings VALUES(?1, ?2, ?3, ?4)")?
+            .execute(params![
+                sitting.started_at,
+                id,
+                sitting.time.as_secs() as i64,
+                sitting.pages as i64
+            ])?;
+        Ok(())
+    }
+
+    /// The books read last, newest first.
+    pub fn recent(&self, most: usize) -> Result<Vec<(String, Progress)>> {
+        let mut query = self.db.prepare_cached(
+            "SELECT id, progress FROM books WHERE read_at > 0 ORDER BY read_at DESC LIMIT ?1",
+        )?;
         let rows = query.query_map([most as i64], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })?;
@@ -241,6 +528,128 @@ mod tests {
         );
         store.save_progress(r"d:\manga\A.cbz", &progress).unwrap();
         assert_eq!(store.recent(10).unwrap().len(), 1);
+    }
+
+    fn found(id: &str, stamp: i64) -> Found {
+        Found {
+            id: id.into(),
+            series: "s".into(),
+            series_title: "S".into(),
+            label: id.into(),
+            stamp,
+        }
+    }
+
+    fn known(store: &Store) -> Vec<(String, Option<usize>)> {
+        let mut all: Vec<_> = store
+            .volumes()
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.volume.id, r.volume.pages))
+            .collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn a_library_folder_is_kept_up_to_date() {
+        let mut store = Store::in_memory();
+        store.add_folder(Path::new("/manga/a")).unwrap();
+        let folder = store.folders().unwrap()[0].0;
+        store
+            .save_found(folder, &[found("1", 1), found("2", 1)])
+            .unwrap();
+        let details = Details {
+            pages: 9,
+            accent: Some([255, 1, 2]),
+        };
+        store
+            .save_details(&[
+                ("1".into(), Ok(details)),
+                ("2".into(), Ok(details)),
+                // Not in the library any more.
+                ("3".into(), Ok(details)),
+            ])
+            .unwrap();
+        let volumes = store.volumes().unwrap();
+        assert_eq!(volumes.len(), 2);
+        assert_eq!(volumes[0].volume.accent, Some([255, 1, 2]));
+        // One changed, one is gone, one is new.
+        store
+            .save_found(folder, &[found("1", 2), found("4", 1)])
+            .unwrap();
+        assert_eq!(known(&store), [("1".into(), None), ("4".into(), None)]);
+
+        // A folder inside is refused, and one around it takes its place.
+        assert!(store.add_folder(Path::new("/Manga/A/b")).is_err());
+        store.add_folder(Path::new("/manga/ab")).unwrap();
+        store.add_folder(Path::new("/manga")).unwrap();
+        assert_eq!(store.folders().unwrap().len(), 1);
+        assert_eq!(known(&store).len(), 2);
+
+        // Removed while it was being looked through.
+        let folder = store.folders().unwrap()[0].0;
+        store.remove_folder(folder).unwrap();
+        store.save_found(folder, &[found("1", 2)]).unwrap();
+        assert!(known(&store).is_empty());
+    }
+
+    #[test]
+    fn marking_keeps_what_was_chosen_for_a_book() {
+        let mut store = Store::in_memory();
+        store.add_folder(Path::new("/manga")).unwrap();
+        store
+            .save_found(1, &[found("1", 1), found("2", 1)])
+            .unwrap();
+        let begun = Progress {
+            page: 5,
+            pages: 9,
+            layout: Some(Layout::Single),
+            ..Default::default()
+        };
+        store.save_progress("1", &begun).unwrap();
+        let volumes = |store: &Store| -> Vec<Volume> {
+            let mut all: Vec<_> = store
+                .volumes()
+                .unwrap()
+                .into_iter()
+                .map(|r| r.volume)
+                .collect();
+            all.sort_by(|a, b| a.id.cmp(&b.id));
+            all
+        };
+        let all = volumes(&store);
+        store.mark(&all, true).unwrap();
+        let read = volumes(&store);
+        assert!(read.iter().all(|v| v.progress.as_ref().unwrap().finished));
+        assert_eq!(read[0].read_at, all[0].read_at);
+        store.mark(&read, false).unwrap();
+        let unread = volumes(&store);
+        let first = unread[0].progress.as_ref().unwrap();
+        assert_eq!((first.finished, first.page), (false, 0));
+        assert_eq!(first.layout, Some(Layout::Single));
+        assert!(unread.iter().all(|v| v.read_at == 0));
+        assert!(store.recent(9).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_file_from_the_first_version_is_upgraded() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("reader.db");
+        Connection::open(&file)
+            .unwrap()
+            .execute_batch(
+                r#"CREATE TABLE settings(one INTEGER PRIMARY KEY CHECK(one = 1), value TEXT NOT NULL);
+                CREATE TABLE books(id TEXT PRIMARY KEY COLLATE NOCASE, progress TEXT NOT NULL,
+                    read_at INTEGER NOT NULL) WITHOUT ROWID;
+                CREATE INDEX books_by_time ON books(read_at DESC);
+                INSERT INTO books VALUES('a', '{"title":"A","page":3}', 5);
+                PRAGMA user_version = 1;"#,
+            )
+            .unwrap();
+        let store = Store::open(&file).unwrap();
+        assert_eq!(store.recent(5).unwrap()[0].1.page, 3);
+        assert!(store.folders().unwrap().is_empty());
     }
 
     #[test]

@@ -19,6 +19,13 @@ pub const KEYS: &str = "M2 5h16v10h-16zM5 8h1M9.5 8h1M14 8h1M6 12h8";
 pub const PAUSE: &str = "M7 4v12M13 4v12";
 pub const DOWN: &str = "M10 3v13M5 11l5 5 5-5";
 
+pub const MENU: &str = "M3 5h14M3 10h14M3 15h14";
+pub const PLUS: &str = "M10 4v12M4 10h12";
+pub const PLAY: &str = "M6 3.5l10 6.5-10 6.5z";
+pub const CHECK: &str = "M3.5 10.5l4.5 4.5 8.5-10";
+pub const SORT: &str = "M6 3v14M3 14l3 3 3-3M11 5h7M11 10h5M11 15h3";
+pub const AGAIN: &str = "M16.5 10l-2 4.5-4.5 2-4.5-2-2-4.5 2-4.5 4.5-2 4.5 2 1.5 2M16.5 3v4.5h-4.5";
+
 pub fn draw(painter: &Painter, icon: &str, area: Rect, color: Color32) {
     let scale = area.width() / 20.0;
     let stroke = Stroke::new(1.7 * scale, color);

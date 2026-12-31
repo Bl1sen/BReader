@@ -1,0 +1,516 @@
+//! The library: series made of volumes, and the thread that keeps them up to date with the disk.
+
+use crate::{
+    book::{self, natural},
+    covers::{self, Covers},
+    shelf,
+    store::{Details, Progress, Sort, Store, Volume},
+};
+use anyhow::Result;
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, Sender, TryRecvError, channel},
+    },
+    time::{Duration, Instant},
+};
+
+/// The window hears about found covers at most this often.
+const TELL_EVERY: Duration = Duration::from_millis(700);
+/// Books under "Continue reading".
+const GOING: usize = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Unread,
+    Reading,
+    Finished,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Series {
+    pub key: String,
+    pub title: String,
+    pub folder: i64,
+    /// In reading order, never empty.
+    pub volumes: Vec<Volume>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Folder {
+    pub number: i64,
+    pub path: PathBuf,
+    /// Not on a drive that is unplugged, for example.
+    pub there: bool,
+}
+
+/// A book to read on with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Going {
+    pub id: String,
+    pub title: String,
+    /// The volume, or nothing for a book outside the library.
+    pub label: String,
+    pub page: usize,
+    pub pages: usize,
+    pub accent: Option<[u8; 3]>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Library {
+    pub folders: Vec<Folder>,
+    /// By title.
+    pub series: Vec<Series>,
+    pub going: Vec<Going>,
+    /// Places of series and volume by id, in small letters.
+    places: HashMap<String, (usize, usize)>,
+}
+
+pub fn is_finished(volume: &Volume) -> bool {
+    volume.progress.as_ref().is_some_and(|p| p.finished)
+}
+
+/// How much of a book has been read, from 0 to 1.
+pub fn share(progress: Option<&Progress>) -> f32 {
+    match progress {
+        Some(p) if p.finished => 1.0,
+        // The first page alone is hardly a start.
+        Some(p) if p.page > 0 || p.within > 0.0 => {
+            ((p.page + 1) as f32 / p.pages.max(1) as f32).min(1.0)
+        }
+        _ => 0.0,
+    }
+}
+
+impl Series {
+    pub fn state(&self) -> State {
+        if self.volumes.iter().all(is_finished) {
+            State::Finished
+        } else if self
+            .volumes
+            .iter()
+            .any(|v| is_finished(v) || v.progress.is_some() && v.read_at > 0)
+        {
+            State::Reading
+        } else {
+            State::Unread
+        }
+    }
+
+    pub fn read_at(&self) -> i64 {
+        self.volumes.iter().map(|v| v.read_at).max().unwrap_or(0)
+    }
+
+    pub fn added_at(&self) -> i64 {
+        self.volumes.iter().map(|v| v.added_at).max().unwrap_or(0)
+    }
+
+    /// The volume to read on with: the one read last, or if that is finished, the next unfinished.
+    pub fn current(&self) -> Option<usize> {
+        let last = (0..self.volumes.len())
+            .filter(|&i| self.volumes[i].read_at > 0)
+            .max_by_key(|&i| self.volumes[i].read_at);
+        let from = last.unwrap_or(0);
+        (from..self.volumes.len())
+            .chain(0..from)
+            .find(|&i| !is_finished(&self.volumes[i]))
+    }
+
+    pub fn accent(&self) -> Option<[u8; 3]> {
+        self.volumes.iter().find_map(|v| v.accent)
+    }
+
+    /// Where the bar under its cover ends, from 0 to 1.
+    pub fn share(&self) -> f32 {
+        let sum: f32 = self
+            .volumes
+            .iter()
+            .map(|v| share(v.progress.as_ref()))
+            .sum();
+        sum / self.volumes.len() as f32
+    }
+}
+
+impl Library {
+    pub fn load(store: &Store) -> Result<Self> {
+        let folders = store
+            .folders()?
+            .into_iter()
+            .map(|(number, path)| Folder {
+                there: path.is_dir(),
+                number,
+                path,
+            })
+            .collect();
+        let mut series: HashMap<(i64, String), Series> = HashMap::new();
+        for row in store.volumes()? {
+            series
+                .entry((row.folder, row.series.clone()))
+                .or_insert_with(|| Series {
+                    key: row.series,
+                    title: row.series_title,
+                    folder: row.folder,
+                    volumes: Vec::new(),
+                })
+                .volumes
+                .push(row.volume);
+        }
+        let mut series: Vec<Series> = series.into_values().collect();
+        for one in &mut series {
+            one.volumes.sort_by(|a, b| natural(&a.id, &b.id));
+        }
+        series.sort_by(|a, b| natural(&a.title, &b.title).then_with(|| a.key.cmp(&b.key)));
+        let mut places = HashMap::new();
+        for (s, one) in series.iter().enumerate() {
+            for (v, volume) in one.volumes.iter().enumerate() {
+                places.insert(volume.id.to_lowercase(), (s, v));
+            }
+        }
+        let mut library = Self {
+            places,
+            folders,
+            series,
+            going: Vec::new(),
+        };
+        library.going = library.going(store)?;
+        Ok(library)
+    }
+
+    fn going(&self, store: &Store) -> Result<Vec<Going>> {
+        let mut going = Vec::new();
+        let mut seen = HashSet::new();
+        for (id, progress) in store.recent(60)? {
+            if going.len() == GOING {
+                break;
+            }
+            if let Some((series, _)) = self.find(&id) {
+                if !seen.insert((series.folder, &series.key)) {
+                    continue;
+                }
+                let Some(volume) = series.current().map(|i| &series.volumes[i]) else {
+                    continue;
+                };
+                let place = volume.progress.as_ref();
+                going.push(Going {
+                    id: volume.id.clone(),
+                    title: series.title.clone(),
+                    label: volume.label.clone(),
+                    page: place.map_or(0, |p| p.page),
+                    pages: volume.pages.or(place.map(|p| p.pages)).unwrap_or(0),
+                    accent: volume.accent.or(series.accent()),
+                });
+            } else if !progress.finished && Path::new(&id).exists() {
+                going.push(Going {
+                    id,
+                    title: progress.title,
+                    label: String::new(),
+                    page: progress.page,
+                    pages: progress.pages,
+                    accent: None,
+                });
+            }
+        }
+        Ok(going)
+    }
+
+    /// A book by its id, with its series.
+    pub fn find(&self, id: &str) -> Option<(&Series, usize)> {
+        let &(series, volume) = self.places.get(&id.to_lowercase())?;
+        Some((&self.series[series], volume))
+    }
+
+    /// Places in `series` of those that `fits`, in the chosen order.
+    pub fn sorted(&self, sort: Sort, fits: impl Fn(&Series) -> bool) -> Vec<usize> {
+        let mut places: Vec<usize> = (0..self.series.len())
+            .filter(|&i| fits(&self.series[i]))
+            .collect();
+        // They are by title already, and this keeps the order of equal ones.
+        match sort {
+            Sort::Title => {}
+            Sort::LastRead => {
+                places.sort_by_key(|&i| std::cmp::Reverse(self.series[i].read_at()));
+            }
+            Sort::Added => {
+                places.sort_by_key(|&i| std::cmp::Reverse(self.series[i].added_at()));
+            }
+        }
+        places
+    }
+}
+
+pub enum Ask {
+    /// Read the library again, after progress or folders changed.
+    Refresh,
+    /// Look through the folders on disk.
+    Scan,
+}
+
+pub struct News {
+    pub library: Library,
+    /// Covers made and to make, or `None` when all is done.
+    pub busy: Option<(usize, usize)>,
+}
+
+/// Looks after the library on a thread of its own.
+pub struct Librarian {
+    asks: Sender<Ask>,
+    news: Receiver<Result<News>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Librarian {
+    /// `wake` is called after each piece of news.
+    pub fn new(store: PathBuf, covers: PathBuf, wake: impl Fn() + Send + 'static) -> Self {
+        let (asks, asked) = channel();
+        let (send, news) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        std::thread::spawn(move || {
+            let tell = |news| {
+                let _ = send.send(news);
+                wake();
+            };
+            let work = Work::new(&store, &covers, asked, &stopped, &tell);
+            if let Err(error) = work.and_then(|mut work| work.run()) {
+                tell(Err(error));
+            }
+        });
+        Self { asks, news, stop }
+    }
+
+    pub fn ask(&self, ask: Ask) {
+        let _ = self.asks.send(ask);
+    }
+
+    /// The newest news. Older news is out of date.
+    pub fn news(&self) -> Option<Result<News>> {
+        self.news.try_iter().last()
+    }
+}
+
+impl Drop for Librarian {
+    fn drop(&mut self) {
+        // Nothing has to be waited for: what is not stored yet is found again next time.
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+struct Work<'a> {
+    store: Store,
+    covers: Covers,
+    asked: Receiver<Ask>,
+    stop: &'a AtomicBool,
+    tell: &'a dyn Fn(Result<News>),
+    /// Books to open, last one first.
+    todo: Vec<String>,
+    done: usize,
+    changed: bool,
+    told: Instant,
+    /// Longer for libraries that take long to read.
+    pause: Duration,
+}
+
+impl<'a> Work<'a> {
+    fn new(
+        store: &Path,
+        covers: &Path,
+        asked: Receiver<Ask>,
+        stop: &'a AtomicBool,
+        tell: &'a dyn Fn(Result<News>),
+    ) -> Result<Self> {
+        Ok(Self {
+            store: Store::open(store)?,
+            covers: Covers::open(covers)?,
+            asked,
+            stop,
+            tell,
+            todo: Vec::new(),
+            done: 0,
+            changed: true,
+            told: Instant::now(),
+            pause: TELL_EVERY,
+        })
+    }
+
+    fn run(&mut self) -> Result<()> {
+        self.report()?;
+        loop {
+            let first = if self.todo.is_empty() {
+                match self.asked.recv() {
+                    Ok(ask) => Some(ask),
+                    Err(_) => return Ok(()),
+                }
+            } else {
+                match self.asked.try_recv() {
+                    Ok(ask) => Some(ask),
+                    Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => return Ok(()),
+                }
+            };
+            if let Some(first) = first {
+                // Several of the same are answered once.
+                let scan = std::iter::once(first)
+                    .chain(self.asked.try_iter())
+                    .fold(false, |scan, ask| scan | matches!(ask, Ask::Scan));
+                self.changed = true;
+                if scan {
+                    self.scan()?;
+                }
+                self.report()?;
+            }
+            if self.stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            self.open_some()?;
+            if self.changed && (self.todo.is_empty() || self.told.elapsed() > self.pause) {
+                self.report()?;
+            }
+        }
+    }
+
+    fn report(&mut self) -> Result<()> {
+        let start = Instant::now();
+        let library = Library::load(&self.store)?;
+        let busy = (!self.todo.is_empty()).then_some((self.done, self.done + self.todo.len()));
+        (self.tell)(Ok(News { library, busy }));
+        self.changed = false;
+        self.told = Instant::now();
+        self.pause = TELL_EVERY.max(start.elapsed() * 10);
+        Ok(())
+    }
+
+    fn scan(&mut self) -> Result<()> {
+        for (number, path) in self.store.folders()? {
+            if self.stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            // An unplugged drive keeps its books in the library.
+            if let Ok(found) = crate::no_panic(|| shelf::find(&path)) {
+                self.store.save_found(number, &found)?;
+            }
+        }
+        let library = Library::load(&self.store)?;
+        let all = library.series.iter().flat_map(|s| &s.volumes);
+        self.covers.keep(&all.map(|v| v.id.as_str()).collect())?;
+        let there: HashSet<i64> = library
+            .folders
+            .iter()
+            .filter(|f| f.there)
+            .map(|f| f.number)
+            .collect();
+        // First the covers seen first: every series, then what is inside them.
+        let mut todo = Vec::new();
+        for series in library.series.iter().filter(|s| there.contains(&s.folder)) {
+            for (place, volume) in series.volumes.iter().enumerate() {
+                if volume.pages.is_none() || !self.covers.has(&volume.id)? {
+                    todo.push((place.min(1), volume.id.clone()));
+                }
+            }
+        }
+        todo.sort_by_key(|(place, _)| std::cmp::Reverse(*place));
+        // Taken from the end, and by title.
+        let firsts = todo.partition_point(|(place, _)| *place > 0);
+        todo[..firsts].reverse();
+        todo[firsts..].reverse();
+        self.todo = todo.into_iter().map(|(_, id)| id).collect();
+        self.done = 0;
+        Ok(())
+    }
+
+    /// Opens a few books at the same time, to learn their pages and make their covers.
+    fn open_some(&mut self) -> Result<()> {
+        if self.todo.is_empty() {
+            return Ok(());
+        }
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        // Half the cores at most, so that reading stays smooth meanwhile.
+        let some = self
+            .todo
+            .split_off(self.todo.len().saturating_sub((cores / 2).clamp(1, 4)));
+        type Opened = (String, Result<(Details, Vec<u8>)>);
+        let opened: Vec<Opened> = std::thread::scope(|scope| {
+            let threads: Vec<_> = some
+                .into_iter()
+                .map(|id| {
+                    scope.spawn(move || {
+                        let result =
+                            crate::no_panic(|| covers::cover(&book::open(Path::new(&id))?));
+                        (id, result)
+                    })
+                })
+                .collect();
+            threads.into_iter().filter_map(|t| t.join().ok()).collect()
+        });
+        self.done += opened.len();
+        let mut details = Vec::new();
+        for (id, result) in opened {
+            let result = match result {
+                Ok((known, jpeg)) => {
+                    self.covers.save(&id, 0, &jpeg)?;
+                    Ok(known)
+                }
+                Err(error) => Err(format!("{error:#}")),
+            };
+            details.push((id, result));
+        }
+        self.store.save_details(&details)?;
+        self.changed = true;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn volume(id: &str, read_at: i64, finished: Option<bool>) -> Volume {
+        Volume {
+            id: id.into(),
+            label: id.into(),
+            added_at: 0,
+            pages: Some(10),
+            accent: None,
+            problem: None,
+            progress: finished.map(|finished| Progress {
+                finished,
+                page: 4,
+                pages: 10,
+                ..Default::default()
+            }),
+            read_at,
+        }
+    }
+
+    fn series(volumes: Vec<Volume>) -> Series {
+        Series {
+            key: "key".into(),
+            title: "Title".into(),
+            folder: 1,
+            volumes,
+        }
+    }
+
+    #[test]
+    fn reading_goes_on_where_it_stopped() {
+        let new = series(vec![volume("1", 0, None), volume("2", 0, None)]);
+        assert_eq!((new.state(), new.current()), (State::Unread, Some(0)));
+        let begun = series(vec![
+            volume("1", 5, Some(true)),
+            volume("2", 9, Some(false)),
+        ]);
+        assert_eq!((begun.state(), begun.current()), (State::Reading, Some(1)));
+        assert_eq!(begun.share(), 0.75);
+        // The next volume follows a finished one, but not one read long ago.
+        let between = series(vec![
+            volume("1", 0, None),
+            volume("2", 9, Some(true)),
+            volume("3", 0, None),
+        ]);
+        assert_eq!(between.current(), Some(2));
+        let done = series(vec![volume("1", 5, Some(true)), volume("2", 0, Some(true))]);
+        assert_eq!((done.state(), done.current()), (State::Finished, None));
+    }
+}

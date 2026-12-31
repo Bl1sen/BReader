@@ -1,0 +1,441 @@
+//! Works out which files and folders belong together as one series, from their places and names.
+
+use crate::book::{self, natural};
+use anyhow::{Context, Result};
+use std::{
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
+
+/// Author, series, volume and chapter, with one to spare. Also ends loops in linked folders.
+const DEEPEST: usize = 5;
+
+/// One book in a library folder.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    /// The same as `Book::id` once it is opened.
+    pub id: String,
+    /// Names the series. Two folders with the same title are still two series.
+    pub series: String,
+    pub series_title: String,
+    pub label: String,
+    /// Changes when the file does.
+    pub stamp: i64,
+}
+
+/// What a file or folder name says.
+#[derive(Debug, Default, PartialEq)]
+struct Name {
+    series: String,
+    /// "Volume 3", if there is a number.
+    label: Option<String>,
+}
+
+struct Item {
+    path: PathBuf,
+    stamp: i64,
+}
+
+struct Folder {
+    item: Item,
+    books: Vec<Item>,
+    pictures: bool,
+    inside: Vec<Folder>,
+}
+
+impl Folder {
+    fn read(path: &Path, stamp: i64, depth: usize) -> std::io::Result<Self> {
+        let mut folder = Self {
+            item: Item {
+                path: path.to_owned(),
+                stamp,
+            },
+            books: Vec::new(),
+            pictures: false,
+            inside: Vec::new(),
+        };
+        for entry in std::fs::read_dir(path)?.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_dir() {
+                if depth > 0
+                    && !entry.file_name().to_string_lossy().starts_with('.')
+                    // One locked folder should not hide the others.
+                    && let Ok(inside) = Self::read(&path, stamp_of(&entry), depth - 1)
+                    && !inside.is_empty()
+                {
+                    folder.inside.push(inside);
+                }
+            } else if book::is_book(&path) {
+                folder.books.push(Item {
+                    stamp: stamp_of(&entry),
+                    path,
+                });
+            } else if !folder.pictures {
+                folder.pictures = book::is_picture(&path.to_string_lossy());
+            }
+        }
+        Ok(folder)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.books.is_empty() && self.inside.is_empty() && !self.pictures
+    }
+
+    /// Only pictures, so it is a book by itself.
+    fn is_book(&self) -> bool {
+        self.pictures && self.books.is_empty() && self.inside.is_empty()
+    }
+
+    fn name(&self) -> String {
+        book::title(&self.item.path)
+    }
+
+    /// "Volume 3" or "Chapter 12" without a title, so it belongs to the folder around it.
+    fn is_part(&self) -> bool {
+        let name = parse(&self.name());
+        name.series.is_empty() && name.label.is_some()
+    }
+
+    /// The books in a folder that is itself one part of a series.
+    fn into_books(self) -> Vec<Item> {
+        if self.books.is_empty() && !self.inside.iter().any(|f| !f.books.is_empty()) {
+            // Chapters of pictures. The reader opens them as one book.
+            return vec![self.item];
+        }
+        let inside = self.inside.into_iter().flat_map(Self::into_books);
+        self.books.into_iter().chain(inside).collect()
+    }
+}
+
+fn stamp_of(entry: &std::fs::DirEntry) -> i64 {
+    let Ok(about) = entry.metadata() else {
+        return 0;
+    };
+    let changed = about
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |t| t.as_millis() as i64);
+    changed.wrapping_mul(31).wrapping_add(about.len() as i64)
+}
+
+/// Every book in a library folder, in reading order. Fails only if the folder itself is not there.
+pub fn find(root: &Path) -> Result<Vec<Found>> {
+    let folder = Folder::read(root, 0, DEEPEST)
+        .with_context(|| format!("{} could not be read", root.display()))?;
+    let mut found = Vec::new();
+    let title = tidy(&folder.name());
+    if folder.is_book() {
+        add(&mut found, root, &title, vec![folder.item]);
+    } else {
+        // In the library folder itself, only names tell what belongs together.
+        let mut loose = folder.books;
+        let mut parts = Vec::new();
+        for inside in folder.inside {
+            if inside.is_part() {
+                parts.extend(inside.into_books());
+            } else if inside.is_book() {
+                loose.push(inside.item);
+            } else {
+                place(inside, &mut found);
+            }
+        }
+        let key = root.to_string_lossy();
+        for item in loose {
+            let series = parse(&book::title(&item.path)).series;
+            if series.is_empty() {
+                parts.push(item);
+            } else {
+                let key = format!("{key}|{}", series.to_lowercase());
+                found.push(one(item, key, &series));
+            }
+        }
+        add(&mut found, root, &title, parts);
+    }
+    found.sort_by(|a, b| natural(&a.id, &b.id));
+    Ok(found)
+}
+
+fn place(folder: Folder, found: &mut Vec<Found>) {
+    let title = tidy(&folder.name());
+    let path = folder.item.path;
+    let mut books = folder.books;
+    for inside in folder.inside {
+        if inside.is_book() || inside.is_part() {
+            books.extend(inside.into_books());
+        } else {
+            place(inside, found);
+        }
+    }
+    add(found, &path, &title, books);
+}
+
+fn add(found: &mut Vec<Found>, series: &Path, title: &str, items: Vec<Item>) {
+    let key = series.to_string_lossy();
+    found.extend(items.into_iter().map(|i| one(i, key.to_string(), title)));
+}
+
+fn one(item: Item, series: String, title: &str) -> Found {
+    Found {
+        label: label(&book::title(&item.path), title),
+        id: item.path.to_string_lossy().into_owned(),
+        series,
+        series_title: title.to_owned(),
+        stamp: item.stamp,
+    }
+}
+
+/// What to call a book on the page of its series.
+fn label(name: &str, series: &str) -> String {
+    if let Some(label) = parse(name).label {
+        return label;
+    }
+    let whole = tidy(name);
+    let rest = whole
+        .get(..series.len())
+        .filter(|start| start.eq_ignore_ascii_case(series))
+        .map_or("", |_| whole[series.len()..].trim_matches([' ', '-', ',']));
+    if rest.is_empty() {
+        whole
+    } else {
+        rest.to_owned()
+    }
+}
+
+/// Without "[Group]" and "(Digital)", unless nothing else is left.
+fn tidy(name: &str) -> String {
+    let mut open = 0_usize;
+    let mut kept = String::new();
+    for c in name.chars() {
+        match c {
+            '[' | '(' | '{' => open += 1,
+            ']' | ')' | '}' => {
+                open = open.saturating_sub(1);
+                kept.push(' ');
+            }
+            '_' => kept.push(' '),
+            c if open == 0 => kept.push(c),
+            _ => {}
+        }
+    }
+    let kept = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    let kept = kept.trim_matches([' ', '-', ',']);
+    if kept.is_empty() {
+        name.trim().to_owned()
+    } else {
+        kept.to_owned()
+    }
+}
+
+const VOLUME: [&str; 5] = ["volume", "vol.", "vol", "v.", "v"];
+const CHAPTER: [&str; 7] = ["chapter", "chap.", "chap", "ch.", "ch", "c", "#"];
+
+fn parse(name: &str) -> Name {
+    let tidy = tidy(name);
+    let words: Vec<&str> = tidy.split(' ').collect();
+    let mut volume = None;
+    let mut chapter = None;
+    let mut first = words.len();
+    let mut at = 0;
+    while at < words.len() {
+        let word = words[at].trim_matches([',', '-']).to_lowercase();
+        let next = words.get(at + 1).and_then(|w| number(w));
+        let mut used = 0;
+        for (kinds, place) in [(&VOLUME[..], &mut volume), (&CHAPTER[..], &mut chapter)] {
+            if used > 0 || place.is_some() {
+                continue;
+            }
+            for kind in kinds {
+                let Some(rest) = word.strip_prefix(kind) else {
+                    continue;
+                };
+                if let Some(n) = number(rest) {
+                    (*place, used) = (Some(n), 1);
+                } else if rest.is_empty()
+                    && kind.len() > 1
+                    && let Some(n) = &next
+                {
+                    (*place, used) = (Some(n.clone()), 2);
+                }
+                if used > 0 {
+                    break;
+                }
+            }
+        }
+        if used == 0 && volume.is_none() {
+            volume = japanese(&word);
+            used = usize::from(volume.is_some());
+        }
+        if used > 0 {
+            first = first.min(at);
+        }
+        at += used.max(1);
+    }
+    let mut label = match (volume, chapter) {
+        (Some(v), Some(c)) => Some(format!("Volume {v}, chapter {c}")),
+        (Some(v), None) => Some(format!("Volume {v}")),
+        (None, Some(c)) => Some(format!("Chapter {c}")),
+        (None, None) => None,
+    };
+    if label.is_none()
+        && let Some(n) = words.last().and_then(|w| number(w))
+        // "Blade 2020" is more likely a title than the 2020th book.
+        && n.len() < 4
+    {
+        label = Some(format!("No. {n}"));
+        first = words.len() - 1;
+    }
+    let series = words[..first].join(" ");
+    Name {
+        series: series.trim_matches([' ', '-', ',']).to_owned(),
+        label,
+    }
+}
+
+/// "003" is "3". Also takes "1.5" and "1-3".
+fn number(text: &str) -> Option<String> {
+    let text = text.trim_matches([',', '-', '.']);
+    let mut parts = Vec::new();
+    for part in text.split('-') {
+        let (whole, rest) = part.split_once('.').unwrap_or((part, ""));
+        let digits = |t: &str| t.bytes().all(|b| b.is_ascii_digit());
+        if whole.is_empty() || !digits(whole) || !digits(rest) {
+            return None;
+        }
+        let short = whole.trim_start_matches('0');
+        let short = if short.is_empty() { "0" } else { short };
+        parts.push(if rest.is_empty() {
+            short.to_owned()
+        } else {
+            format!("{short}.{rest}")
+        });
+    }
+    Some(parts.join("-"))
+}
+
+/// "第03巻" is volume 3.
+fn japanese(word: &str) -> Option<String> {
+    let start = word.strip_prefix('第').unwrap_or(word);
+    number(start.strip_suffix('巻')?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_understood() {
+        for (name, series, label) in [
+            (
+                "One Piece v001 (2003) (Digital) [Group]",
+                "One Piece",
+                "Volume 1",
+            ),
+            ("Berserk - Volume 03", "Berserk", "Volume 3"),
+            ("Vol. 12", "", "Volume 12"),
+            (
+                "Monster Vol 2 Ch 010.5",
+                "Monster",
+                "Volume 2, chapter 10.5",
+            ),
+            ("[Group] Title_c012", "Title", "Chapter 12"),
+            ("Akira 04", "Akira", "No. 4"),
+            ("007", "", "No. 7"),
+            ("Dr. Stone v1-3", "Dr. Stone", "Volume 1-3"),
+            ("星見行き 第03巻", "星見行き", "Volume 3"),
+        ] {
+            let parsed = parse(name);
+            assert_eq!(parsed.series, series, "{name}");
+            assert_eq!(parsed.label.as_deref(), Some(label), "{name}");
+        }
+        for name in ["Blade 2020", "Vinland Saga", "V for Vendetta", "Chobits"] {
+            let parsed = parse(name);
+            assert_eq!((parsed.series.as_str(), parsed.label), (name, None));
+        }
+        assert_eq!(label("Berserk Deluxe", "Berserk"), "Deluxe");
+        assert_eq!(label("Berserk", "Berserk"), "Berserk");
+        assert_eq!(label("星見", "Hoshimi"), "星見");
+    }
+
+    fn found(files: &[&str]) -> Vec<(String, String)> {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("Manga");
+        for file in files {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+        let found = find(&root).unwrap();
+        found
+            .into_iter()
+            .map(|f| (f.series_title, f.label))
+            .collect()
+    }
+
+    fn pairs(all: &[(&str, &str)]) -> Vec<(String, String)> {
+        all.iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_folder_is_a_series() {
+        assert_eq!(
+            found(&[
+                "Akira/Akira v10.cbz",
+                "Akira/Akira v2.cbz",
+                "Akira/cover.jpg",
+                "Urasawa/Monster/Volume 1/Chapter 1.cbz",
+                "Urasawa/Monster/Volume 1/Chapter 2.cbz",
+                "Urasawa/Pluto/Volume 1/ch 1/1.jpg",
+                "Urasawa/Pluto/Volume 1/ch 2/1.jpg",
+                "Yotsuba/Volume 1/1.jpg",
+                "Yotsuba/Volume 2/1.jpg",
+                "Notes/readme.txt",
+            ]),
+            pairs(&[
+                ("Akira", "Volume 2"),
+                ("Akira", "Volume 10"),
+                ("Monster", "Chapter 1"),
+                ("Monster", "Chapter 2"),
+                ("Pluto", "Volume 1"),
+                ("Yotsuba", "Volume 1"),
+                ("Yotsuba", "Volume 2"),
+            ])
+        );
+    }
+
+    #[test]
+    fn loose_books_are_grouped_by_name() {
+        assert_eq!(
+            found(&[
+                "Dorohedoro v01.cbz",
+                "dorohedoro v02.cbr",
+                "One Shot.pdf",
+                "Pictures/1.png",
+            ]),
+            pairs(&[
+                ("Dorohedoro", "Volume 1"),
+                ("dorohedoro", "Volume 2"),
+                ("One Shot", "One Shot"),
+                ("Pictures", "Pictures"),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_series_can_be_added_by_itself() {
+        assert_eq!(
+            found(&["Volume 1.cbz", "Volume 2.cbz"]),
+            pairs(&[("Manga", "Volume 1"), ("Manga", "Volume 2")])
+        );
+        assert_eq!(found(&["1.jpg", "2.jpg"]), pairs(&[("Manga", "Manga")]));
+        assert_eq!(
+            found(&["Volume 1/1.jpg", "Volume 2/1.jpg"]),
+            pairs(&[("Manga", "Volume 1"), ("Manga", "Volume 2")])
+        );
+    }
+}

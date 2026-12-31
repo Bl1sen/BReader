@@ -170,6 +170,51 @@ impl Picture {
         Ok(ColorImage::new([width, rows.len()], pixels))
     }
 
+    /// The strongest colour of a cover, made light enough to stand out on a dark window. `None` for
+    /// covers without one.
+    pub fn accent(&self) -> Option<[u8; 3]> {
+        const HUES: usize = 24;
+        const STEPS: u32 = 64;
+        if self.grey {
+            return None;
+        }
+        let mut votes = [(0.0_f32, [0.0_f32; 3]); HUES];
+        for i in 0..STEPS * STEPS {
+            let x = (i % STEPS) * self.width / STEPS;
+            let y = (i / STEPS) * self.height / STEPS;
+            let c = self.rgb(x, y).map(|v| f32::from(v) / 255.0);
+            let (hue, strength) = hue(c);
+            let light = c[0].max(c[1]).max(c[2]);
+            // Pale and nearly black areas say little about a cover's colour.
+            if strength * light < 0.2 {
+                continue;
+            }
+            let vote = strength * light * light;
+            let (sum, colour) = &mut votes[(hue * HUES as f32) as usize % HUES];
+            *sum += vote;
+            for (all, one) in colour.iter_mut().zip(c) {
+                *all += one * vote;
+            }
+        }
+        let (sum, colour) = votes.into_iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
+        if sum < (STEPS * STEPS) as f32 * 0.01 {
+            return None;
+        }
+        let mut colour = colour.map(|c| c / sum);
+        // Mixing in white keeps the hue. 0.36 leaves dark text on it, and it on the window, readable.
+        for _ in 0..40 {
+            if brightness(colour) >= 0.36 {
+                break;
+            }
+            let most = colour[0].max(colour[1]).max(colour[2]);
+            colour = colour.map(|c| {
+                let c = c / most;
+                c + (1.0 - c) * 0.06
+            });
+        }
+        Some(colour.map(|c| (c * 255.0).round().min(255.0) as u8))
+    }
+
     /// A tiny, dark, blurred copy to put behind everything, as wide as a screen.
     pub fn backdrop(&self) -> Result<ColorImage> {
         const W: usize = 48;
@@ -202,6 +247,35 @@ impl Picture {
             .collect();
         Ok(ColorImage::new([W, H], pixels))
     }
+}
+
+/// Hue and strength, both from 0 to 1.
+fn hue([r, g, b]: [f32; 3]) -> (f32, f32) {
+    let most = r.max(g).max(b);
+    let range = most - r.min(g).min(b);
+    if range <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let sixth = if most == r {
+        ((g - b) / range).rem_euclid(6.0)
+    } else if most == g {
+        (b - r) / range + 2.0
+    } else {
+        (r - g) / range + 4.0
+    };
+    (sixth / 6.0, range / most)
+}
+
+/// How bright a colour looks, from 0 to 1, as the contrast rules for the web count it.
+pub fn brightness(colour: [f32; 3]) -> f32 {
+    let line = colour.map(|v| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * line[0] + 0.7152 * line[1] + 0.0722 * line[2]
 }
 
 fn blurred(from: &[[f32; 3]], w: usize, h: usize, reach: usize) -> Vec<[f32; 3]> {
@@ -283,6 +357,30 @@ mod tests {
                 assert!(worst <= Some(2), "{size:?} {scaling:?}: {worst:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_accent_is_the_strongest_colour_and_readable() {
+        let cover = |colour: [u8; 3], share: usize| Picture {
+            width: 100,
+            height: 100,
+            grey: false,
+            bytes: (0..10_000)
+                .flat_map(|i| {
+                    let [r, g, b] = if i < share * 100 {
+                        colour
+                    } else {
+                        [240, 238, 235]
+                    };
+                    [r, g, b, 255]
+                })
+                .collect(),
+        };
+        let [r, g, b] = cover([20, 30, 140], 40).accent().unwrap();
+        assert!(b > r && b > g, "{r} {g} {b}");
+        let bright = brightness([r, g, b].map(|c| f32::from(c) / 255.0));
+        assert!(bright >= 0.35, "{bright}");
+        assert_eq!(cover([20, 30, 140], 0).accent(), None);
     }
 
     #[test]

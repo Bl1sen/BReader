@@ -24,7 +24,7 @@ pub fn is_picture(name: &str) -> bool {
             .any(|part| part == "__MACOSX" || part.starts_with("._"))
 }
 
-fn is_book(path: &Path) -> bool {
+pub fn is_book(path: &Path) -> bool {
     let name = path.to_string_lossy();
     ending(&name).is_some_and(|e| BOOKS.contains(&e.as_str()))
         && !path

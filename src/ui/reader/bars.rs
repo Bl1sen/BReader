@@ -13,7 +13,7 @@ use crate::{
     },
 };
 use eframe::egui::{
-    self, Align, Align2, Color32, Id, Order, Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2,
+    self, Align, Align2, Color32, Order, Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2,
 };
 
 type Layouting = egui::Layout;
@@ -49,7 +49,7 @@ impl Reader {
         settings: &mut Settings,
         wish: &mut Option<Action>,
     ) {
-        solid(ui, area, "top");
+        theme::solid(ui, area, "top");
         theme::glass(ui.painter(), area, 28, false);
         let layout = self.layout(settings);
         let room = if area.width() > 1000.0 {
@@ -142,7 +142,7 @@ impl Reader {
         settings: &mut Settings,
         wish: &mut Option<Action>,
     ) {
-        solid(ui, area, "bottom");
+        theme::solid(ui, area, "bottom");
         theme::glass(ui.painter(), area, 28, false);
         let backwards = self.backwards(settings);
         let strip = self.layout(settings) == Layout::Strip;
@@ -266,7 +266,7 @@ impl Reader {
         settings: &mut Settings,
         wish: &mut Option<Action>,
     ) {
-        solid(ui, area, "options");
+        theme::solid(ui, area, "options");
         theme::glass(ui.painter(), area, 28, true);
         let layout = self.layout(settings);
         let width = PANEL - 40.0;
@@ -400,7 +400,7 @@ impl Reader {
             return None;
         }
         let area = centered(window, vec2(480.0, 156.0));
-        solid(ui, area, "end");
+        theme::solid(ui, area, "end");
         theme::glass(ui.painter(), area, 30, true);
         let mut inside = ui.new_child(
             UiBuilder::new()
@@ -440,7 +440,7 @@ impl Reader {
     fn shortcuts(&self, ui: &mut Ui, window: Rect, settings: &Settings) {
         let half = keys::ALL.len().div_ceil(2);
         let area = centered(window, vec2(640.0, 126.0 + half as f32 * 38.0));
-        solid(ui, area, "shortcuts");
+        theme::solid(ui, area, "shortcuts");
         theme::glass(ui.painter(), area, 30, true);
         let mut inside = ui.new_child(
             UiBuilder::new()
@@ -489,12 +489,6 @@ impl Reader {
             );
         });
     }
-}
-
-/// Keeps clicks on a panel from reaching the page under it.
-fn solid(ui: &Ui, area: Rect, name: &str) {
-    let id: Id = ui.scope_id().with(("solid", name));
-    ui.interact(area, id, Sense::click_and_drag());
 }
 
 fn numbers(spread: Spread) -> String {

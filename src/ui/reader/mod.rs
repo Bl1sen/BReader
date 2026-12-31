@@ -13,7 +13,7 @@ use crate::{
     loader::{Job, Loader, Looked, News, Shape},
     pairing::{self, Spread},
     picture::Scaling,
-    store::{Layout, Progress, Settings},
+    store::{Layout, Progress, Settings, Sitting},
 };
 use eframe::egui::{
     Context, Event, Modifiers, MouseWheelUnit, PointerButton, Rect, Sense, TextureHandle,
@@ -23,7 +23,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// Enough pages to tell a webtoon from a manga without waiting for the whole book.
@@ -31,6 +31,11 @@ const ENOUGH: usize = 12;
 /// Room for the bars above and below the pages.
 const BARS: f32 = 84.0;
 const PANEL: f32 = 292.0;
+/// Without any movement for longer than this, nobody is reading.
+const LONGEST_PAGE: Duration = Duration::from_secs(120);
+const SHORTEST: Duration = Duration::from_secs(5);
+const SAVE_SITTING: Duration = Duration::from_secs(30);
+const SECOND: Duration = Duration::from_secs(1);
 
 pub enum Wish {
     Stay,
@@ -64,6 +69,12 @@ pub struct Reader {
     used: HashSet<(usize, Shape)>,
     wants: Vec<Job>,
     backdrop: Option<TextureHandle>,
+    accent: Option<[u8; 3]>,
+
+    sitting: Sitting,
+    /// When the time was last counted, and whether the window was in front then.
+    counted: (Instant, bool),
+    sitting_saved: Duration,
 
     /// The page at the top or on the first side, and how far down it the window begins.
     page: usize,
@@ -128,6 +139,16 @@ impl Reader {
             used: HashSet::new(),
             wants: Vec::new(),
             backdrop: None,
+            accent: None,
+            sitting: Sitting {
+                started_at: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |t| t.as_millis() as i64),
+                time: Duration::ZERO,
+                pages: 0,
+            },
+            counted: (Instant::now(), true),
+            sitting_saved: Duration::ZERO,
             zoom: 1.0,
             scroll: Vec2::ZERO,
             room: Vec2::ZERO,
@@ -159,6 +180,30 @@ impl Reader {
     pub fn unsaved(&mut self, after: Duration) -> Option<Progress> {
         self.changed.take_if(|at| at.elapsed() >= after)?;
         Some(self.progress.clone())
+    }
+
+    /// The colour that goes with the cover.
+    pub fn accent(&self) -> Option<[u8; 3]> {
+        self.accent
+    }
+
+    /// This sitting, if there is more of it than was saved. Just looking in does not count.
+    pub fn unsaved_sitting(&mut self, now: bool) -> Option<Sitting> {
+        let new = self.sitting.time - self.sitting_saved;
+        if self.sitting.time < SHORTEST || new < if now { SECOND } else { SAVE_SITTING } {
+            return None;
+        }
+        self.sitting_saved = self.sitting.time;
+        Some(self.sitting.clone())
+    }
+
+    /// The window is only drawn when something happens, so the time since then was spent on a page.
+    fn count_time(&mut self, focused: bool) {
+        let (since, was_focused) = self.counted;
+        if was_focused {
+            self.sitting.time += since.elapsed().min(LONGEST_PAGE);
+        }
+        self.counted = (Instant::now(), focused);
     }
 
     pub fn finish(self) {
@@ -214,6 +259,7 @@ impl Reader {
     pub fn show(&mut self, ui: &mut Ui, settings: &mut Settings, toast: &mut Toast) -> Wish {
         let ctx = ui.ctx().clone();
         self.collect(&ctx, settings);
+        self.count_time(ctx.input(|i| i.focused));
         self.used.clear();
         self.wants.clear();
         let window = ui.max_rect();
@@ -291,7 +337,8 @@ impl Reader {
                     textures.retain(|(old, _)| *old != shape);
                     textures.push((shape, texture));
                 }
-                News::Backdrop(image) => {
+                News::Backdrop(image, accent) => {
+                    self.accent = accent;
                     self.backdrop =
                         Some(ctx.load_texture("backdrop", image, TextureOptions::LINEAR));
                 }
@@ -327,6 +374,11 @@ impl Reader {
         };
         let now = (self.page, within);
         if (self.progress.page, self.progress.within) != now {
+            // Jumps with the slider are not reading.
+            let on = self.page.saturating_sub(self.progress.page);
+            if on <= 2 {
+                self.sitting.pages += on;
+            }
             (self.progress.page, self.progress.within) = now;
             self.touch();
         }

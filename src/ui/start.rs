@@ -1,4 +1,4 @@
-//! What is shown while no book is open. The library takes its place later.
+//! What is shown while no book is open and there is no library yet.
 
 use super::{icons, theme};
 use crate::store::{Progress, Store};
@@ -16,6 +16,7 @@ pub enum Wish {
     Nothing,
     File,
     Folder,
+    Library,
     Open(PathBuf),
 }
 
@@ -43,7 +44,7 @@ pub fn show(ui: &mut Ui, recent: &[Recent]) -> Wish {
     let window = ui.max_rect();
     let width = (window.width() - 60.0).min(640.0);
     let rows = recent.len() as f32;
-    let height = 190.0 + if rows > 0.0 { 46.0 + rows * 58.0 } else { 0.0 };
+    let height = 210.0 + if rows > 0.0 { 46.0 + rows * 58.0 } else { 0.0 };
     let top = (window.center().y - height / 2.0).max(window.top() + 30.0);
     let area = Rect::from_min_size(
         pos2(window.center().x - width / 2.0, top),
@@ -51,22 +52,26 @@ pub fn show(ui: &mut Ui, recent: &[Recent]) -> Wish {
     );
     ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
         ui.label(
-            egui::RichText::new("Open something to read")
+            egui::RichText::new("Add your manga")
                 .font(theme::bold(30.0))
                 .color(theme::TEXT),
         );
         ui.add_space(4.0);
         ui.label(
             egui::RichText::new(
-                "Folders of pictures, CBZ, CBR, 7z, PDF and EPUB all work. You can also drop one \
-                 on this window. Your files are never changed.",
+                "Choose the folder that holds your manga, and every series in it appears here with \
+                 its cover. Folders of pictures, CBZ, CBR, 7z, PDF and EPUB all work. You can also \
+                 open one book, or drop it on this window. Your files are never changed.",
             )
             .font(theme::text(15.0))
             .color(theme::SOFT),
         );
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            if theme::button(ui, Some(icons::FILE), "Open a file", true).clicked() {
+            if theme::button(ui, Some(icons::PLUS), "Add a manga folder", true).clicked() {
+                wish = Wish::Library;
+            }
+            if theme::button(ui, Some(icons::FILE), "Open a file", false).clicked() {
                 wish = Wish::File;
             }
             if theme::button(ui, Some(icons::FOLDER), "Open a folder", false).clicked() {
@@ -135,6 +140,6 @@ fn row(ui: &mut Ui, book: &Recent) -> bool {
                 share.min(1.0)
             },
     );
-    ui.painter().rect_filled(line, 2, theme::ACCENT);
+    ui.painter().rect_filled(line, 2, theme::accent(ui.ctx()));
     response.clicked()
 }
