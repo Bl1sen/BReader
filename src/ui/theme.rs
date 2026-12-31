@@ -25,23 +25,30 @@ pub fn white(share: f32) -> Color32 {
     Color32::from_white_alpha((share * 255.0) as u8)
 }
 
+/// Every window has its own, because each shows another book.
+fn accent_id(ctx: &Context, part: &str) -> Id {
+    Id::unique(("accent", ctx.viewport_id(), part))
+}
+
 /// The colour of highlights now.
 pub fn accent(ctx: &Context) -> Color32 {
-    ctx.data(|d| d.get_temp(id("accent"))).unwrap_or(ACCENT)
+    let id = accent_id(ctx, "");
+    ctx.data(|d| d.get_temp(id)).unwrap_or(ACCENT)
 }
 
 /// Lets the highlights glide over to another colour.
 pub fn set_accent(ctx: &Context, to: Color32) {
     let part = |name, value: u8| {
-        ctx.animate_value_with_time(id(name), f32::from(value), 0.35)
+        ctx.animate_value_with_time(accent_id(ctx, name), f32::from(value), 0.35)
             .round() as u8
     };
     let now = Color32::from_rgb(
-        part("accent red", to.r()),
-        part("accent green", to.g()),
-        part("accent blue", to.b()),
+        part("red", to.r()),
+        part("green", to.g()),
+        part("blue", to.b()),
     );
-    ctx.data_mut(|d| d.insert_temp(id("accent"), now));
+    let id = accent_id(ctx, "");
+    ctx.data_mut(|d| d.insert_temp(id, now));
 }
 
 pub fn text(size: f32) -> FontId {
@@ -138,7 +145,7 @@ fn describe(response: &Response, kind: Role, label: &str, on: Option<bool>) {
 }
 
 /// Shows which control the keyboard is on.
-fn focus(ui: &Ui, response: &Response, radius: u8) {
+pub fn focus(ui: &Ui, response: &Response, radius: u8) {
     if response.has_focus() {
         let stroke = Stroke::new(2.0, TEXT);
         ui.painter()

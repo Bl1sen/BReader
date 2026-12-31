@@ -3,6 +3,7 @@
 use crate::{
     book::Book,
     crop::{self, Area},
+    panels,
     picture::{Picture, Scaling},
 };
 use anyhow::Result;
@@ -26,7 +27,7 @@ pub const PIECE: usize = 2048;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Job {
-    /// Learn the page's border.
+    /// Learn the page's border and panels.
     Look(usize),
     /// Scale it to exactly this many pixels.
     Draw(usize, Shape),
@@ -64,6 +65,7 @@ impl Shape {
 pub struct Looked {
     pub size: (u32, u32),
     pub content: Area,
+    pub panels: Vec<Area>,
 }
 
 pub enum News {
@@ -150,6 +152,12 @@ impl Loader {
         drop(work);
         self.shared.changed.notify_all();
         self.asked = jobs;
+    }
+
+    /// Lets go of the decoded pages while the book is out of sight.
+    pub fn rest(&mut self) {
+        self.want(Vec::new());
+        self.shared.work().decoded.clear();
     }
 
     pub fn news(&mut self) -> Option<News> {
@@ -245,6 +253,7 @@ impl Shared {
                 Looked {
                     size: (picture.width, picture.height),
                     content: page.content,
+                    panels: panels::find(picture),
                 },
             ),
             Job::Draw(number, shape) => {

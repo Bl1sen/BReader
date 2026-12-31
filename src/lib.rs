@@ -6,6 +6,7 @@ pub mod crop;
 pub mod library;
 pub mod loader;
 pub mod pairing;
+pub mod panels;
 pub mod picture;
 pub mod shelf;
 pub mod store;

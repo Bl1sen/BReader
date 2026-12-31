@@ -1,11 +1,12 @@
 //! One open book. `stage` places and paints the pages, `bars` holds the controls around them.
 
 mod bars;
+mod guide;
 mod stage;
 
 use super::{
     Toast,
-    keys::{self, Action},
+    controls::{self, Action},
 };
 use crate::{
     book::{Book, Direction},
@@ -16,8 +17,8 @@ use crate::{
     store::{Layout, Progress, Settings, Sitting},
 };
 use eframe::egui::{
-    Context, Event, Modifiers, MouseWheelUnit, PointerButton, Rect, Sense, TextureHandle,
-    TextureOptions, Ui, Vec2, ViewportCommand, pos2, vec2,
+    Context, Event, MouseWheelUnit, PointerButton, Pos2, Rect, Sense, TextureHandle,
+    TextureOptions, Ui, Vec2, pos2, vec2,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -41,6 +42,17 @@ pub enum Wish {
     Stay,
     Close,
     Open(PathBuf),
+    /// Something for the window around it.
+    Do(Action),
+}
+
+/// What was pressed in this frame, and the sticks of a controller.
+pub struct Input<'a> {
+    pub actions: &'a [Action],
+    pub left: Vec2,
+    pub right: Vec2,
+    /// A card lies over the book.
+    pub asleep: bool,
 }
 
 /// Which end of a spread to show first, when it does not fit on the screen.
@@ -87,6 +99,7 @@ pub struct Reader {
     /// Scrolling still to be done, smoothly.
     glide: f32,
     wheel: f32,
+    guide: guide::Guide,
     /// When the page was turned and to which side, for the short slide.
     turned: Option<(f64, f32)>,
     /// How the pages were last fitted, and since when.
@@ -97,8 +110,11 @@ pub struct Reader {
     controls: bool,
     panel: bool,
     lens: bool,
+    /// Where a controller moved the magnifier to.
+    lens_at: Option<Pos2>,
+    /// The stick has turned a page and is still held to the side.
+    flicked: bool,
     auto: bool,
-    help: bool,
     end: bool,
 }
 
@@ -155,14 +171,16 @@ impl Reader {
             arrive: Some(Arrive::Start),
             glide: 0.0,
             wheel: 0.0,
+            guide: guide::Guide::default(),
             turned: None,
             fitted: ([0; 4], 0.0),
             shown: false,
             controls: true,
             panel: false,
             lens: false,
+            lens_at: None,
+            flicked: false,
             auto: false,
-            help: false,
             end: false,
             book,
         }
@@ -204,6 +222,20 @@ impl Reader {
             self.sitting.time += since.elapsed().min(LONGEST_PAGE);
         }
         self.counted = (Instant::now(), focused);
+    }
+
+    pub fn has_controls(&self) -> bool {
+        self.controls
+    }
+
+    /// Uses as little memory as possible while another tab is shown.
+    pub fn rest(&mut self) {
+        self.loader.rest();
+        self.textures.clear();
+        self.shown = false;
+        self.auto = false;
+        // The time until it is shown again was not spent reading it.
+        self.counted.1 = false;
     }
 
     pub fn finish(self) {
@@ -256,7 +288,13 @@ impl Reader {
             .map_or(vec2(1000.0, 1420.0), |(w, h)| vec2(w as f32, h as f32))
     }
 
-    pub fn show(&mut self, ui: &mut Ui, settings: &mut Settings, toast: &mut Toast) -> Wish {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        settings: &mut Settings,
+        toast: &mut Toast,
+        input: &Input<'_>,
+    ) -> Wish {
         let ctx = ui.ctx().clone();
         self.collect(&ctx, settings);
         self.count_time(ctx.input(|i| i.focused));
@@ -264,20 +302,19 @@ impl Reader {
         self.wants.clear();
         let window = ui.max_rect();
         let mut wish = Wish::Stay;
-        for action in ctx.input_mut(|i| keys::pressed(i, settings)) {
-            if let Some(new) = self.act(action, window, &ctx, settings, toast) {
-                wish = new;
-            }
-        }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, eframe::egui::Key::F11)) {
-            self.act(Action::Full, window, &ctx, settings, toast);
-        }
+        let mut actions = input.actions.to_vec();
 
         self.backdrop(ui, window, settings);
         let stage = self.stage(window);
         let touch = ui.interact(window, ui.scope_id().with("stage"), Sense::click_and_drag());
-        if !self.help && !self.end {
-            self.mouse(&touch, stage, &ctx, settings);
+        if !input.asleep && !self.end {
+            actions.extend(self.mouse(&touch, stage, &ctx, settings));
+            actions.extend(self.sticks(input, stage, &ctx, settings));
+        }
+        for action in actions {
+            if let Some(new) = self.act(action, window, &ctx, settings, toast) {
+                wish = new;
+            }
         }
         // For slow archives and drives: do not pair pages before knowing which are wide.
         if self.all_measured || self.opened.elapsed() > Duration::from_millis(500) {
@@ -291,11 +328,20 @@ impl Reader {
         {
             wish = new;
         }
-        if let Some(new) = self.cards(ui, window, settings) {
+        if let Some(new) = self.cards(ui, window) {
             wish = new;
         }
-        if self.lens && touch.hovered() {
-            self.magnifier(ui, stage, settings);
+        // The mouse takes the magnifier back from the controller as soon as it moves.
+        if ctx.input(|i| i.pointer.is_moving()) {
+            self.lens_at = None;
+        }
+        let pointer = ctx
+            .input(|i| i.pointer.hover_pos())
+            .filter(|_| touch.hovered());
+        if self.lens
+            && let Some(at) = self.lens_at.or(pointer)
+        {
+            self.magnifier(ui, stage, settings, at);
         }
         self.remember(settings);
         self.let_go();
@@ -398,13 +444,18 @@ impl Reader {
     ) -> Option<Wish> {
         let layout = self.layout(settings);
         let view = self.stage(window).height();
-        if self.help && !matches!(action, Action::Help | Action::Back) {
-            return None;
+        if action.is_general() && action != Action::Back {
+            return Some(Wish::Do(action));
         }
         if self.end {
             match action {
                 Action::Next => return self.next.clone().map(Wish::Open),
-                Action::Back | Action::Left | Action::Right | Action::Up | Action::First => {
+                Action::Back
+                | Action::Left
+                | Action::Right
+                | Action::Up
+                | Action::Previous
+                | Action::First => {
                     self.end = false;
                 }
                 _ => {}
@@ -420,17 +471,24 @@ impl Reader {
             }
             Action::Up | Action::Down => {
                 let down = action == Action::Down;
-                if layout == Layout::Strip || self.can_scroll(down) {
+                if layout == Layout::Strip || self.can_scroll(down, settings) {
                     self.glide += if down { 140.0 } else { -140.0 };
                 } else {
                     self.step(down, view, ctx, settings);
                 }
             }
             Action::Next => {
-                if layout != Layout::Strip && self.can_scroll(true) {
+                if layout != Layout::Strip && self.can_scroll(true, settings) {
                     self.glide += view * 0.85;
                 } else {
                     self.step(true, view, ctx, settings);
+                }
+            }
+            Action::Previous => {
+                if layout != Layout::Strip && self.can_scroll(false, settings) {
+                    self.glide -= view * 0.85;
+                } else {
+                    self.step(false, view, ctx, settings);
                 }
             }
             Action::First => self.go(0),
@@ -466,6 +524,13 @@ impl Reader {
                 };
                 self.set_layout(next, settings);
             }
+            Action::Guide if layout == Layout::Strip => {
+                toast.say("Panel by panel works on pages, not on webtoons.");
+            }
+            Action::Guide => {
+                settings.guided = !settings.guided;
+                self.go(self.page);
+            }
             Action::Crop => settings.crop = !settings.crop,
             Action::Lens => self.lens = !self.lens,
             Action::Scroll if layout == Layout::Strip => self.auto = !self.auto,
@@ -475,15 +540,8 @@ impl Reader {
                 self.controls = true;
             }
             Action::Hide => self.controls = !self.controls,
-            Action::Full => {
-                let full = ctx.input(|i| i.viewport().fullscreen == Some(true));
-                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!full));
-            }
-            Action::Help => self.help = !self.help,
             Action::Back => {
-                if self.help {
-                    self.help = false;
-                } else if self.lens {
+                if self.lens {
                     self.lens = false;
                 } else if !self.controls {
                     self.controls = true;
@@ -491,6 +549,8 @@ impl Reader {
                     return Some(Wish::Close);
                 }
             }
+            // Done above.
+            _ => {}
         }
         None
     }
@@ -513,7 +573,7 @@ impl Reader {
         self.touch();
     }
 
-    fn go(&mut self, page: usize) {
+    pub fn go(&mut self, page: usize) {
         self.page = page.min(self.book.len() - 1);
         self.within = 0.0;
         self.zoom = 1.0;
@@ -521,7 +581,11 @@ impl Reader {
         self.arrive = Some(Arrive::Start);
     }
 
-    fn can_scroll(&self, down: bool) -> bool {
+    /// Never from panel to panel, because there the view follows the panels.
+    fn can_scroll(&self, down: bool, settings: &Settings) -> bool {
+        if self.is_guided(settings) {
+            return false;
+        }
         let to = self.scroll.y + self.glide;
         if down {
             to < self.room.y - 1.0
@@ -539,6 +603,9 @@ impl Reader {
             } else {
                 self.glide += view * if forward { 0.75 } else { -0.75 };
             }
+            return;
+        }
+        if self.next_panel(forward, settings) {
             return;
         }
         let spreads = self.spreads(settings);
@@ -576,8 +643,18 @@ impl Reader {
         stage: Rect,
         ctx: &Context,
         settings: &mut Settings,
-    ) {
+    ) -> Vec<Action> {
         let strip = self.layout(settings) == Layout::Strip;
+        let actions = [
+            PointerButton::Secondary,
+            PointerButton::Middle,
+            PointerButton::Extra1,
+            PointerButton::Extra2,
+        ]
+        .into_iter()
+        .filter(|&button| touch.clicked_by(button))
+        .filter_map(|button| controls::of_mouse(settings, button))
+        .collect();
         if touch.clicked_by(PointerButton::Primary)
             && let Some(at) = touch.interact_pointer_pos()
         {
@@ -589,12 +666,6 @@ impl Reader {
                 self.step(forward, stage.height(), ctx, settings);
             }
         }
-        if touch.clicked_by(PointerButton::Extra1) {
-            self.step(false, stage.height(), ctx, settings);
-        }
-        if touch.clicked_by(PointerButton::Extra2) {
-            self.step(true, stage.height(), ctx, settings);
-        }
         if touch.dragged_by(PointerButton::Primary) {
             self.auto = false;
             self.glide = 0.0;
@@ -605,7 +676,7 @@ impl Reader {
             }
         }
         if !touch.hovered() {
-            return;
+            return actions;
         }
         let (zoom, moved, notches, at) = ctx.input(|i| {
             let notches: f32 = i
@@ -641,17 +712,17 @@ impl Reader {
                 let at = at.unwrap_or(stage.center()) - stage.min;
                 self.scroll = (self.scroll + at) * (self.zoom / old) - at;
             }
-            return;
+            return actions;
         }
         if strip {
             if moved.y != 0.0 {
                 self.glide = 0.0;
                 self.scroll_strip(-moved.y, stage, settings);
             }
-            return;
+            return actions;
         }
         let down = notches < 0.0;
-        if notches != 0.0 && !self.can_scroll(down) {
+        if notches != 0.0 && !self.can_scroll(down, settings) {
             // A change of direction begins to count again.
             if (self.wheel < 0.0) != down {
                 self.wheel = 0.0;
@@ -660,10 +731,60 @@ impl Reader {
             if self.wheel.abs() >= 0.99 {
                 self.wheel = 0.0;
                 self.step(down, stage.height(), ctx, settings);
-                return;
+                return actions;
             }
         }
         self.scroll -= moved;
+        actions
+    }
+
+    /// Both sticks move the magnifier or scroll. Where nothing scrolls, the left one turns pages.
+    fn sticks(
+        &mut self,
+        input: &Input<'_>,
+        stage: Rect,
+        ctx: &Context,
+        settings: &Settings,
+    ) -> Option<Action> {
+        let push = if input.left.length() > input.right.length() {
+            input.left
+        } else {
+            input.right
+        };
+        if input.left.x.abs() < 0.3 {
+            self.flicked = false;
+        }
+        if push == Vec2::ZERO {
+            return None;
+        }
+        ctx.request_repaint();
+        // Slow near the middle, for small movements.
+        let by = push * push.length() * ctx.input(|i| i.stable_dt.min(0.1));
+        if self.lens {
+            let at = self.lens_at.unwrap_or(stage.center()) + by * 900.0;
+            self.lens_at = Some(at.clamp(stage.min, stage.max));
+            return None;
+        }
+        self.glide = 0.0;
+        if self.layout(settings) == Layout::Strip {
+            self.auto = false;
+            self.scroll_strip(by.y * 2200.0, stage, settings);
+            return None;
+        }
+        self.scroll += by * 1800.0;
+        if (self.room.x < 1.0 || self.is_guided(settings))
+            && input.left.x.abs() > 0.7
+            && !self.flicked
+        {
+            // Once for each push.
+            self.flicked = true;
+            return Some(if input.left.x < 0.0 {
+                Action::Left
+            } else {
+                Action::Right
+            });
+        }
+        None
     }
 
     /// Moves a strip by this many points.

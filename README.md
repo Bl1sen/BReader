@@ -9,11 +9,16 @@ It opens folders of pictures, CBZ, CBR, 7z, PDF and EPUB, and never changes your
 - **A library** of covers. Each folder in your manga folder becomes a series; loose files are grouped by their names. It shows how far you are in each series, and "Continue reading" goes on at your page.
 - **Colours from covers:** the window follows what you are reading.
 - **Pages side by side**, read from right to left. Wide spreads stand alone, and they also show how the pages before them pair up. **O** shifts the pairs from the page you are on, and the book remembers it.
+- **Panel by panel:** **P** fills the window with one panel after another, in reading order. Pages whose panels cannot be told apart are shown whole.
 - **Webtoons** open as one long strip by themselves, with auto-scroll.
 - **Sharp scaling, border cropping and a magnifier.**
 - **Your place** is kept for every book, and the next volume in the folder follows.
 
-Press **K** for all shortcuts.
+- **Tabs and windows:** right-click a book to open it in a new tab or window, or click it with the middle mouse button. **M** moves a window to your other screen.
+- **Reading stats:** your time and pages by day and month, and what you read most. They stay on your PC.
+- **Your own buttons** for keyboard, mouse and Xbox controller. The library works with a controller too.
+
+Press **K** to see and change all shortcuts.
 
 AVIF and JPEG XL pages cannot be shown yet. The reader says so on the page.
 
@@ -33,12 +38,13 @@ Your settings, progress and reading time are in `%LOCALAPPDATA%\Manga Reader\man
 |---|---|
 | `src/book` | Opening every kind of book as a list of pages |
 | `src/pairing.rs` | Which pages belong side by side, and what a webtoon looks like |
+| `src/panels.rs` | Finding the panels of a page and their order |
 | `src/crop.rs`, `src/picture.rs` | Finding borders, decoding and scaling |
 | `src/loader.rs` | Background threads that prepare what is on screen |
 | `src/shelf.rs` | Working out series and volumes from folders and names |
 | `src/library.rs` | The library, and the thread that keeps it up to date |
 | `src/covers.rs` | Making and keeping covers |
 | `src/store.rs` | Settings, progress and what is in the library |
-| `src/ui` | The window |
+| `src/ui` | The windows. `pane.rs` is one window with its tabs, `controls.rs` the shortcuts, and `pad.rs` the controller |
 
 RAR files are read with [UnRAR](https://www.rarlab.com/rar_add.htm), whose licence does not allow using its code to make a RAR-compatible archiver.

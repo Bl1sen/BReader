@@ -1,12 +1,17 @@
-//! The window: a start page, and the reader once a book is open.
+//! The windows, and what they share: the library, the settings and the controller.
 
+mod controls;
 mod graphics;
 mod icons;
-mod keys;
 mod library;
+mod pad;
+mod pane;
 mod pictures;
 mod reader;
+mod screens;
+mod shortcuts;
 mod start;
+mod stats;
 mod theme;
 
 use crate::{
@@ -18,18 +23,20 @@ use crate::{
 use anyhow::Result;
 use eframe::{
     CreationContext, Frame,
-    egui::{self, Align2, Context, Rect, Ui, ViewportCommand, pos2, vec2},
+    egui::{self, Align2, Context, Rect, Ui, ViewportId, pos2, vec2},
 };
 pub use graphics::options;
 use library::lower;
-use reader::{Reader, Wish};
+pub use pad::Button;
+use pad::Pad;
+use pane::{Pads, Pane, Place, Shown, Wish};
+use reader::Reader;
 use std::{
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, TryRecvError, channel},
     time::{Duration, Instant},
 };
 
-const NAME: &str = "Manga Reader";
 /// Reading progress is saved this long after the last page turn.
 const SAVE_AFTER: Duration = Duration::from_millis(600);
 
@@ -74,6 +81,12 @@ struct Opened {
     next: Option<PathBuf>,
 }
 
+struct Opening {
+    window: ViewportId,
+    place: Place,
+    result: Receiver<Result<Opened>>,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Picking {
     File,
@@ -82,26 +95,32 @@ enum Picking {
     Library,
 }
 
+type Picked = (ViewportId, Picking, Receiver<Option<PathBuf>>);
+
 pub struct App {
     store: Store,
     settings: Settings,
     saved_settings: Settings,
     recent: Vec<start::Recent>,
-    reader: Option<Reader>,
-    opening: Option<Receiver<Result<Opened>>>,
-    picking: Option<(Picking, Receiver<Option<PathBuf>>)>,
+    /// The first one is the main window. Closing it ends the app.
+    panes: Vec<Pane>,
+    /// Counts the windows, because a closed one's name must not be used again.
+    windows: usize,
+    opening: Vec<Opening>,
+    picking: Option<Picked>,
     librarian: Librarian,
     library: Library,
+    covers: PathBuf,
     /// Covers made and to make.
     busy: Option<(usize, usize)>,
-    page: library::Page,
-    toast: Toast,
+    pad: Pad,
 }
 
 impl App {
     /// `database` is where progress is kept, and `first` a book to open at once.
     pub fn new(cc: &CreationContext<'_>, database: &Path, first: Option<PathBuf>) -> Self {
-        theme::install(&cc.egui_ctx);
+        let ctx = &cc.egui_ctx;
+        theme::install(ctx);
         std::thread::spawn(book::clear_leftovers);
         let mut toast = Toast::default();
         let store = Store::open(database).unwrap_or_else(|error| {
@@ -119,40 +138,62 @@ impl App {
         if let Err(error) = Covers::open(&covers) {
             toast.say(format!("Covers cannot be kept: {error:#}"));
         }
-        let ctx = cc.egui_ctx.clone();
+        let wake = ctx.clone();
         let librarian = Librarian::new(database.to_owned(), covers.clone(), move || {
-            ctx.request_repaint();
+            wake.request_repaint();
         });
         librarian.ask(Ask::Scan);
+        let mut main = Pane::new(
+            ViewportId::ROOT,
+            graphics::window(),
+            library::Page::new(covers.clone(), ctx),
+        );
+        main.toast = toast;
         let mut app = Self {
             // Known at once, or the start page would flash up before the library.
             library: Library::load(&store).unwrap_or_default(),
             librarian,
             busy: None,
-            page: library::Page::new(covers, &cc.egui_ctx),
             recent: start::recent(&store),
             store,
             saved_settings: settings.clone(),
             settings,
-            reader: None,
-            opening: None,
+            panes: vec![main],
+            windows: 1,
+            opening: Vec::new(),
             picking: None,
-            toast,
+            covers,
+            pad: Pad::new(ctx),
         };
         if let Some(path) = first {
-            app.open(path, &cc.egui_ctx);
+            app.open(path, Place::Here, ViewportId::ROOT, ctx);
         }
         app
     }
 
     /// For tests: the page being read, counted from 0, and whether it is on screen.
     pub fn reading(&self) -> Option<(usize, bool)> {
-        self.reader.as_ref().map(|r| (r.page(), r.is_shown()))
+        self.panes[0].reader().map(|r| (r.page(), r.is_shown()))
+    }
+
+    /// For tests: the panel being read, counted from 0, and how many there are on these pages.
+    pub fn panel(&self) -> Option<(usize, usize)> {
+        self.panes[0].reader().map(Reader::panel)
     }
 
     /// For tests: covers still to be made.
     pub fn is_busy(&self) -> bool {
         self.busy.is_some()
+    }
+
+    /// For tests: how many books are open in each window.
+    pub fn open_books(&self) -> Vec<usize> {
+        self.panes.iter().map(|p| p.tabs.len()).collect()
+    }
+
+    /// For tests, which have no controller.
+    pub fn press(&self, button: Button) {
+        self.pad.press(button);
     }
 
     /// For tests, which cannot use the folder window.
@@ -163,24 +204,31 @@ impl App {
                 self.librarian.ask(Ask::Scan);
                 self.reload();
             }
-            Err(error) => self.toast.say(format!("{error:#}.")),
+            Err(error) => self.say(ViewportId::ROOT, format!("{error:#}.")),
         }
+    }
+
+    /// Shows a message in this window, or in the main one if it is closed by now.
+    fn say(&mut self, window: ViewportId, text: impl Into<String>) {
+        let at = self.panes.iter().position(|p| p.id == window);
+        self.panes[at.unwrap_or(0)].toast.say(text);
     }
 
     /// Shows a change at once, without waiting for the librarian.
     fn reload(&mut self) {
         match Library::load(&self.store) {
             Ok(library) => self.library = library,
-            Err(error) => self
-                .toast
-                .say(format!("Your library could not be read: {error:#}")),
+            Err(error) => self.say(
+                ViewportId::ROOT,
+                format!("Your library could not be read: {error:#}"),
+            ),
         }
         // Its next answer may have been on its way already.
         self.librarian.ask(Ask::Refresh);
     }
 
-    fn open(&mut self, path: PathBuf, ctx: &Context) {
-        let (send, receive) = channel();
+    fn open(&mut self, path: PathBuf, place: Place, window: ViewportId, ctx: &Context) {
+        let (send, result) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let opened = book::open(&path).map(|book| Opened {
@@ -190,10 +238,19 @@ impl App {
             let _ = send.send(opened);
             ctx.request_repaint();
         });
-        self.opening = Some(receive);
+        if place != Place::Behind {
+            // Only the last one chosen, after several clicks.
+            self.opening
+                .retain(|o| o.window != window || o.place == Place::Behind);
+        }
+        self.opening.push(Opening {
+            window,
+            place,
+            result,
+        });
     }
 
-    fn pick(&mut self, what: Picking, ctx: &Context) {
+    fn pick(&mut self, what: Picking, window: ViewportId, ctx: &Context) {
         if self.picking.is_some() {
             return;
         }
@@ -217,50 +274,66 @@ impl App {
             let _ = send.send(chosen);
             ctx.request_repaint();
         });
-        self.picking = Some((what, receive));
+        self.picking = Some((window, what, receive));
     }
 
     fn collect(&mut self, ctx: &Context) {
-        match self.picking.as_ref().map(|(what, p)| (*what, p.try_recv())) {
-            Some((what, Ok(chosen))) => {
+        match self
+            .picking
+            .as_ref()
+            .map(|(window, what, p)| (*window, *what, p.try_recv()))
+        {
+            Some((window, what, Ok(chosen))) => {
                 self.picking = None;
                 match chosen {
                     Some(path) if what == Picking::Library => self.add_folder(&path),
-                    Some(path) => self.open(path, ctx),
+                    Some(path) => self.open(path, Place::Here, window, ctx),
                     None => {}
                 }
             }
-            Some((_, Err(TryRecvError::Disconnected))) => self.picking = None,
+            Some((_, _, Err(TryRecvError::Disconnected))) => self.picking = None,
             _ => {}
         }
         match self.librarian.news() {
             Some(Ok(news)) => {
                 self.library = news.library;
                 self.busy = news.busy;
-                self.page.pictures.look_again();
+                for pane in &mut self.panes {
+                    pane.page.pictures.look_again();
+                }
             }
             Some(Err(error)) => {
                 self.busy = None;
-                self.toast
-                    .say(format!("Your library cannot be kept up to date: {error:#}"));
+                self.say(
+                    ViewportId::ROOT,
+                    format!("Your library cannot be kept up to date: {error:#}"),
+                );
             }
             None => {}
         }
-        match self.opening.as_ref().map(Receiver::try_recv) {
-            Some(Ok(Ok(opened))) => {
-                self.opening = None;
-                self.start(opened, ctx);
+        let mut at = 0;
+        while at < self.opening.len() {
+            match self.opening[at].result.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    at += 1;
+                    continue;
+                }
+                Ok(Ok(opened)) => {
+                    let Opening { window, place, .. } = self.opening.remove(at);
+                    self.start(opened, place, window, ctx);
+                }
+                Ok(Err(error)) => {
+                    let window = self.opening.remove(at).window;
+                    self.say(window, format!("{error:#}"));
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.opening.remove(at);
+                }
             }
-            Some(Ok(Err(error))) => {
-                self.opening = None;
-                self.toast.say(format!("{error:#}"));
-            }
-            Some(Err(TryRecvError::Disconnected)) => self.opening = None,
-            _ => {}
         }
     }
 
-    fn start(&mut self, mut opened: Opened, ctx: &Context) {
+    fn start(&mut self, mut opened: Opened, place: Place, window: ViewportId, ctx: &Context) {
         if let Some((series, at)) = self.library.find(&opened.book.id) {
             let label = &series.volumes[at].label;
             if *label != series.title {
@@ -269,46 +342,81 @@ impl App {
             // The library knows the order across folders too.
             opened.next = series.volumes.get(at + 1).map(|v| PathBuf::from(&v.id));
         }
-        self.save_progress(true);
-        let progress = self
-            .store
-            .progress(&opened.book.id)
-            .unwrap_or_else(|error| {
-                self.toast.say(format!("{error:#}"));
-                None
-            })
-            .unwrap_or_default();
-        ctx.send_viewport_cmd(ViewportCommand::Title(format!(
-            "{} - {NAME}",
-            opened.book.title
-        )));
-        self.reader = Some(Reader::new(opened.book, opened.next, progress, ctx));
-    }
-
-    fn close_book(&mut self, ctx: &Context) {
-        self.save_progress(true);
-        self.reader = None;
-        self.recent = start::recent(&self.store);
-        self.reload();
-        ctx.send_viewport_cmd(ViewportCommand::Title(NAME.into()));
-        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
-    }
-
-    fn save_progress(&mut self, now: bool) {
-        let Some(reader) = &mut self.reader else {
+        // It may be open already, further on than what was stored.
+        self.save_all(true);
+        let id = opened.book.id.clone();
+        let mut at = self.panes.iter().position(|p| p.id == window).unwrap_or(0);
+        if place == Place::Window {
+            at = self.add_window(ctx);
+        } else if place != Place::Instead
+            && let Some(tab) = self.panes[at].tabs.iter().position(|r| r.book.id == id)
+        {
+            let start = opened.book.start;
+            if place == Place::Here {
+                self.panes[at].show_tab(Some(tab));
+            }
+            if let Some(page) = start {
+                self.panes[at].tabs[tab].go(page);
+            }
             return;
-        };
-        if let Some(progress) = reader.unsaved(if now { Duration::ZERO } else { SAVE_AFTER })
+        }
+        let progress = self.store.progress(&id).unwrap_or_else(|error| {
+            self.say(window, format!("{error:#}"));
+            None
+        });
+        let reader = Reader::new(opened.book, opened.next, progress.unwrap_or_default(), ctx);
+        if let Some(mut old) = self.panes[at].add(reader, place) {
+            self.save(&mut old, true, window);
+        }
+    }
+
+    /// Opens an empty window, on another screen if there is one. Returns its place in the list.
+    fn add_window(&mut self, ctx: &Context) -> usize {
+        let id = ViewportId::from_hash_of(("window", self.windows));
+        self.windows += 1;
+        let mut builder = graphics::window();
+        let scale = ctx.pixels_per_point();
+        let here = ctx.input(|i| i.viewport().outer_rect);
+        if let Some(here) = here {
+            let here = Rect::from_min_max(
+                (here.min.to_vec2() * scale).to_pos2(),
+                (here.max.to_vec2() * scale).to_pos2(),
+            );
+            if let Some(there) = screens::other(&screens::all(), here) {
+                let at = screens::placed(there, graphics::SIZE * scale);
+                builder = builder.with_position((at.to_vec2() / scale).to_pos2());
+            }
+        }
+        let page = library::Page::new(self.covers.clone(), ctx);
+        self.panes.push(Pane::new(id, builder, page));
+        self.panes.len() - 1
+    }
+
+    fn save(&mut self, reader: &mut Reader, now: bool, window: ViewportId) {
+        let after = if now { Duration::ZERO } else { SAVE_AFTER };
+        if let Some(progress) = reader.unsaved(after)
             && let Err(error) = self.store.save_progress(&reader.book.id, &progress)
         {
-            self.toast
-                .say(format!("Your place could not be saved: {error:#}"));
+            self.say(window, format!("Your place could not be saved: {error:#}"));
         }
         if let Some(sitting) = reader.unsaved_sitting(now)
             && let Err(error) = self.store.save_sitting(&reader.book.id, &sitting)
         {
-            self.toast
-                .say(format!("Your reading time could not be saved: {error:#}"));
+            self.say(
+                window,
+                format!("Your reading time could not be saved: {error:#}"),
+            );
+        }
+    }
+
+    fn save_all(&mut self, now: bool) {
+        for at in 0..self.panes.len() {
+            let window = self.panes[at].id;
+            let mut tabs = std::mem::take(&mut self.panes[at].tabs);
+            for reader in &mut tabs {
+                self.save(reader, now, window);
+            }
+            self.panes[at].tabs = tabs;
         }
     }
 
@@ -317,10 +425,88 @@ impl App {
             return;
         }
         if let Err(error) = self.store.save_settings(&self.settings) {
-            self.toast
-                .say(format!("Your settings could not be saved: {error:#}"));
+            self.say(
+                ViewportId::ROOT,
+                format!("Your settings could not be saved: {error:#}"),
+            );
         }
         self.saved_settings = self.settings.clone();
+    }
+
+    fn grant(&mut self, wish: Wish, window: ViewportId, ctx: &Context) {
+        match wish {
+            Wish::Open(path, place) => self.open(path, place, window, ctx),
+            Wish::Closed(mut reader) => {
+                self.save(&mut reader, true, window);
+                self.recent = start::recent(&self.store);
+                self.reload();
+            }
+            Wish::Home => {
+                self.save_all(true);
+                self.recent = start::recent(&self.store);
+                self.reload();
+            }
+            Wish::Detach(mut reader) => {
+                reader.rest();
+                let at = self.add_window(ctx);
+                self.panes[at].add(*reader, Place::Here);
+            }
+            Wish::NewWindow => {
+                self.add_window(ctx);
+            }
+            Wish::Pick(what) => self.pick(what, window, ctx),
+            Wish::RemoveFolder(number) => {
+                match self.store.remove_folder(number) {
+                    Ok(()) => self.say(
+                        window,
+                        "Removed from the library. Your files and progress are kept.",
+                    ),
+                    Err(error) => {
+                        self.say(window, format!("It could not be removed: {error:#}"));
+                    }
+                }
+                self.reload();
+            }
+            Wish::Scan => {
+                self.say(window, "Looking for new books.");
+                self.librarian.ask(Ask::Scan);
+            }
+            Wish::Mark(volumes, read) => {
+                if let Err(error) = self.store.mark(&volumes, read) {
+                    self.say(window, format!("That could not be saved: {error:#}"));
+                }
+                self.reload();
+            }
+            Wish::Stats => {
+                self.save_all(true);
+                match self.store.stats() {
+                    Ok(stats) => {
+                        if let Some(pane) = self.panes.iter_mut().find(|p| p.id == window) {
+                            pane.page.stats = Some(stats);
+                        }
+                    }
+                    Err(error) => {
+                        self.say(window, format!("Your stats could not be read: {error:#}"));
+                    }
+                }
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn show_pane(&mut self, at: usize, ui: &mut Ui, pads: &Pads) -> Vec<Wish> {
+        let window = self.panes[at].id;
+        let shown = Shown {
+            library: &self.library,
+            settings: &mut self.settings,
+            recent: &self.recent,
+            busy: self.busy,
+            opening: self
+                .opening
+                .iter()
+                .any(|o| o.window == window && o.place != Place::Behind),
+        };
+        self.panes[at].show(ui, shown, pads)
     }
 }
 
@@ -328,79 +514,61 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut Frame) {
         let ctx = ui.ctx().clone();
         self.collect(&ctx);
-        let dropped = ctx.input(|i| i.raw.dropped_files.iter().find_map(start::dropped_path));
-        if let Some(path) = dropped {
-            self.open(path, &ctx);
-        }
-        ui.painter().rect_filled(ui.max_rect(), 0, theme::PAGE);
-        if let Some(reader) = &mut self.reader {
-            let accent = reader.accent().filter(|_| self.settings.follow);
-            let accent = accent.map_or(theme::ACCENT, |[r, g, b]| egui::Color32::from_rgb(r, g, b));
-            theme::set_accent(&ctx, accent);
-            match reader.show(ui, &mut self.settings, &mut self.toast) {
-                Wish::Stay => {}
-                Wish::Close => self.close_book(&ctx),
-                Wish::Open(path) => self.open(path, &ctx),
-            }
-        } else if !self.library.folders.is_empty() {
-            match self
-                .page
-                .show(ui, &self.library, &mut self.settings, self.busy)
-            {
-                library::Wish::Nothing => {}
-                library::Wish::Open(path) => self.open(path, &ctx),
-                library::Wish::File => self.pick(Picking::File, &ctx),
-                library::Wish::AddFolder => self.pick(Picking::Library, &ctx),
-                library::Wish::RemoveFolder(number) => {
-                    match self.store.remove_folder(number) {
-                        Ok(()) => self
-                            .toast
-                            .say("Removed from the library. Your files and progress are kept."),
-                        Err(error) => self
-                            .toast
-                            .say(format!("It could not be removed: {error:#}")),
-                    }
-                    self.reload();
+
+        let focused: Vec<Option<bool>> = ctx.input(|i| {
+            let views = &i.raw.viewports;
+            let one = |p: &Pane| views.get(&p.id).and_then(|v| v.focused);
+            self.panes.iter().map(one).collect()
+        });
+        // Tests do not say which window is in front.
+        let front = focused.iter().position(|f| *f == Some(true));
+        let front = front.or(focused.iter().all(Option::is_none).then_some(0));
+        self.pad.wake(front.is_some());
+        let (left, right) = self.pad.sticks();
+        let pads = Pads {
+            presses: self.pad.presses(),
+            left,
+            right,
+        };
+        let none = Pads::default();
+        let pads_of = |at: usize| if front == Some(at) { &pads } else { &none };
+
+        let mut wishes: Vec<(ViewportId, Wish)> = Vec::new();
+        let new = self.show_pane(0, ui, pads_of(0));
+        wishes.extend(new.into_iter().map(|w| (ViewportId::ROOT, w)));
+        let mut closed = Vec::new();
+        for at in 1..self.panes.len() {
+            let (id, builder) = (self.panes[at].id, self.panes[at].builder.clone());
+            ctx.show_viewport_immediate(id, builder, |ui, _| {
+                let new = self.show_pane(at, ui, pads_of(at));
+                wishes.extend(new.into_iter().map(|w| (id, w)));
+                if ui.ctx().input(|i| i.viewport().close_requested()) {
+                    closed.push(id);
                 }
-                library::Wish::Scan => {
-                    self.toast.say("Looking for new books.");
-                    self.librarian.ask(Ask::Scan);
-                }
-                library::Wish::Mark(volumes, read) => {
-                    if let Err(error) = self.store.mark(&volumes, read) {
-                        self.toast
-                            .say(format!("That could not be saved: {error:#}"));
-                    }
-                    self.reload();
-                }
-            }
-        } else {
-            match start::show(ui, &self.recent) {
-                start::Wish::Nothing => {}
-                start::Wish::File => self.pick(Picking::File, &ctx),
-                start::Wish::Folder => self.pick(Picking::Folder, &ctx),
-                start::Wish::Library => self.pick(Picking::Library, &ctx),
-                start::Wish::Open(path) => self.open(path, &ctx),
-            }
+            });
         }
-        if self.opening.is_some() {
-            let area = Rect::from_center_size(ui.max_rect().center(), vec2(72.0, 72.0));
-            theme::glass(ui.painter(), area, 24, true);
-            egui::Spinner::new().paint_at(ui, area.shrink(18.0));
+        for (window, wish) in wishes {
+            self.grant(wish, window, &ctx);
         }
-        self.toast.show(ui);
+        if !closed.is_empty() {
+            self.save_all(true);
+            self.panes.retain(|p| !closed.contains(&p.id));
+            self.reload();
+        }
         if !ctx.input(|i| i.pointer.any_down()) {
             // Not at every step of a slider.
             self.save_settings();
         }
-        self.save_progress(false);
+        self.save_all(false);
     }
 
     fn on_exit(&mut self) {
-        self.save_progress(true);
+        self.save_all(true);
         self.save_settings();
-        if let Some(reader) = self.reader.take() {
-            reader.finish();
+        for pane in &mut self.panes {
+            for reader in pane.tabs.drain(..) {
+                reader.finish();
+            }
         }
     }
 }

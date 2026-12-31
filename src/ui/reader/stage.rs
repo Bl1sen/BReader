@@ -1,6 +1,6 @@
 //! Placing pages on the screen, asking for them, and painting them.
 
-use super::{Arrive, Reader};
+use super::{Arrive, Reader, guide};
 use crate::{
     loader::{Job, PIECE, Shape},
     pairing::Spread,
@@ -21,9 +21,9 @@ const LENS_ZOOM: f32 = 2.3;
 
 /// A page and where it goes, in points.
 #[derive(Clone, Copy)]
-struct Placed {
-    page: usize,
-    rect: Rect,
+pub(super) struct Placed {
+    pub page: usize,
+    pub rect: Rect,
 }
 
 impl Reader {
@@ -107,9 +107,12 @@ impl Reader {
             self.finished();
         }
         let scale = ui.pixels_per_point();
+        let focus = self.follow_panel(ui, spreads[here], stage, settings, now);
         let (_, total) = self.lay_out(spreads[here], stage, settings, self.zoom, scale);
         self.room = (total - stage.size()).max(Vec2::ZERO);
-        if let Some(arrive) = self.arrive.take() {
+        if let Some(focus) = focus {
+            self.scroll = focus.center().to_vec2() * total - stage.size() / 2.0;
+        } else if let Some(arrive) = self.arrive.take() {
             let far_side = (arrive == Arrive::Start) == self.backwards(settings);
             self.scroll = vec2(
                 if far_side { self.room.x } else { 0.0 },
@@ -120,7 +123,9 @@ impl Reader {
                 },
             );
         }
-        self.scroll = self.scroll.clamp(Vec2::ZERO, self.room);
+        if focus.is_none() {
+            self.scroll = self.scroll.clamp(Vec2::ZERO, self.room);
+        }
         let placed = self.placed(spreads[here], stage, settings, self.zoom, scale);
 
         let (mut slide, mut strength) = (Vec2::ZERO, 1.0);
@@ -136,10 +141,18 @@ impl Reader {
             }
         }
         self.paint_all(ui, painter, &placed, stage, settings, slide, strength);
+        if let Some(focus) = focus
+            && let Some(all) = placed.iter().map(|p| p.rect).reduce(Rect::union)
+        {
+            guide::shade(painter, stage, all.translate(slide), focus);
+        }
 
         // The next pages, so that turning is instant.
         for near in [here + 1, here + 2, here.wrapping_sub(1), here + 3] {
             if let Some(&spread) = spreads.get(near) {
+                if settings.guided {
+                    self.learn(spread);
+                }
                 for Placed { page, rect } in self.placed(spread, stage, settings, 1.0, scale) {
                     self.prepare(page, rect, stage, settings, scale);
                 }
@@ -148,7 +161,7 @@ impl Reader {
     }
 
     /// Sizes of the pages from left to right, and of all of them together.
-    fn lay_out(
+    pub(super) fn lay_out(
         &self,
         spread: Spread,
         stage: Rect,
@@ -162,10 +175,15 @@ impl Reader {
         }
         let parts: Vec<Vec2> = pages.iter().map(|&p| self.part(p, settings)).collect();
         let gap = if spread.pair { settings.gap } else { 0.0 };
+        let fit = if self.is_guided(settings) {
+            Fit::Page
+        } else {
+            settings.fit
+        };
         // Both pages get the same height, even if one was scanned larger.
         let aspect: f32 = parts.iter().map(|p| p.x / p.y).sum();
         let by_width = (stage.width() - gap - if self.controls { 28.0 } else { 0.0 }) / aspect;
-        let height = match settings.fit {
+        let height = match fit {
             Fit::Page => by_width.min(stage.height() - if self.controls { 8.0 } else { 0.0 }),
             Fit::Width => by_width,
             Fit::Full => parts.iter().map(|p| p.y).fold(0.0, f32::max) / scale,
@@ -178,7 +196,7 @@ impl Reader {
             .zip(&parts)
             .map(|(&page, part)| (page, vec2(whole(height * part.x / part.y), whole(height))))
             .collect();
-        let width = sizes.iter().map(|s| s.1.x).sum::<f32>() + gap;
+        let width = sizes.iter().map(|s| s.1.x).sum::<f32>() + gap * zoom;
         (sizes, vec2(width, whole(height)))
     }
 
@@ -192,8 +210,10 @@ impl Reader {
     ) -> Vec<Placed> {
         let (sizes, total) = self.lay_out(spread, stage, settings, zoom, scale);
         let whole = |points: f32| (points * scale).round() / scale;
+        let guided = self.is_guided(settings);
         let start = |stage: f32, room: f32, total: f32, scroll: f32| {
-            whole(if total <= room {
+            // A panel is in the middle of the window, even at the edge of its page.
+            whole(if total <= room && !guided {
                 stage + (room - total) / 2.0
             } else {
                 stage - scroll
@@ -205,7 +225,7 @@ impl Reader {
             .into_iter()
             .map(|(page, size)| {
                 let rect = Rect::from_min_size(pos2(left, top), size);
-                left = whole(rect.right() + settings.gap);
+                left = whole(rect.right() + settings.gap * zoom);
                 Placed { page, rect }
             })
             .collect()
@@ -394,10 +414,7 @@ impl Reader {
         }
     }
 
-    pub fn magnifier(&mut self, ui: &Ui, stage: Rect, settings: &Settings) {
-        let Some(center) = ui.ctx().input(|i| i.pointer.hover_pos()) else {
-            return;
-        };
+    pub fn magnifier(&mut self, ui: &Ui, stage: Rect, settings: &Settings, center: Pos2) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::None);
         let scale = ui.pixels_per_point();
         let placed = if self.layout(settings) == Layout::Strip {

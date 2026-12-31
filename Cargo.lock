@@ -2180,6 +2180,7 @@ dependencies = [
  "sevenz-rust2",
  "tempfile",
  "unrar",
+ "windows-sys 0.61.2",
  "winresource",
  "zip",
 ]

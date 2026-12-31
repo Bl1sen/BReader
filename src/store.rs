@@ -49,6 +49,8 @@ pub struct Settings {
     pub spot_webtoons: bool,
     pub fit: Fit,
     pub crop: bool,
+    /// One panel after another fills the window.
+    pub guided: bool,
     pub scaling: Scaling,
     pub behind: Behind,
     /// Points between two pages.
@@ -66,6 +68,8 @@ pub struct Settings {
     pub sort: Sort,
     /// Shortcuts that differ from the usual ones, as action and key names.
     pub keys: BTreeMap<String, String>,
+    pub mouse: BTreeMap<String, String>,
+    pub pad: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -76,6 +80,7 @@ impl Default for Settings {
             spot_webtoons: true,
             fit: Fit::Page,
             crop: false,
+            guided: false,
             scaling: Scaling::Sharp,
             behind: Behind::Cover,
             gap: 0.0,
@@ -87,6 +92,8 @@ impl Default for Settings {
             cover_size: 180.0,
             sort: Sort::LastRead,
             keys: BTreeMap::new(),
+            mouse: BTreeMap::new(),
+            pad: BTreeMap::new(),
         }
     }
 }
@@ -135,6 +142,31 @@ pub struct Row {
     pub series_title: String,
     pub volume: Volume,
 }
+
+/// The reading of one day or month.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bucket {
+    pub label: String,
+    pub seconds: u64,
+    pub pages: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stats {
+    /// The last 30 days and 12 months, oldest first.
+    pub days: Vec<Bucket>,
+    pub months: Vec<Bucket>,
+    pub seconds: u64,
+    pub pages: u64,
+    /// Days in a row with some reading, up to today or yesterday.
+    pub streak: usize,
+    /// Id, title and seconds of every book.
+    pub books: Vec<(String, String, u64)>,
+}
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 
 /// One stretch of reading, for the statistics.
 #[derive(Clone, Debug, PartialEq)]
@@ -463,6 +495,94 @@ impl Store {
         Ok(())
     }
 
+    /// Counts days by the clock of this PC.
+    pub fn stats(&self) -> Result<Stats> {
+        // `ago` counts back from now, so that days without reading are there too.
+        let buckets = |most: i64, unit: &str, start: &str, form: &str| -> Result<Vec<Bucket>> {
+            let mut query = self.db.prepare(&format!(
+                "WITH RECURSIVE n(ago) AS (SELECT {most} UNION ALL SELECT ago - 1 FROM n WHERE ago > 0),
+                 times AS (
+                     SELECT strftime('{form}', started_at / 1000, 'unixepoch', 'localtime') AS time,
+                            sum(seconds) AS seconds, sum(pages) AS pages
+                     FROM sittings GROUP BY time
+                 ),
+                 all_times AS (
+                     SELECT strftime('{form}', 'now', 'localtime', '{start}', '-' || ago || ' {unit}')
+                         AS time FROM n
+                 )
+                 SELECT time, coalesce(seconds, 0), coalesce(pages, 0)
+                 FROM all_times LEFT JOIN times USING(time) ORDER BY time"
+            ))?;
+            let rows = query.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?;
+            rows.map(|row| {
+                let (time, seconds, pages) = row?;
+                let mut parts = time
+                    .split('-')
+                    .skip(1)
+                    .filter_map(|p| p.parse::<usize>().ok());
+                let month = parts.next().map_or("", |m| MONTHS[(m - 1).min(11)]);
+                Ok(Bucket {
+                    label: match parts.next() {
+                        Some(day) => format!("{month} {day}"),
+                        None => month.to_owned(),
+                    },
+                    seconds: seconds as u64,
+                    pages: pages as u64,
+                })
+            })
+            .collect()
+        };
+        let days = buckets(29, "days", "start of day", "%Y-%m-%d")?;
+        let months = buckets(11, "months", "start of month", "%Y-%m")?;
+        let (seconds, pages): (i64, i64) = self.db.query_row(
+            "SELECT coalesce(sum(seconds), 0), coalesce(sum(pages), 0) FROM sittings",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let ago: Vec<i64> = self
+            .db
+            .prepare(
+                "SELECT DISTINCT CAST(julianday('now', 'localtime', 'start of day')
+                     - julianday(started_at / 1000, 'unixepoch', 'localtime', 'start of day')
+                     AS INTEGER) AS ago
+                 FROM sittings ORDER BY ago",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        // Today is not over yet, so yesterday is enough.
+        let first = ago.first().copied().filter(|&n| n <= 1);
+        let streak = first.map_or(0, |first| {
+            ago.iter()
+                .zip(first..)
+                .take_while(|(there, wanted)| *there == wanted)
+                .count()
+        });
+        let books = self
+            .db
+            .prepare(
+                "SELECT s.id, coalesce(json_extract(b.progress, '$.title'), s.id), sum(s.seconds)
+                 FROM sittings s LEFT JOIN books b ON b.id = s.id GROUP BY s.id",
+            )?
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u64))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Stats {
+            days,
+            months,
+            seconds: seconds as u64,
+            pages: pages as u64,
+            streak,
+            books,
+        })
+    }
+
     /// The books read last, newest first.
     pub fn recent(&self, most: usize) -> Result<Vec<(String, Progress)>> {
         let mut query = self.db.prepare_cached(
@@ -630,6 +750,33 @@ mod tests {
         assert_eq!(first.layout, Some(Layout::Single));
         assert!(unread.iter().all(|v| v.read_at == 0));
         assert!(store.recent(9).unwrap().is_empty());
+    }
+
+    #[test]
+    fn stats_count_days_and_streaks() {
+        let store = Store::in_memory();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let day = 24 * 3600 * 1000;
+        // Yesterday and the two days before, then a gap.
+        for (ago, seconds) in [(1, 60), (1, 30), (2, 100), (3, 100), (6, 1000), (400, 5)] {
+            let sitting = Sitting {
+                started_at: now - ago * day + seconds,
+                time: Duration::from_secs(seconds as u64),
+                pages: 2,
+            };
+            store.save_sitting("a", &sitting).unwrap();
+        }
+        let stats = store.stats().unwrap();
+        assert_eq!((stats.days.len(), stats.months.len()), (30, 12));
+        let last: Vec<u64> = stats.days.iter().rev().take(7).map(|d| d.seconds).collect();
+        assert_eq!(last, [0, 90, 100, 100, 0, 0, 1000]);
+        assert_eq!((stats.seconds, stats.pages, stats.streak), (1295, 12, 3));
+        assert_eq!(stats.months.iter().map(|m| m.seconds).sum::<u64>(), 1290);
+        assert_eq!(stats.books, [("a".into(), "a".into(), 1295)]);
+        assert_eq!(Store::in_memory().stats().unwrap().streak, 0);
     }
 
     #[test]
