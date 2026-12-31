@@ -176,6 +176,11 @@ impl App {
         self.panes[0].reader().map(|r| (r.page(), r.is_shown()))
     }
 
+    /// For tests: the panel being read, counted from 0, and how many there are on these pages.
+    pub fn panel(&self) -> Option<(usize, usize)> {
+        self.panes[0].reader().map(Reader::panel)
+    }
+
     /// For tests: covers still to be made.
     pub fn is_busy(&self) -> bool {
         self.busy.is_some()

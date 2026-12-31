@@ -9,6 +9,7 @@ It opens folders of pictures, CBZ, CBR, 7z, PDF and EPUB, and never changes your
 - **A library** of covers. Each folder in your manga folder becomes a series; loose files are grouped by their names. It shows how far you are in each series, and "Continue reading" goes on at your page.
 - **Colours from covers:** the window follows what you are reading.
 - **Pages side by side**, read from right to left. Wide spreads stand alone, and they also show how the pages before them pair up. **O** shifts the pairs from the page you are on, and the book remembers it.
+- **Panel by panel:** **P** fills the window with one panel after another, in reading order. Pages whose panels cannot be told apart are shown whole.
 - **Webtoons** open as one long strip by themselves, with auto-scroll.
 - **Sharp scaling, border cropping and a magnifier.**
 - **Your place** is kept for every book, and the next volume in the folder follows.
@@ -37,6 +38,7 @@ Your settings, progress and reading time are in `%LOCALAPPDATA%\Manga Reader\man
 |---|---|
 | `src/book` | Opening every kind of book as a list of pages |
 | `src/pairing.rs` | Which pages belong side by side, and what a webtoon looks like |
+| `src/panels.rs` | Finding the panels of a page and their order |
 | `src/crop.rs`, `src/picture.rs` | Finding borders, decoding and scaling |
 | `src/loader.rs` | Background threads that prepare what is on screen |
 | `src/shelf.rs` | Working out series and volumes from folders and names |

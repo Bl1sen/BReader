@@ -1,6 +1,7 @@
 //! One open book. `stage` places and paints the pages, `bars` holds the controls around them.
 
 mod bars;
+mod guide;
 mod stage;
 
 use super::{
@@ -98,6 +99,7 @@ pub struct Reader {
     /// Scrolling still to be done, smoothly.
     glide: f32,
     wheel: f32,
+    guide: guide::Guide,
     /// When the page was turned and to which side, for the short slide.
     turned: Option<(f64, f32)>,
     /// How the pages were last fitted, and since when.
@@ -169,6 +171,7 @@ impl Reader {
             arrive: Some(Arrive::Start),
             glide: 0.0,
             wheel: 0.0,
+            guide: guide::Guide::default(),
             turned: None,
             fitted: ([0; 4], 0.0),
             shown: false,
@@ -468,21 +471,21 @@ impl Reader {
             }
             Action::Up | Action::Down => {
                 let down = action == Action::Down;
-                if layout == Layout::Strip || self.can_scroll(down) {
+                if layout == Layout::Strip || self.can_scroll(down, settings) {
                     self.glide += if down { 140.0 } else { -140.0 };
                 } else {
                     self.step(down, view, ctx, settings);
                 }
             }
             Action::Next => {
-                if layout != Layout::Strip && self.can_scroll(true) {
+                if layout != Layout::Strip && self.can_scroll(true, settings) {
                     self.glide += view * 0.85;
                 } else {
                     self.step(true, view, ctx, settings);
                 }
             }
             Action::Previous => {
-                if layout != Layout::Strip && self.can_scroll(false) {
+                if layout != Layout::Strip && self.can_scroll(false, settings) {
                     self.glide -= view * 0.85;
                 } else {
                     self.step(false, view, ctx, settings);
@@ -520,6 +523,13 @@ impl Reader {
                     Layout::Strip => Layout::Single,
                 };
                 self.set_layout(next, settings);
+            }
+            Action::Guide if layout == Layout::Strip => {
+                toast.say("Panel by panel works on pages, not on webtoons.");
+            }
+            Action::Guide => {
+                settings.guided = !settings.guided;
+                self.go(self.page);
             }
             Action::Crop => settings.crop = !settings.crop,
             Action::Lens => self.lens = !self.lens,
@@ -571,7 +581,11 @@ impl Reader {
         self.arrive = Some(Arrive::Start);
     }
 
-    fn can_scroll(&self, down: bool) -> bool {
+    /// Never from panel to panel, because there the view follows the panels.
+    fn can_scroll(&self, down: bool, settings: &Settings) -> bool {
+        if self.is_guided(settings) {
+            return false;
+        }
         let to = self.scroll.y + self.glide;
         if down {
             to < self.room.y - 1.0
@@ -589,6 +603,9 @@ impl Reader {
             } else {
                 self.glide += view * if forward { 0.75 } else { -0.75 };
             }
+            return;
+        }
+        if self.next_panel(forward, settings) {
             return;
         }
         let spreads = self.spreads(settings);
@@ -705,7 +722,7 @@ impl Reader {
             return actions;
         }
         let down = notches < 0.0;
-        if notches != 0.0 && !self.can_scroll(down) {
+        if notches != 0.0 && !self.can_scroll(down, settings) {
             // A change of direction begins to count again.
             if (self.wheel < 0.0) != down {
                 self.wheel = 0.0;
@@ -755,7 +772,10 @@ impl Reader {
             return None;
         }
         self.scroll += by * 1800.0;
-        if self.room.x < 1.0 && input.left.x.abs() > 0.7 && !self.flicked {
+        if (self.room.x < 1.0 || self.is_guided(settings))
+            && input.left.x.abs() > 0.7
+            && !self.flicked
+        {
             // Once for each push.
             self.flicked = true;
             return Some(if input.left.x < 0.0 {

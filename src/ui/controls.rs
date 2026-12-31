@@ -19,6 +19,7 @@ pub enum Action {
     Layout,
     Crop,
     Lens,
+    Guide,
     Scroll,
     Panel,
     Hide,
@@ -56,7 +57,7 @@ const fn row(
     }
 }
 
-pub const ALL: [Row; 23] = [
+pub const ALL: [Row; 24] = [
     row(Left, "left", "Go left", ["Left", "", "Left"]),
     row(Right, "right", "Go right", ["Right", "", "Right"]),
     row(Up, "up", "Scroll up", ["Up", "", "Up"]),
@@ -72,8 +73,9 @@ pub const ALL: [Row; 23] = [
     row(Last, "last", "Last page", ["End", "", ""]),
     row(Shift, "shift", "Shift page pairs", ["O", "", "LT"]),
     row(Layout, "layout", "Change layout", ["L", "", "LB"]),
-    row(Crop, "crop", "Crop borders", ["C", "", "RB"]),
+    row(Crop, "crop", "Crop borders", ["C", "", ""]),
     row(Lens, "lens", "Magnifier", ["Z", "Middle", "Y"]),
+    row(Guide, "guide", "Panel by panel", ["P", "", "RB"]),
     row(Scroll, "scroll", "Auto-scroll", ["S", "", "Left stick"]),
     row(Panel, "panel", "Display options", ["D", "", "Menu"]),
     row(Hide, "hide", "Hide controls", ["H", "", "Right stick"]),

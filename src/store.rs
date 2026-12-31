@@ -49,6 +49,8 @@ pub struct Settings {
     pub spot_webtoons: bool,
     pub fit: Fit,
     pub crop: bool,
+    /// One panel after another fills the window.
+    pub guided: bool,
     pub scaling: Scaling,
     pub behind: Behind,
     /// Points between two pages.
@@ -78,6 +80,7 @@ impl Default for Settings {
             spot_webtoons: true,
             fit: Fit::Page,
             crop: false,
+            guided: false,
             scaling: Scaling::Sharp,
             behind: Behind::Cover,
             gap: 0.0,

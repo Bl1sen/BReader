@@ -80,13 +80,25 @@ impl Reader {
         );
         button(ui, icons::KEYS, Action::Help, "Shortcuts", None);
         button(ui, icons::LENS, Action::Lens, "Magnifier", Some(self.lens));
-        button(
-            ui,
-            icons::CROP,
-            Action::Crop,
-            "Crop borders",
-            Some(settings.crop),
-        );
+        // In a narrow window there is only the switch in the display options.
+        if room == Room::Words {
+            button(
+                ui,
+                icons::CROP,
+                Action::Crop,
+                "Crop borders",
+                Some(settings.crop),
+            );
+        }
+        if layout != Layout::Strip {
+            button(
+                ui,
+                icons::PANELS,
+                Action::Guide,
+                "Panel by panel",
+                Some(settings.guided),
+            );
+        }
         let mut chosen = layout;
         let options = [
             (Layout::Single, Some(icons::ONE), "Single"),
@@ -335,6 +347,13 @@ impl Reader {
                 );
             }
             ui.add_space(6.0);
+            if layout != Layout::Strip {
+                let before = settings.guided;
+                theme::switch(ui, "Panel by panel", &mut settings.guided);
+                if before != settings.guided {
+                    self.go(self.page);
+                }
+            }
             theme::switch(ui, "Crop borders", &mut settings.crop);
             theme::switch(ui, "Magnifier", &mut self.lens);
             theme::switch(

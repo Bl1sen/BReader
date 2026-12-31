@@ -483,6 +483,26 @@ fn shelf_sample() {
     picture(&mut window, "sample library");
 }
 
+/// Looks at panels: `SAMPLE=book.cbz cargo test --test window guided_sample -- --ignored`.
+#[test]
+#[ignore = "needs a book"]
+fn guided_sample() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let path = PathBuf::from(std::env::var("SAMPLE").unwrap());
+    let mut window = window(folder.path(), Some(path), vec2(1440.0, 900.0));
+    until_page(&mut window, 0);
+    window.key_press(Key::P);
+    for n in 0..16 {
+        window.run_steps(30);
+        until(&mut window, "a panel", |w| {
+            matches!(w.state().reading(), Some((_, true)))
+        });
+        picture(&mut window, &format!("guided {n:02}"));
+        window.key_press(Key::Space);
+    }
+}
+
 /// Looks at real pages: `SAMPLE=book.cbz cargo test --test window sample -- --ignored`.
 #[test]
 #[ignore = "needs a book"]
@@ -751,4 +771,68 @@ fn stats_show_what_was_read() {
     picture(&mut window, "stats months");
     press(&mut window, Modifiers::NONE, Key::Escape);
     assert!(window.query_by_label("Akira").is_some());
+}
+
+/// Two panels above one, each in the colour of its number in Japanese reading order.
+fn panelled(folder: &Path, name: &str, pages: usize) -> PathBuf {
+    let book = folder.join(name);
+    std::fs::create_dir(&book).unwrap();
+    for page in 0..pages {
+        let mut image = image::RgbImage::from_pixel(800, 1140, image::Rgb([255; 3]));
+        for (x, y, pixel) in image.enumerate_pixels_mut() {
+            let panel = match (x, y) {
+                (410..760, 40..500) => 0,
+                (40..398, 40..500) => 1,
+                (40..760, 512..1100) => 2,
+                _ => continue,
+            };
+            *pixel = image::Rgb(shade(panel));
+        }
+        image.save(book.join(format!("{page}.png"))).unwrap();
+    }
+    book
+}
+
+#[test]
+fn panels_are_read_one_after_another() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let path = panelled(folder.path(), "Panels", 3);
+    let mut window = window(folder.path(), Some(path), SIZE);
+    until_page(&mut window, 0);
+    let at = |window: &mut Harness<'_, App>, page: usize, panel: (usize, usize), name: &str| {
+        until(window, name, |w| {
+            w.state().panel() == Some(panel) && w.state().reading() == Some((page, true))
+        });
+        window.run_steps(14);
+        until(window, name, |w| w.state().reading() == Some((page, true)));
+        picture(window, name)
+    };
+    window.key_press(Key::P);
+    // The middle of the window shows the panel being read.
+    let image = at(&mut window, 0, (0, 3), "panel 1");
+    assert_eq!(page_at(&image, 600, 400), Some(0));
+    window.key_press(Key::ArrowLeft);
+    let image = at(&mut window, 0, (1, 3), "panel 2");
+    assert_eq!(page_at(&image, 600, 400), Some(1));
+    window.key_press(Key::Space);
+    let image = at(&mut window, 0, (2, 3), "panel 3");
+    assert_eq!(page_at(&image, 600, 400), Some(2));
+
+    // On to a pair of pages, whose right one is read first, and back again.
+    window.key_press(Key::Space);
+    let image = at(&mut window, 1, (0, 6), "panel of a pair");
+    assert_eq!(page_at(&image, 600, 400), Some(0));
+    window.state().press(Button::Right);
+    let image = at(&mut window, 0, (2, 3), "panel before");
+    assert_eq!(page_at(&image, 600, 400), Some(2));
+
+    window.key_press(Key::P);
+    until_page(&mut window, 0);
+    let image = picture(&mut window, "whole page again");
+    assert_eq!(page_at(&image, 600, 550), Some(2));
+    assert_eq!(page_at(&image, 700, 250), Some(0));
+
+    window.key_press(Key::End);
+    until_page(&mut window, 1);
 }
