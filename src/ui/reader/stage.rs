@@ -394,10 +394,7 @@ impl Reader {
         }
     }
 
-    pub fn magnifier(&mut self, ui: &Ui, stage: Rect, settings: &Settings) {
-        let Some(center) = ui.ctx().input(|i| i.pointer.hover_pos()) else {
-            return;
-        };
+    pub fn magnifier(&mut self, ui: &Ui, stage: Rect, settings: &Settings, center: Pos2) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::None);
         let scale = ui.pixels_per_point();
         let placed = if self.layout(settings) == Layout::Strip {

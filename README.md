@@ -13,7 +13,11 @@ It opens folders of pictures, CBZ, CBR, 7z, PDF and EPUB, and never changes your
 - **Sharp scaling, border cropping and a magnifier.**
 - **Your place** is kept for every book, and the next volume in the folder follows.
 
-Press **K** for all shortcuts.
+- **Tabs and windows:** right-click a book to open it in a new tab or window, or click it with the middle mouse button. **M** moves a window to your other screen.
+- **Reading stats:** your time and pages by day and month, and what you read most. They stay on your PC.
+- **Your own buttons** for keyboard, mouse and Xbox controller. The library works with a controller too.
+
+Press **K** to see and change all shortcuts.
 
 AVIF and JPEG XL pages cannot be shown yet. The reader says so on the page.
 
@@ -39,6 +43,6 @@ Your settings, progress and reading time are in `%LOCALAPPDATA%\Manga Reader\man
 | `src/library.rs` | The library, and the thread that keeps it up to date |
 | `src/covers.rs` | Making and keeping covers |
 | `src/store.rs` | Settings, progress and what is in the library |
-| `src/ui` | The window |
+| `src/ui` | The windows. `pane.rs` is one window with its tabs, `controls.rs` the shortcuts, and `pad.rs` the controller |
 
 RAR files are read with [UnRAR](https://www.rarlab.com/rar_add.htm), whose licence does not allow using its code to make a RAR-compatible archiver.

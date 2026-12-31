@@ -7,8 +7,8 @@ use crate::{
     picture::Scaling,
     store::{Behind, Fit, Layout, Settings},
     ui::{
+        controls::{Action, hint},
         icons,
-        keys::{self, Action, hint},
         theme::{self, Room},
     },
 };
@@ -118,7 +118,15 @@ impl Reader {
         if theme::button(&mut row, Some(icons::BACK), "Close", false).clicked() {
             *wish = Some(Action::Back);
             // This button always closes, whatever else the key would close first.
-            (self.lens, self.help) = (false, false);
+            self.lens = false;
+        }
+        let label = hint(
+            settings,
+            Action::NewTab,
+            "Library, keeping this book in a tab",
+        );
+        if theme::icon_button(&mut row, icons::PLUS, &label, None).clicked() {
+            *wish = Some(Action::NewTab);
         }
         left.min.x = row.min_rect().right() + 14.0;
         let title = theme::one_line(
@@ -375,7 +383,12 @@ impl Reader {
                 *settings = Settings {
                     direction: settings.direction,
                     layout: settings.layout,
+                    follow: settings.follow,
+                    cover_size: settings.cover_size,
+                    sort: settings.sort,
                     keys: std::mem::take(&mut settings.keys),
+                    mouse: std::mem::take(&mut settings.mouse),
+                    pad: std::mem::take(&mut settings.pad),
                     ..usual
                 };
                 *wish = None;
@@ -384,20 +397,16 @@ impl Reader {
         });
     }
 
-    /// The end of the book, or the list of shortcuts.
-    pub fn cards(&mut self, ui: &mut Ui, window: Rect, settings: &Settings) -> Option<Wish> {
-        if !self.end && !self.help {
+    /// Shown at the end of the book.
+    pub fn cards(&mut self, ui: &mut Ui, window: Rect) -> Option<Wish> {
+        if !self.end {
             return None;
         }
         let veil = ui.interact(window, ui.scope_id().with("veil"), Sense::click_and_drag());
         ui.painter()
             .rect_filled(window, 0, Color32::from_black_alpha(130));
         if veil.clicked() {
-            (self.end, self.help) = (false, false);
-        }
-        if self.help {
-            self.shortcuts(ui, window, settings);
-            return None;
+            self.end = false;
         }
         let area = centered(window, vec2(480.0, 156.0));
         theme::solid(ui, area, "end");
@@ -435,59 +444,6 @@ impl Reader {
             }
         });
         wish
-    }
-
-    fn shortcuts(&self, ui: &mut Ui, window: Rect, settings: &Settings) {
-        let half = keys::ALL.len().div_ceil(2);
-        let area = centered(window, vec2(640.0, 126.0 + half as f32 * 38.0));
-        theme::solid(ui, area, "shortcuts");
-        theme::glass(ui.painter(), area, 30, true);
-        let mut inside = ui.new_child(
-            UiBuilder::new()
-                .id_salt("shortcuts")
-                .max_rect(area.shrink2(vec2(26.0, 20.0))),
-        );
-        egui::ScrollArea::vertical().show(&mut inside, |ui| {
-            heading(ui, "Shortcuts");
-            ui.spacing_mut().item_spacing.x = 30.0;
-            ui.columns(2, |columns| {
-                for (i, (action, _, label, _)) in keys::ALL.iter().enumerate() {
-                    let ui = &mut columns[i / half];
-                    let size = vec2(ui.available_width(), 32.0);
-                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                    let painter = ui.painter();
-                    painter.text(
-                        rect.left_center(),
-                        Align2::LEFT_CENTER,
-                        label,
-                        theme::text(15.0),
-                        theme::SOFT,
-                    );
-                    let key = Rect::from_min_size(
-                        pos2(rect.right() - 74.0, rect.top() + 2.0),
-                        vec2(70.0, 28.0),
-                    );
-                    theme::drop(painter, key, 9);
-                    let name = keys::key_name(keys::key(settings, *action));
-                    painter.text(
-                        key.center(),
-                        Align2::CENTER_CENTER,
-                        name,
-                        theme::text(14.0),
-                        theme::TEXT,
-                    );
-                }
-            });
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(
-                    "Mouse: click a side to turn the page, or the middle to hide the controls. \
-                     The wheel turns pages, and Ctrl with the wheel zooms.",
-                )
-                .font(theme::text(14.0))
-                .color(theme::FAINT),
-            );
-        });
     }
 }
 

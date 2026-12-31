@@ -2,7 +2,7 @@
 
 use eframe::egui::{Key, Modifiers, PointerButton, Vec2, accesskit::Role, pos2, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
-use manga_reader::ui::App;
+use manga_reader::ui::{App, Button};
 use std::{
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
@@ -519,4 +519,236 @@ fn sample() {
     std::thread::sleep(Duration::from_millis(500));
     window.run_steps(3);
     picture(&mut window, "sample preview");
+}
+
+fn press(window: &mut Harness<'_, App>, modifiers: Modifiers, key: Key) {
+    window.key_press_modifiers(modifiers, key);
+    window.run_steps(4);
+}
+
+/// A library of three series with one or two short volumes.
+fn small_library(folder: &Path) -> PathBuf {
+    let root = folder.join("Manga");
+    for (series, volumes) in [("Akira", 2), ("Berserk", 1), ("Chobits", 1)] {
+        let place = root.join(series);
+        std::fs::create_dir_all(&place).unwrap();
+        for n in 1..=volumes {
+            book(&place, &format!("Volume {n}"), &[PAGE; 4]);
+        }
+    }
+    root
+}
+
+#[test]
+fn books_open_in_tabs_and_windows() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+
+    window.get_by_label("Akira").click();
+    window.run_steps(4);
+    window.get_by_label("Start reading").click();
+    until_page(&mut window, 0);
+    window.key_press(Key::Space);
+    until_page(&mut window, 1);
+
+    // Back to the library while the book stays open, and a second one behind it.
+    press(&mut window, Modifiers::COMMAND, Key::T);
+    assert_eq!(window.state().reading(), None);
+    press(&mut window, Modifiers::NONE, Key::Escape);
+    window.get_by_label("Berserk").click_secondary();
+    window.run_steps(3);
+    window.get_by_label("Open in a new tab").click();
+    until(&mut window, "a second tab", |w| {
+        w.state().open_books() == [2]
+    });
+    assert_eq!(window.state().reading(), None);
+    window.run_steps(4);
+    picture(&mut window, "tabs in the library");
+
+    press(&mut window, Modifiers::COMMAND, Key::Tab);
+    until_page(&mut window, 1);
+    picture(&mut window, "tabs in a book");
+    press(&mut window, Modifiers::COMMAND, Key::Tab);
+    until_page(&mut window, 0);
+
+    // The tab moves to a window of its own.
+    window
+        .get_by_role_and_label(Role::Tab, "Berserk, volume 1")
+        .click_secondary();
+    window.run_steps(3);
+    window.get_by_label("Move to a new window").click();
+    until(&mut window, "a second window", |w| {
+        w.state().open_books() == [1, 1]
+    });
+    until_page(&mut window, 1);
+    window.run_steps(4);
+    picture(&mut window, "windows");
+
+    press(&mut window, Modifiers::COMMAND, Key::W);
+    assert_eq!(window.state().open_books(), [0, 1]);
+    // What was read there is known at once.
+    until(&mut window, "progress", |w| {
+        w.query_by_label("Continue Akira").is_some()
+    });
+}
+
+#[test]
+fn an_open_book_is_not_opened_twice() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    for _ in 0..2 {
+        window.get_by_label("Chobits").click();
+        window.run_steps(4);
+        let read = window
+            .query_by_label("Start reading")
+            .or_else(|| window.query_by_label("Continue on page 2"));
+        read.unwrap().click();
+        until(&mut window, "the book", |w| {
+            matches!(w.state().reading(), Some((_, true)))
+        });
+        if window.state().reading() == Some((0, true)) {
+            window.key_press(Key::Space);
+        }
+        until_page(&mut window, 1);
+        assert_eq!(window.state().open_books(), [1]);
+        press(&mut window, Modifiers::COMMAND, Key::T);
+        press(&mut window, Modifiers::NONE, Key::Escape);
+    }
+}
+
+#[test]
+fn a_shortcut_can_be_changed() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let path = book(folder.path(), "Volume 1", &[PAGE; 6]);
+    {
+        let mut window = window(folder.path(), Some(path.clone()), SIZE);
+        until_page(&mut window, 0);
+        press(&mut window, Modifiers::NONE, Key::K);
+        picture(&mut window, "shortcuts");
+        window.get_by_label("Read on, keyboard").click();
+        window.run_steps(3);
+        picture(&mut window, "shortcut waits");
+        // This key usually hides the controls.
+        press(&mut window, Modifiers::NONE, Key::H);
+        window.get_by_label("Go back, controller").scroll_to_me();
+        window.run_steps(10);
+        window.get_by_label("Go back, controller").click();
+        window.run_steps(3);
+        window.state().press(Button::RightStick);
+        window.run_steps(3);
+        press(&mut window, Modifiers::NONE, Key::Escape);
+        window.key_press(Key::Space);
+        window.run_steps(4);
+        assert_eq!(window.state().reading(), Some((0, true)));
+        window.key_press(Key::H);
+        until_page(&mut window, 1);
+        window.key_press(Key::Escape);
+        window.run_steps(3);
+    }
+    // It is kept.
+    let mut window = window(folder.path(), Some(path), SIZE);
+    until_page(&mut window, 1);
+    window.key_press(Key::H);
+    until_page(&mut window, 3);
+    window.state().press(Button::RightStick);
+    window.run_steps(4);
+    assert_eq!(window.state().reading(), None);
+}
+
+#[test]
+fn a_controller_is_enough() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    let press = |window: &mut Harness<'_, App>, buttons: &[Button]| {
+        for &button in buttons {
+            window.state().press(button);
+            window.run_steps(4);
+        }
+    };
+    // From the first series to the second, and into its only volume.
+    press(&mut window, &[Button::Down, Button::Right]);
+    picture(&mut window, "controller");
+    press(&mut window, &[Button::A]);
+    assert!(window.query_by_label("Start reading").is_some());
+    press(&mut window, &[Button::Down]);
+    picture(&mut window, "controller series");
+    press(&mut window, &[Button::A]);
+    until_page(&mut window, 0);
+    press(&mut window, &[Button::Left]);
+    until_page(&mut window, 1);
+    press(&mut window, &[Button::X]);
+    until_page(&mut window, 0);
+    press(&mut window, &[Button::B]);
+    assert_eq!(window.state().reading(), None);
+    press(&mut window, &[Button::B]);
+    assert!(window.query_by_label("Akira").is_some());
+}
+
+#[test]
+fn stats_show_what_was_read() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    window.get_by_label("Reading stats").click();
+    window.run_steps(4);
+    assert!(window.query_by_label("Nothing to show yet").is_some());
+    press(&mut window, Modifiers::NONE, Key::Escape);
+
+    let store = rusqlite::Connection::open(folder.path().join("reader.db")).unwrap();
+    let ids: Vec<String> = store
+        .prepare("SELECT id FROM volumes ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    for ago in 0..45_i64 {
+        if ago % 6 == 4 {
+            continue;
+        }
+        store
+            .execute(
+                "INSERT INTO sittings(started_at, id, seconds, pages) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    now - ago * 86_400_000,
+                    ids[(ago * ago) as usize % ids.len()],
+                    400 + ago * 977 % 4000,
+                    20 + ago * 31 % 90
+                ],
+            )
+            .unwrap();
+    }
+    window.get_by_label("Reading stats").click();
+    window.run_steps(6);
+    picture(&mut window, "stats");
+    window.hover_at(pos2(700.0, 500.0));
+    window.run_steps(10);
+    std::thread::sleep(Duration::from_millis(600));
+    window.run_steps(4);
+    picture(&mut window, "stats hover");
+    window.get_by_label("12 months").click();
+    window.run_steps(4);
+    picture(&mut window, "stats months");
+    press(&mut window, Modifiers::NONE, Key::Escape);
+    assert!(window.query_by_label("Akira").is_some());
 }

@@ -152,6 +152,12 @@ impl Loader {
         self.asked = jobs;
     }
 
+    /// Lets go of the decoded pages while the book is out of sight.
+    pub fn rest(&mut self) {
+        self.want(Vec::new());
+        self.shared.work().decoded.clear();
+    }
+
     pub fn news(&mut self) -> Option<News> {
         let (job, news) = self.news.try_recv().ok()?;
         if let Some(job) = job {

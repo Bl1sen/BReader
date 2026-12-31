@@ -1,17 +1,21 @@
 //! The library page: shelves on the left, covers on the right, and a page for each series.
 
 use super::{
+    Picking,
+    controls::{Action, hint},
     icons,
+    pane::{self, Place},
     pictures::{Pictures, What},
-    theme::{self},
+    stats::{self, Span},
+    theme,
 };
 use crate::{
     covers::RATIO,
     library::{Library, Series, State, is_finished, share},
-    store::{Settings, Sort, Volume},
+    store::{Settings, Sort, Stats, Volume},
 };
 use eframe::egui::{
-    self, Align, Align2, Color32, Context, CornerRadius, Key, Layout, Modifiers, Pos2, Rect,
+    self, Align, Align2, Color32, Context, CornerRadius, Id, Key, Layout, Modifiers, Pos2, Rect,
     RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo,
     epaint::RectShape, pos2, vec2,
 };
@@ -29,12 +33,20 @@ const GOING: f32 = 250.0;
 
 pub enum Wish {
     Nothing,
-    Open(PathBuf),
-    File,
-    AddFolder,
-    RemoveFolder(i64),
-    Scan,
-    Mark(Vec<Volume>, bool),
+    /// Something this window can do.
+    Do(Action),
+    /// Something only the app can do.
+    Ask(Box<pane::Wish>),
+}
+
+impl Wish {
+    fn ask(wish: pane::Wish) -> Self {
+        Self::Ask(Box::new(wish))
+    }
+
+    fn open(id: &str, place: Place) -> Self {
+        Self::ask(pane::Wish::Open(PathBuf::from(id), place))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -58,6 +70,11 @@ pub struct Page {
     series: Option<(i64, String)>,
     /// The shelves are open in a narrow window.
     side: bool,
+    /// The statistics are open.
+    pub stats: Option<Stats>,
+    span: Span,
+    /// The first card on screen, where moving with keys or a controller begins.
+    first: Option<Id>,
 }
 
 /// A cover with words under it.
@@ -85,7 +102,14 @@ impl Page {
             search: String::new(),
             series: None,
             side: false,
+            stats: None,
+            span: Span::default(),
+            first: None,
         }
+    }
+
+    pub fn first(&self) -> Option<Id> {
+        self.first
     }
 
     fn opened<'a>(&self, library: &'a Library) -> Option<&'a Series> {
@@ -109,7 +133,11 @@ impl Page {
             // Its folder was removed or renamed.
             self.series = None;
         }
-        self.keys(&ctx);
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+            (self.series, self.stats) = (None, None);
+            ctx.memory_mut(|m| m.request_focus(theme::id("search")));
+        }
+        self.first = None;
 
         let series = self.opened(library);
         let (id, accent) = match (series, library.going.first(), library.series.first()) {
@@ -135,7 +163,10 @@ impl Page {
         );
         let width = window.right() - EDGE - content.left();
         ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
-            if let Some(series) = series {
+            if let Some(stats) = &self.stats {
+                let top = EDGE + BAR + 18.0;
+                stats::show(ui, stats, library, &mut self.span, width, top);
+            } else if let Some(series) = series {
                 self.volumes(ui, series, width, settings, &mut wish);
             } else {
                 self.all(ui, library, width, settings, &mut wish);
@@ -156,21 +187,13 @@ impl Page {
         wish
     }
 
-    fn keys(&mut self, ctx: &Context) {
-        let search = theme::id("search");
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
-            self.series = None;
-            ctx.memory_mut(|m| m.request_focus(search));
-        }
-        let back = ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Extra1))
-            || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        if back {
-            if self.side {
-                self.side = false;
-            } else if self.series.take().is_none() {
-                self.search.clear();
-                ctx.memory_mut(|m| m.surrender_focus(search));
-            }
+    /// Closes what was opened last.
+    pub fn back(&mut self, ctx: &Context) {
+        if self.side {
+            self.side = false;
+        } else if self.stats.take().is_none() && self.series.take().is_none() {
+            self.search.clear();
+            ctx.memory_mut(|m| m.surrender_focus(theme::id("search")));
         }
     }
 
@@ -195,24 +218,25 @@ impl Page {
         if !roomy && theme::icon_button(ui, icons::MENU, "Shelves", Some(self.side)).clicked() {
             self.side = !self.side;
         }
-        if let Some(series) = self.opened(library) {
+        let opened = self.opened(library).map(|s| s.title.as_str());
+        if let Some(title) = self.stats.as_ref().map(|_| "Reading stats").or(opened) {
             if theme::button(ui, Some(icons::BACK), "Library", false).clicked() {
-                self.series = None;
+                (self.series, self.stats) = (None, None);
             }
-            let room = ui.available_width() - 70.0;
-            let title = theme::one_line(ui, &series.title, theme::bold(16.0), theme::TEXT, room);
+            let room = ui.available_width() - 116.0;
+            let title = theme::one_line(ui, title, theme::bold(16.0), theme::TEXT, room);
             let at = pos2(
                 ui.cursor().left() + 10.0,
                 area.center().y - title.size().y / 2.0,
             );
             ui.painter().galley(at, title, theme::TEXT);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                file_button(ui, wish);
+                end_buttons(ui, settings, wish);
             });
             return;
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            file_button(ui, wish);
+            end_buttons(ui, settings, wish);
             let (rect, _) = ui.allocate_exact_size(vec2(110.0, 32.0), Sense::hover());
             theme::slider(
                 ui,
@@ -285,19 +309,32 @@ impl Page {
                     ("Unread", Shelf::Only(State::Unread)),
                     ("Finished", Shelf::Only(State::Finished)),
                 ] {
-                    if row(ui, name, Some(count(shelf)), self.shelf == shelf, true).clicked() {
+                    if row(
+                        ui,
+                        name,
+                        Some(count(shelf)),
+                        self.stats.is_none() && self.shelf == shelf,
+                        true,
+                    )
+                    .clicked()
+                    {
                         self.choose(shelf);
                     }
                 }
-                ui.add_space(10.0);
+                ui.add_space(6.0);
+                if row(ui, "Reading stats", None, self.stats.is_some(), true).clicked() {
+                    self.side = false;
+                    *wish = Wish::ask(pane::Wish::Stats);
+                }
+                ui.add_space(4.0);
                 let size = vec2(ui.available_width(), 42.0);
                 ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
                     if theme::icon_button(ui, icons::PLUS, "Add a folder", None).clicked() {
-                        *wish = Wish::AddFolder;
+                        *wish = Wish::ask(pane::Wish::Pick(Picking::Library));
                     }
                     let label = "Look for new books";
                     if theme::icon_button(ui, icons::AGAIN, label, None).clicked() {
-                        *wish = Wish::Scan;
+                        *wish = Wish::ask(pane::Wish::Scan);
                     }
                     ui.painter().text(
                         ui.max_rect().left_center() + vec2(14.0, 0.0),
@@ -328,7 +365,7 @@ impl Page {
                     }
                     response.context_menu(|ui| {
                         if ui.button("Remove from the library").clicked() {
-                            *wish = Wish::RemoveFolder(folder.number);
+                            *wish = Wish::ask(pane::Wish::RemoveFolder(folder.number));
                             if self.shelf == shelf {
                                 self.shelf = Shelf::All;
                             }
@@ -364,7 +401,7 @@ impl Page {
 
     fn choose(&mut self, shelf: Shelf) {
         self.shelf = shelf;
-        self.series = None;
+        (self.series, self.stats) = (None, None);
         self.side = false;
     }
 
@@ -454,7 +491,11 @@ impl Page {
                     if response.clicked() {
                         self.series = Some((series.folder, series.key.clone()));
                     }
-                    mark_menu(&response, &series.volumes, wish);
+                    let current = &series.volumes[series.current().unwrap_or(0)];
+                    if response.middle_clicked() {
+                        *wish = Wish::open(&current.id, Place::Behind);
+                    }
+                    menu(&response, current, &series.volumes, wish);
                 }
             });
     }
@@ -539,7 +580,7 @@ impl Page {
             let done = (book.page + usize::from(book.page > 0)) as f32 / book.pages.max(1) as f32;
             progress(ui, line, done, color(book.accent, settings));
             if response.clicked() {
-                *wish = Wish::Open(PathBuf::from(&book.id));
+                *wish = Wish::open(&book.id, place_for(ui));
             }
         }
     }
@@ -606,9 +647,11 @@ impl Page {
                         .translate(origin.to_vec2() + vec2(0.0, before));
                     let response = self.card(ui, rect, &card, settings);
                     if response.clicked() {
-                        *wish = Wish::Open(PathBuf::from(&volume.id));
+                        *wish = Wish::open(&volume.id, place_for(ui));
+                    } else if response.middle_clicked() {
+                        *wish = Wish::open(&volume.id, Place::Behind);
                     }
-                    mark_menu(&response, std::slice::from_ref(volume), wish);
+                    menu(&response, volume, std::slice::from_ref(volume), wish);
                 }
             });
     }
@@ -636,7 +679,7 @@ impl Page {
                 (_, at) => ("Start reading".to_owned(), at.unwrap_or(0)),
             };
             if theme::button(ui, Some(icons::PLAY), &main.0, true).clicked() {
-                *wish = Wish::Open(PathBuf::from(&series.volumes[main.1].id));
+                *wish = Wish::open(&series.volumes[main.1].id, place_for(ui));
             }
             let read = state != State::Finished;
             let label = if read {
@@ -645,7 +688,7 @@ impl Page {
                 "Mark all as unread"
             };
             if theme::button(ui, Some(icons::CHECK), label, false).clicked() {
-                *wish = Wish::Mark(series.volumes.clone(), read);
+                *wish = Wish::ask(pane::Wish::Mark(series.volumes.clone(), read));
             }
         });
         ui.add_space(12.0);
@@ -686,7 +729,11 @@ impl Page {
         let response = ui.interact(rect, ui.scope_id().with(card.id), Sense::click());
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, card.title));
         if response.gained_focus() {
-            response.scroll_to_me(None);
+            // Clear of the bar above and the edge below.
+            ui.scroll_to_rect(rect.expand2(vec2(0.0, EDGE + BAR + 10.0)), None);
+        }
+        if self.first.is_none() && rect.top() >= ui.clip_rect().top() {
+            self.first = Some(response.id);
         }
         let mut picture = rect;
         picture.max.y -= WORDS;
@@ -772,20 +819,41 @@ pub fn lower(label: &str) -> String {
     label.to_owned()
 }
 
-fn mark_menu(response: &egui::Response, volumes: &[Volume], wish: &mut Wish) {
+/// `volume` is the one to open, and `volumes` all that the card stands for.
+fn menu(response: &egui::Response, volume: &Volume, volumes: &[Volume], wish: &mut Wish) {
     response.context_menu(|ui| {
+        if ui.button("Open in a new tab").clicked() {
+            *wish = Wish::open(&volume.id, Place::Behind);
+        }
+        if ui.button("Open in a new window").clicked() {
+            *wish = Wish::open(&volume.id, Place::Window);
+        }
+        ui.separator();
         if ui.button("Mark as read").clicked() {
-            *wish = Wish::Mark(volumes.to_vec(), true);
+            *wish = Wish::ask(pane::Wish::Mark(volumes.to_vec(), true));
         }
         if ui.button("Mark as unread").clicked() {
-            *wish = Wish::Mark(volumes.to_vec(), false);
+            *wish = Wish::ask(pane::Wish::Mark(volumes.to_vec(), false));
         }
     });
 }
 
-fn file_button(ui: &mut Ui, wish: &mut Wish) {
+/// With Ctrl held down, a book opens in a tab behind the library.
+fn place_for(ui: &Ui) -> Place {
+    if ui.ctx().input(|i| i.modifiers.command) {
+        Place::Behind
+    } else {
+        Place::Here
+    }
+}
+
+fn end_buttons(ui: &mut Ui, settings: &Settings, wish: &mut Wish) {
+    let label = hint(settings, Action::Help, "Shortcuts");
+    if theme::icon_button(ui, icons::KEYS, &label, None).clicked() {
+        *wish = Wish::Do(Action::Help);
+    }
     if theme::icon_button(ui, icons::FILE, "Open a file", None).clicked() {
-        *wish = Wish::File;
+        *wish = Wish::ask(pane::Wish::Pick(Picking::File));
     }
 }
 
