@@ -302,6 +302,187 @@ fn a_damaged_page_is_explained_and_the_others_still_open() {
     assert_eq!(page_at(&image, 400, 400), Some(2));
 }
 
+fn until_covers(window: &mut Harness<'_, App>, series: &str) {
+    until(window, "covers", |w| {
+        !w.state().is_busy() && w.query_by_label(series).is_some()
+    });
+    // Until those on screen are drawn, and the colours have settled.
+    for _ in 0..20 {
+        window.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_library_shows_series_and_goes_on_reading() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("Manga");
+    for (series, volumes) in [("Akira", 3), ("Berserk", 1), ("Chobits", 2)] {
+        let place = root.join(series);
+        std::fs::create_dir_all(&place).unwrap();
+        for n in 1..=volumes {
+            book(&place, &format!("Volume {n}"), &[PAGE; 4]);
+        }
+    }
+    let mut window = window(folder.path(), None, SIZE);
+    window.run_steps(2);
+    picture(&mut window, "empty library");
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    picture(&mut window, "library");
+
+    window.get_by_label("Akira").click();
+    window.run_steps(4);
+    picture(&mut window, "series");
+    window.get_by_label("Start reading").click();
+    until_page(&mut window, 0);
+    window.key_press(Key::Space);
+    until_page(&mut window, 1);
+    window.key_press(Key::Escape);
+    window.run_steps(3);
+    assert!(window.query_by_label("Continue volume 1, page 2").is_some());
+
+    // Marking the first volume as read leads on to the second.
+    window.get_by_label("Volume 1").click_secondary();
+    window.run_steps(3);
+    window.get_by_label("Mark as read").click();
+    window.run_steps(3);
+    assert!(window.query_by_label("Continue with volume 2").is_some());
+    window.key_press(Key::Escape);
+    window.run_steps(3);
+    window.get_by_label("Continue Akira").click();
+    until_page(&mut window, 0);
+    window.key_press(Key::End);
+    until_page(&mut window, 3);
+    window.key_press(Key::Space);
+    window.run_steps(4);
+    // The next volume is known from the library.
+    window.get_by_label("Read the next one").click();
+    until_page(&mut window, 0);
+    window.key_press(Key::Escape);
+    window.run_steps(3);
+
+    // Searching.
+    window.get_by_role(Role::TextInput).focus();
+    window.run_steps(2);
+    window.get_by_role(Role::TextInput).type_text("CHO");
+    window.run_steps(4);
+    assert!(window.query_by_label("Chobits").is_some());
+    assert!(window.query_by_label("Berserk").is_none());
+    window.key_press(Key::Escape);
+    window.run_steps(4);
+    assert!(window.query_by_label("Berserk").is_some());
+
+    // A folder leaves the library, and its files stay.
+    drop(window);
+    assert!(root.join("Akira/Volume 1/0.png").exists());
+}
+
+#[test]
+fn reading_time_is_recorded() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let path = book(folder.path(), "Timed", &[PAGE; 6]);
+    let mut window = window(folder.path(), Some(path), SIZE);
+    until_page(&mut window, 0);
+    window.key_press(Key::Space);
+    until_page(&mut window, 1);
+    // Shorter sittings do not count.
+    std::thread::sleep(Duration::from_millis(5200));
+    window.key_press(Key::Space);
+    until_page(&mut window, 3);
+    window.key_press(Key::Escape);
+    window.run_steps(3);
+    let (seconds, pages): (i64, i64) = rusqlite::Connection::open(folder.path().join("reader.db"))
+        .unwrap()
+        .query_row("SELECT seconds, pages FROM sittings", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert!((5..30).contains(&seconds), "{seconds}");
+    assert_eq!(pages, 3);
+}
+
+#[test]
+fn the_library_fits_a_small_window() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("Manga");
+    let place = root.join("A series with a rather long title that does not fit");
+    std::fs::create_dir_all(&place).unwrap();
+    book(&place, "Volume 1", &[PAGE; 2]);
+    let mut window = window(folder.path(), None, vec2(720.0, 520.0));
+    window.state_mut().add_folder(&root);
+    until_covers(
+        &mut window,
+        "A series with a rather long title that does not fit",
+    );
+    picture(&mut window, "library small");
+    for name in ["Shelves", "Open a file", "Last read"] {
+        let rect = window.get_by_label(name).rect();
+        assert!(
+            rect.left() >= 0.0 && rect.right() <= 720.0,
+            "{name}: {rect}"
+        );
+    }
+    window.get_by_label("Shelves").click();
+    window.run_steps(4);
+    assert!(window.query_by_label("Add a folder").is_some());
+    picture(&mut window, "shelves small");
+    window.key_press(Key::Escape);
+    window.run_steps(2);
+    window
+        .get_by_label("A series with a rather long title that does not fit")
+        .click();
+    window.run_steps(4);
+    picture(&mut window, "series small");
+}
+
+/// Looks at a real library: `SAMPLE=folder cargo test --test window shelf -- --ignored`.
+#[test]
+#[ignore = "needs a library"]
+fn shelf_sample() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = PathBuf::from(std::env::var("SAMPLE").unwrap());
+    let mut window = window(folder.path(), None, vec2(1280.0, 1300.0));
+    window.state_mut().add_folder(&root);
+    for (series, turns) in [
+        ("Kaiju Postal Service", 1),
+        ("Rooftop Weather", 2),
+        ("Last Train to Hoshimi", 2),
+    ] {
+        until_covers(&mut window, series);
+        window.get_by_label(series).click();
+        window.run_steps(5);
+        window.get_by_label("Start reading").click();
+        until(&mut window, "a page", |w| {
+            matches!(w.state().reading(), Some((_, true)))
+        });
+        for _ in 0..turns {
+            window.key_press(Key::Space);
+            window.run_steps(10);
+        }
+        window.key_press(Key::Escape);
+        window.run_steps(5);
+        if turns == 2 && series.starts_with("Last") {
+            for _ in 0..20 {
+                window.step();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            picture(&mut window, "sample series");
+        }
+        window.key_press(Key::Escape);
+        window.run_steps(5);
+    }
+    for _ in 0..30 {
+        window.step();
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    picture(&mut window, "sample library");
+}
+
 /// Looks at real pages: `SAMPLE=book.cbz cargo test --test window sample -- --ignored`.
 #[test]
 #[ignore = "needs a book"]

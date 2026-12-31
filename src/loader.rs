@@ -72,7 +72,8 @@ pub enum News {
     AllSizes,
     Looked(usize, Looked),
     Drawn(usize, Shape, ColorImage),
-    Backdrop(ColorImage),
+    /// The background, and the colour that goes with it.
+    Backdrop(ColorImage, Option<[u8; 3]>),
     Failed(usize, String),
 }
 
@@ -256,7 +257,7 @@ impl Shared {
                 let piece = picture.scaled(area, size, shape.rows(), shape.scaling)?;
                 News::Drawn(number, shape, piece)
             }
-            Job::Backdrop(_) => News::Backdrop(picture.backdrop()?),
+            Job::Backdrop(_) => News::Backdrop(picture.backdrop()?, picture.accent()),
         })
     }
 

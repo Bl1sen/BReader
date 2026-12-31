@@ -1,10 +1,13 @@
 //! A manga and webtoon reader. Only `ui` knows about the window; the rest is tested without one.
 
 pub mod book;
+pub mod covers;
 pub mod crop;
+pub mod library;
 pub mod loader;
 pub mod pairing;
 pub mod picture;
+pub mod shelf;
 pub mod store;
 pub mod ui;
 

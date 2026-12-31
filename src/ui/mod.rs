@@ -3,12 +3,16 @@
 mod graphics;
 mod icons;
 mod keys;
+mod library;
+mod pictures;
 mod reader;
 mod start;
 mod theme;
 
 use crate::{
     book::{self, Book},
+    covers::Covers,
+    library::{Ask, Librarian, Library},
     store::{Settings, Store},
 };
 use anyhow::Result;
@@ -17,6 +21,7 @@ use eframe::{
     egui::{self, Align2, Context, Rect, Ui, ViewportCommand, pos2, vec2},
 };
 pub use graphics::options;
+use library::lower;
 use reader::{Reader, Wish};
 use std::{
     path::{Path, PathBuf},
@@ -69,9 +74,12 @@ struct Opened {
     next: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
 enum Picking {
     File,
     Folder,
+    /// A folder for the library.
+    Library,
 }
 
 pub struct App {
@@ -81,7 +89,12 @@ pub struct App {
     recent: Vec<start::Recent>,
     reader: Option<Reader>,
     opening: Option<Receiver<Result<Opened>>>,
-    picking: Option<Receiver<Option<PathBuf>>>,
+    picking: Option<(Picking, Receiver<Option<PathBuf>>)>,
+    librarian: Librarian,
+    library: Library,
+    /// Covers made and to make.
+    busy: Option<(usize, usize)>,
+    page: library::Page,
     toast: Toast,
 }
 
@@ -101,7 +114,22 @@ impl App {
             toast.say(format!("{error:#}, so the usual ones are used."));
             Settings::default()
         });
+        let covers = database.with_file_name("covers.db");
+        // Here first, so that the threads below find it ready.
+        if let Err(error) = Covers::open(&covers) {
+            toast.say(format!("Covers cannot be kept: {error:#}"));
+        }
+        let ctx = cc.egui_ctx.clone();
+        let librarian = Librarian::new(database.to_owned(), covers.clone(), move || {
+            ctx.request_repaint();
+        });
+        librarian.ask(Ask::Scan);
         let mut app = Self {
+            // Known at once, or the start page would flash up before the library.
+            library: Library::load(&store).unwrap_or_default(),
+            librarian,
+            busy: None,
+            page: library::Page::new(covers, &cc.egui_ctx),
             recent: start::recent(&store),
             store,
             saved_settings: settings.clone(),
@@ -120,6 +148,35 @@ impl App {
     /// For tests: the page being read, counted from 0, and whether it is on screen.
     pub fn reading(&self) -> Option<(usize, bool)> {
         self.reader.as_ref().map(|r| (r.page(), r.is_shown()))
+    }
+
+    /// For tests: covers still to be made.
+    pub fn is_busy(&self) -> bool {
+        self.busy.is_some()
+    }
+
+    /// For tests, which cannot use the folder window.
+    pub fn add_folder(&mut self, path: &Path) {
+        let path = book::whole_path(path);
+        match self.store.add_folder(&path) {
+            Ok(()) => {
+                self.librarian.ask(Ask::Scan);
+                self.reload();
+            }
+            Err(error) => self.toast.say(format!("{error:#}.")),
+        }
+    }
+
+    /// Shows a change at once, without waiting for the librarian.
+    fn reload(&mut self) {
+        match Library::load(&self.store) {
+            Ok(library) => self.library = library,
+            Err(error) => self
+                .toast
+                .say(format!("Your library could not be read: {error:#}")),
+        }
+        // Its next answer may have been on its way already.
+        self.librarian.ask(Ask::Refresh);
     }
 
     fn open(&mut self, path: PathBuf, ctx: &Context) {
@@ -145,7 +202,7 @@ impl App {
         std::thread::spawn(move || {
             let window = rfd::FileDialog::new();
             let chosen = match what {
-                Picking::Folder => window.pick_folder(),
+                Picking::Folder | Picking::Library => window.pick_folder(),
                 Picking::File => window
                     .add_filter(
                         "Books and pictures",
@@ -160,19 +217,34 @@ impl App {
             let _ = send.send(chosen);
             ctx.request_repaint();
         });
-        self.picking = Some(receive);
+        self.picking = Some((what, receive));
     }
 
     fn collect(&mut self, ctx: &Context) {
-        match self.picking.as_ref().map(Receiver::try_recv) {
-            Some(Ok(chosen)) => {
+        match self.picking.as_ref().map(|(what, p)| (*what, p.try_recv())) {
+            Some((what, Ok(chosen))) => {
                 self.picking = None;
-                if let Some(path) = chosen {
-                    self.open(path, ctx);
+                match chosen {
+                    Some(path) if what == Picking::Library => self.add_folder(&path),
+                    Some(path) => self.open(path, ctx),
+                    None => {}
                 }
             }
-            Some(Err(TryRecvError::Disconnected)) => self.picking = None,
+            Some((_, Err(TryRecvError::Disconnected))) => self.picking = None,
             _ => {}
+        }
+        match self.librarian.news() {
+            Some(Ok(news)) => {
+                self.library = news.library;
+                self.busy = news.busy;
+                self.page.pictures.look_again();
+            }
+            Some(Err(error)) => {
+                self.busy = None;
+                self.toast
+                    .say(format!("Your library cannot be kept up to date: {error:#}"));
+            }
+            None => {}
         }
         match self.opening.as_ref().map(Receiver::try_recv) {
             Some(Ok(Ok(opened))) => {
@@ -188,7 +260,15 @@ impl App {
         }
     }
 
-    fn start(&mut self, opened: Opened, ctx: &Context) {
+    fn start(&mut self, mut opened: Opened, ctx: &Context) {
+        if let Some((series, at)) = self.library.find(&opened.book.id) {
+            let label = &series.volumes[at].label;
+            if *label != series.title {
+                opened.book.title = format!("{}, {}", series.title, lower(label));
+            }
+            // The library knows the order across folders too.
+            opened.next = series.volumes.get(at + 1).map(|v| PathBuf::from(&v.id));
+        }
         self.save_progress(true);
         let progress = self
             .store
@@ -209,6 +289,7 @@ impl App {
         self.save_progress(true);
         self.reader = None;
         self.recent = start::recent(&self.store);
+        self.reload();
         ctx.send_viewport_cmd(ViewportCommand::Title(NAME.into()));
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
     }
@@ -222,6 +303,12 @@ impl App {
         {
             self.toast
                 .say(format!("Your place could not be saved: {error:#}"));
+        }
+        if let Some(sitting) = reader.unsaved_sitting(now)
+            && let Err(error) = self.store.save_sitting(&reader.book.id, &sitting)
+        {
+            self.toast
+                .say(format!("Your reading time could not be saved: {error:#}"));
         }
     }
 
@@ -247,16 +334,52 @@ impl eframe::App for App {
         }
         ui.painter().rect_filled(ui.max_rect(), 0, theme::PAGE);
         if let Some(reader) = &mut self.reader {
+            let accent = reader.accent().filter(|_| self.settings.follow);
+            let accent = accent.map_or(theme::ACCENT, |[r, g, b]| egui::Color32::from_rgb(r, g, b));
+            theme::set_accent(&ctx, accent);
             match reader.show(ui, &mut self.settings, &mut self.toast) {
                 Wish::Stay => {}
                 Wish::Close => self.close_book(&ctx),
                 Wish::Open(path) => self.open(path, &ctx),
+            }
+        } else if !self.library.folders.is_empty() {
+            match self
+                .page
+                .show(ui, &self.library, &mut self.settings, self.busy)
+            {
+                library::Wish::Nothing => {}
+                library::Wish::Open(path) => self.open(path, &ctx),
+                library::Wish::File => self.pick(Picking::File, &ctx),
+                library::Wish::AddFolder => self.pick(Picking::Library, &ctx),
+                library::Wish::RemoveFolder(number) => {
+                    match self.store.remove_folder(number) {
+                        Ok(()) => self
+                            .toast
+                            .say("Removed from the library. Your files and progress are kept."),
+                        Err(error) => self
+                            .toast
+                            .say(format!("It could not be removed: {error:#}")),
+                    }
+                    self.reload();
+                }
+                library::Wish::Scan => {
+                    self.toast.say("Looking for new books.");
+                    self.librarian.ask(Ask::Scan);
+                }
+                library::Wish::Mark(volumes, read) => {
+                    if let Err(error) = self.store.mark(&volumes, read) {
+                        self.toast
+                            .say(format!("That could not be saved: {error:#}"));
+                    }
+                    self.reload();
+                }
             }
         } else {
             match start::show(ui, &self.recent) {
                 start::Wish::Nothing => {}
                 start::Wish::File => self.pick(Picking::File, &ctx),
                 start::Wish::Folder => self.pick(Picking::Folder, &ctx),
+                start::Wish::Library => self.pick(Picking::Library, &ctx),
                 start::Wish::Open(path) => self.open(path, &ctx),
             }
         }

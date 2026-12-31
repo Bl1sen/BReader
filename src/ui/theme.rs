@@ -12,6 +12,7 @@ pub const PAGE: Color32 = Color32::from_rgb(9, 10, 14);
 pub const TEXT: Color32 = Color32::from_rgb(243, 245, 250);
 pub const SOFT: Color32 = Color32::from_rgb(223, 227, 238);
 pub const FAINT: Color32 = Color32::from_rgb(185, 191, 205);
+/// Highlights, where no cover gives the colour.
 pub const ACCENT: Color32 = Color32::from_rgb(255, 200, 79);
 pub const ON_ACCENT: Color32 = Color32::from_rgb(20, 17, 10);
 /// Dark enough for white text over a white page: see the test below.
@@ -22,6 +23,25 @@ const BOLD: &str = "bold";
 
 pub fn white(share: f32) -> Color32 {
     Color32::from_white_alpha((share * 255.0) as u8)
+}
+
+/// The colour of highlights now.
+pub fn accent(ctx: &Context) -> Color32 {
+    ctx.data(|d| d.get_temp(id("accent"))).unwrap_or(ACCENT)
+}
+
+/// Lets the highlights glide over to another colour.
+pub fn set_accent(ctx: &Context, to: Color32) {
+    let part = |name, value: u8| {
+        ctx.animate_value_with_time(id(name), f32::from(value), 0.35)
+            .round() as u8
+    };
+    let now = Color32::from_rgb(
+        part("accent red", to.r()),
+        part("accent green", to.g()),
+        part("accent blue", to.b()),
+    );
+    ctx.data_mut(|d| d.insert_temp(id("accent"), now));
 }
 
 pub fn text(size: f32) -> FontId {
@@ -92,6 +112,12 @@ pub fn glass(painter: &Painter, rect: Rect, radius: u8, dense: bool) {
     );
 }
 
+/// Keeps clicks on a panel from reaching the page under it.
+pub fn solid(ui: &Ui, area: Rect, name: &str) {
+    let id: Id = ui.scope_id().with(("solid", name));
+    ui.interact(area, id, Sense::click_and_drag());
+}
+
 /// The raised drop of glass under a chosen item.
 pub fn drop(painter: &Painter, rect: Rect, radius: u8) {
     painter.rect(
@@ -152,8 +178,11 @@ pub fn button(ui: &mut Ui, icon: Option<&str>, label: &str, main: bool) -> Respo
     describe(&response, Role::Button, label, None);
     let hover = response.hovered();
     let (fill, edge) = match (main, hover) {
-        (true, false) => (ACCENT, white(0.5)),
-        (true, true) => (Color32::from_rgb(255, 214, 122), white(0.6)),
+        (true, false) => (accent(ui.ctx()), white(0.5)),
+        (true, true) => (
+            accent(ui.ctx()).lerp_to_gamma(Color32::WHITE, 0.25),
+            white(0.6),
+        ),
         (false, false) => (white(0.12), white(0.22)),
         (false, true) => (white(0.22), white(0.34)),
     };
@@ -314,7 +343,7 @@ pub fn slider(
     } else {
         full.max.x = x;
     }
-    ui.painter().rect_filled(full, 3, ACCENT);
+    ui.painter().rect_filled(full, 3, accent(ui.ctx()));
     ui.painter()
         .circle_filled(pos2(x, line.center().y), 9.0, Color32::WHITE);
     focus(ui, &response, 10);
@@ -348,7 +377,7 @@ pub fn switch(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
         pos2(rect.right() - 44.0, rect.center().y - 13.0),
         vec2(44.0, 26.0),
     );
-    let fill = if *on { ACCENT } else { white(0.17) };
+    let fill = if *on { accent(ui.ctx()) } else { white(0.17) };
     ui.painter().rect_filled(body, 13, fill);
     let knob = pos2(body.left() + 13.0 + way * 18.0, body.center().y);
     ui.painter().circle_filled(knob, 10.0, Color32::WHITE);
@@ -385,17 +414,7 @@ pub fn id(name: &str) -> Id {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn brightness(c: [f32; 3]) -> f32 {
-        let line = c.map(|v| {
-            if v <= 0.04045 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        });
-        0.2126 * line[0] + 0.7152 * line[1] + 0.0722 * line[2]
-    }
+    use crate::picture::brightness;
 
     #[test]
     fn text_is_readable_even_over_white_pages() {

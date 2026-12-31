@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub use names::natural;
+pub use names::{is_book, is_picture, natural, title};
 pub use unpacked::clear_leftovers;
 
 /// A single page may not be larger than this once unpacked.
@@ -176,7 +176,7 @@ fn finish(path: &Path, direction: Option<Direction>, pages: Box<dyn Pages>) -> R
 }
 
 /// The full path without Windows' `\\?\` in front, so it is the same however a book was opened.
-fn whole_path(path: &Path) -> PathBuf {
+pub fn whole_path(path: &Path) -> PathBuf {
     let Ok(whole) = std::fs::canonicalize(path) else {
         return path.to_path_buf();
     };
