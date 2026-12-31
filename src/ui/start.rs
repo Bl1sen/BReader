@@ -17,6 +17,7 @@ pub enum Wish {
     File,
     Folder,
     Library,
+    Online,
     Open(PathBuf),
 }
 
@@ -76,6 +77,12 @@ pub fn show(ui: &mut Ui, recent: &[Recent]) -> Wish {
             }
             if theme::button(ui, Some(icons::FOLDER), "Open a folder", false).clicked() {
                 wish = Wish::Folder;
+            }
+            if theme::button(ui, Some(icons::WORLD), "Online", false)
+                .on_hover_text("Online sources")
+                .clicked()
+            {
+                wish = Wish::Online;
             }
         });
         if recent.is_empty() {

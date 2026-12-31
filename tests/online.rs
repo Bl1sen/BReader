@@ -1,0 +1,207 @@
+//! Online sources with a runner that only pretends, and once with the real one.
+
+use anyhow::{Result, bail};
+use manga_reader::{
+    library::{Library, ONLINE},
+    online::{Answers, List, Manga, Online, Series},
+    store::{Progress, Store},
+};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+struct Site {
+    folder: PathBuf,
+    loads: AtomicUsize,
+    downloads: AtomicUsize,
+}
+
+impl Answers for Site {
+    fn call(&self, what: &str, with: Value, _: &dyn Fn() -> bool) -> Result<Value> {
+        let chapter = |n: u32| json!({"url": format!("/c/{n}"), "name": "", "chapterNumber": n});
+        Ok(match what {
+            "load" => {
+                assert_eq!(with["signingKey"], "ab");
+                self.loads.fetch_add(1, Ordering::Relaxed);
+                json!([{"id": "7", "name": "Site", "lang": "en", "supportsLatest": true}])
+            }
+            "search" => json!({"mangas": [
+                {"url": "/m/1", "title": with["query"], "memo": {"kept": true}}, {"title": "?"},
+            ], "hasNextPage": true}),
+            "update" => {
+                assert_eq!(
+                    with["manga"]["memo"]["kept"], true,
+                    "sources get back all they sent"
+                );
+                json!({"manga": {"url": "/m/1", "title": ""},
+                       "chapters": [chapter(3), chapter(2), chapter(2), chapter(1)]})
+            }
+            "pages" => json!([{"index": 0}, {"index": 1}]),
+            "download" => {
+                let count = self.downloads.fetch_add(1, Ordering::Relaxed);
+                if count == 0 {
+                    bail!("It fails once");
+                }
+                let file = self.folder.join(format!("{count}.png"));
+                image::RgbImage::new(20, 30).save(&file)?;
+                json!(file)
+            }
+            _ => bail!("{what}?"),
+        })
+    }
+
+    fn is_running(&self) -> bool {
+        true
+    }
+}
+
+fn site(folder: &Path) -> (Arc<Site>, Arc<Online>) {
+    let list = json!({"installed": [{
+        "package": "a.b", "name": "Site", "version": "1", "code": 1, "key": "ab", "icon": "",
+        "adult": false, "sources": [{"id": "7", "name": "Site", "lang": "en"}],
+    }]});
+    std::fs::write(folder.join("online.json"), list.to_string()).unwrap();
+    let site = Arc::new(Site {
+        folder: folder.into(),
+        loads: AtomicUsize::new(0),
+        downloads: AtomicUsize::new(0),
+    });
+    let runner = site.clone();
+    let online = Online::with(folder.into(), move |_| Ok(runner.clone()));
+    (site, Arc::new(online))
+}
+
+#[test]
+fn a_series_is_found_read_and_kept() {
+    let folder = tempfile::tempdir().unwrap();
+    let (site, online) = site(folder.path());
+    let found = online.list("7", &List::Search("Akira".into()), 1).unwrap();
+    assert!(found.more);
+    assert_eq!(found.manga.len(), 1, "one without an address is left out");
+    let series = Series {
+        source: "7".into(),
+        site: "Site".into(),
+        manga: found.manga[0].clone(),
+        chapters: Vec::new(),
+    };
+    let series = online.update(&series).unwrap();
+    assert_eq!(
+        series.manga.title(),
+        "Akira",
+        "the title from the list stays"
+    );
+    let names: Vec<String> = series.chapters.iter().map(|c| c.name()).collect();
+    assert_eq!(names, ["Chapter 1", "Chapter 2", "Chapter 3"]);
+
+    let book = online.open(&series, 1).unwrap();
+    assert_eq!((book.len(), book.title.as_str()), (2, "Akira, Chapter 2"));
+    assert_eq!(book.id, series.chapter_id(&series.chapters[1]));
+    assert_eq!(book.size(1).unwrap(), (20, 30));
+    assert_eq!(book.picture(1).unwrap().width, 20);
+    // Once in vain and once for real, and then never again.
+    assert_eq!(site.downloads.load(Ordering::Relaxed), 2);
+    assert_eq!(site.loads.load(Ordering::Relaxed), 1);
+    book.cancel();
+    assert!(book.picture(0).is_err());
+
+    let error = online.list("8", &List::Popular, 1).unwrap_err();
+    assert!(error.to_string().contains("not installed"));
+}
+
+#[test]
+fn online_series_stand_in_the_library() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&folder.path().join("reader.db")).unwrap();
+    let chapter = |n: u32| {
+        serde_json::from_value(json!({"url": format!("/C/{n}"), "name": format!("Chapter {n}")}))
+            .unwrap()
+    };
+    let mut series = Series {
+        source: "7".into(),
+        site: "Site".into(),
+        manga: Manga(
+            json!({"url": "/m/1", "title": "Some manga", "thumbnailUrl": "https://a.test/1.jpg"}),
+        ),
+        chapters: vec![chapter(1), chapter(2), chapter(10)],
+    };
+    assert_eq!(store.save_online(&series).unwrap(), 3);
+    let ids: Vec<String> = series
+        .chapters
+        .iter()
+        .map(|c| series.chapter_id(c))
+        .collect();
+    let read = Progress {
+        page: 3,
+        pages: 9,
+        finished: true,
+        ..Default::default()
+    };
+    store.save_progress(&ids[0], &read).unwrap();
+
+    series.chapters.push(chapter(11));
+    assert_eq!(store.save_online(&series).unwrap(), 1, "only one is new");
+    let library = Library::load(&store).unwrap();
+    let found = &library.series[0];
+    assert_eq!((found.folder, found.title.as_str()), (ONLINE, "Some manga"));
+    assert_eq!(found.online.as_deref(), Some(&series));
+    let labels: Vec<&str> = found.volumes.iter().map(|v| v.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        ["Chapter 1", "Chapter 2", "Chapter 10", "Chapter 11"]
+    );
+    assert_eq!(
+        found.current(),
+        Some(1),
+        "the next chapter follows a finished one"
+    );
+    assert_eq!(library.going[0].id, ids[1]);
+    assert_eq!(library.going[0].cover, series.cover_id());
+    assert_eq!(library.find(&ids[1]).unwrap().1, 1);
+
+    store.remove_online(&series.id()).unwrap();
+    let library = Library::load(&store).unwrap();
+    assert!(library.series.is_empty() && library.going.is_empty());
+    assert_eq!(library.online[&ids[0]].0, read, "the place is kept");
+}
+
+/// Needs the internet, Java, and the runner built with Gradle:
+/// `MANGA_STORE=<link> MANGA_EXTENSION=<package> cargo test --test online -- --ignored`
+#[test]
+#[ignore = "needs the internet and the runner"]
+fn a_real_extension_is_installed() {
+    let folder = tempfile::tempdir().unwrap();
+    let online = Online::new(folder.path().into());
+    let link = std::env::var("MANGA_STORE").unwrap();
+    println!("added {}", online.add_store(&link).unwrap());
+    online.refresh().unwrap();
+    let state = online.state();
+    println!("{} extensions", state.offers[0].len());
+    let package = std::env::var("MANGA_EXTENSION").unwrap();
+    let offer = state.offers[0]
+        .iter()
+        .find(|e| e.package == package)
+        .unwrap();
+    let error = online.install(offer, &"00".repeat(32)).unwrap_err();
+    assert!(
+        error.to_string().contains("not signed by its store"),
+        "{error}"
+    );
+    assert!(online.state().installed.is_empty());
+    online.install(offer, &state.stores[0].key).unwrap();
+    let source = online.state().installed[0].sources[0].clone();
+    println!(
+        "{source:?}: {:?}",
+        online.settings(&source.id).unwrap().len()
+    );
+    drop(online);
+    // A second start finds it again, and loads it by itself.
+    let online = Online::new(folder.path().into());
+    online.settings(&source.id).unwrap();
+    online.uninstall(&package).unwrap();
+    assert!(online.settings(&source.id).is_err());
+}

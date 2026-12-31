@@ -2,7 +2,10 @@
 
 use eframe::egui::{Key, Modifiers, PointerButton, Vec2, accesskit::Role, pos2, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
-use manga_reader::ui::{App, Button};
+use manga_reader::{
+    online::{Answers, Online},
+    ui::{App, Button},
+};
 use std::{
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
@@ -835,4 +838,153 @@ fn panels_are_read_one_after_another() {
 
     window.key_press(Key::End);
     until_page(&mut window, 1);
+}
+
+/// A site with some manga, whose covers and pages are plain colours.
+struct Site(PathBuf);
+
+impl Answers for Site {
+    fn call(
+        &self,
+        what: &str,
+        with: serde_json::Value,
+        _: &dyn Fn() -> bool,
+    ) -> anyhow::Result<serde_json::Value> {
+        use serde_json::json;
+        let manga = |n: usize| {
+            json!({"url": format!("/manga/{n}"), "title": format!("Manga {n}"), "status": 1,
+                   "author": "Somebody", "genre": "Adventure, Comedy",
+                   "description": "Two friends look for a book that nobody has read to its end.",
+                   "thumbnailUrl": format!("https://a.test/{n}.jpg")})
+        };
+        Ok(match what {
+            "load" => json!([{"id": "7", "name": "Some Site", "lang": "en"}]),
+            "popular" => json!({"mangas": (0..12).map(manga).collect::<Vec<_>>()}),
+            "search" => json!({"mangas": [manga(5)]}),
+            "update" => {
+                let chapter = |n: usize| {
+                    json!({"url": format!("/c/{n}"), "name": format!("Chapter {n}"),
+                           "chapterNumber": n, "scanlator": "Some Group"})
+                };
+                json!({"manga": with["manga"], "chapters": [chapter(3), chapter(2), chapter(1)]})
+            }
+            "pages" => json!([{"index": 0}, {"index": 1}, {"index": 2}]),
+            "settings" => json!([
+                {"key": "a", "title": "Data saver", "type": "switch", "value": true,
+                 "summary": "Smaller pictures"},
+                {"key": "b", "title": "Address", "type": "text", "value": "https://a.test"},
+                {"key": "c", "title": "Quality", "type": "list", "value": "1",
+                 "entries": ["Low", "High"], "values": ["0", "1"]},
+            ]),
+            "download" => {
+                let (page, size) = match with["page"]["index"].as_u64() {
+                    Some(page) => (page as usize, PAGE),
+                    None => {
+                        let link = with["url"].as_str().unwrap_or_default();
+                        let number: String = link.chars().filter(char::is_ascii_digit).collect();
+                        (number.parse::<usize>()? % 10, (210, 300))
+                    }
+                };
+                let file = tempfile::Builder::new()
+                    .suffix(".png")
+                    .tempfile_in(&self.0)?;
+                let (_, file) = file.keep()?;
+                image::RgbImage::from_pixel(size.0, size.1, image::Rgb(shade(page))).save(&file)?;
+                json!(file)
+            }
+            _ => anyhow::bail!("{what}?"),
+        })
+    }
+
+    fn is_running(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_chapter_is_read_from_an_online_source() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let list = serde_json::json!({"installed": [{
+        "package": "a.b", "name": "Some Site", "version": "1.6.2", "code": 1, "key": "ab",
+        "icon": "", "adult": false, "sources": [{"id": "7", "name": "Some Site", "lang": "en"}],
+    }]});
+    std::fs::write(folder.path().join("online.json"), list.to_string()).unwrap();
+    let database = folder.path().join("reader.db");
+    let place = folder.path().to_owned();
+    let mut window = Harness::builder()
+        .with_size(SIZE)
+        .with_step_dt(0.05)
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(move |cc| {
+            let files = place.clone();
+            let online = Online::with(place, move |_| Ok(std::sync::Arc::new(Site(files.clone()))));
+            App::with(cc, &database, None, online)
+        });
+    window.run_steps(3);
+    let press = |window: &mut Harness<'_, App>, name: &str| {
+        until(window, name, |w| {
+            w.query_by_role_and_label(Role::Button, name).is_some()
+        });
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(4);
+    };
+    press(&mut window, "Online");
+    picture(&mut window, "online-sources");
+    press(&mut window, "Settings for Some Site");
+    until(&mut window, "settings", |w| {
+        w.query_by_role_and_label(Role::Switch, "Data saver")
+            .is_some()
+    });
+    picture(&mut window, "online-settings");
+    press(&mut window, "Sources");
+    press(&mut window, "Stores and extensions");
+    picture(&mut window, "online-stores");
+    press(&mut window, "Sources");
+    press(&mut window, "Some Site");
+    until(&mut window, "covers", |w| {
+        w.query_by_role_and_label(Role::Button, "Manga 7").is_some()
+    });
+    window.run_steps(20);
+    std::thread::sleep(Duration::from_millis(500));
+    window.run_steps(4);
+    picture(&mut window, "online-browse");
+    press(&mut window, "Manga 1");
+    press(&mut window, "Add to library");
+    window.run_steps(4);
+    picture(&mut window, "online-series");
+
+    press(&mut window, "Chapter 2");
+    until_page(&mut window, 0);
+    let image = picture(&mut window, "online-reading");
+    assert_eq!(page_at(&image, 600, 450), Some(0));
+    window.key_press(Key::End);
+    until(&mut window, "the last page", |w| {
+        w.state()
+            .reading()
+            .is_some_and(|(page, shown)| page > 0 && shown)
+    });
+    window.key_press(Key::Space);
+    window.run_steps(4);
+    picture(&mut window, "online-end");
+    assert!(
+        window
+            .query_by_label_contains("Chapter 3 is next")
+            .is_some()
+    );
+    press(&mut window, "Read the next one");
+    until_page(&mut window, 0);
+    window.key_press(Key::Escape);
+    window.run_steps(10);
+
+    // It is in the library now, and goes on from there.
+    press(&mut window, "Some Site");
+    press(&mut window, "Sources");
+    press(&mut window, "Library");
+    std::thread::sleep(Duration::from_millis(300));
+    window.run_steps(10);
+    picture(&mut window, "online-library");
+    press(&mut window, "Continue Manga 1");
+    until_page(&mut window, 0);
 }

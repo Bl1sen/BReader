@@ -87,10 +87,7 @@ impl Unpacked {
         names.sort_by(|a, b| natural(a, b));
         names.dedup();
         let shared = Arc::new(Shared {
-            folder: tempfile::Builder::new()
-                .prefix(PREFIX)
-                .tempdir()
-                .context("There is no room for temporary files")?,
+            folder: temporary_folder()?,
             states: Mutex::new(vec![State::Waiting; names.len()]),
             pages: names.into_iter().enumerate().map(|(i, n)| (n, i)).collect(),
             changed: Condvar::new(),
@@ -225,6 +222,14 @@ pub fn seven_zip(path: &Path) -> Result<Unpacked> {
             .map_err(explain)?;
         trouble.map_or(Ok(()), Err)
     })
+}
+
+/// For the pages of one book. `clear_leftovers` finds it if the app is ended by force.
+pub fn temporary_folder() -> Result<TempDir> {
+    tempfile::Builder::new()
+        .prefix(PREFIX)
+        .tempdir()
+        .context("There is no room for temporary files")
 }
 
 /// Removes folders left behind when the app was ended by force.

@@ -3,7 +3,7 @@
 use crate::{
     book::{self, natural},
     covers::{self, Covers},
-    shelf,
+    online, shelf,
     store::{Details, Progress, Sort, Store, Volume},
 };
 use anyhow::Result;
@@ -20,6 +20,8 @@ use std::{
 
 /// The window hears about found covers at most this often.
 const TELL_EVERY: Duration = Duration::from_millis(700);
+/// Stands for the internet among the numbers of the folders, which begin at 1.
+pub const ONLINE: i64 = 0;
 /// Books under "Continue reading".
 const GOING: usize = 3;
 
@@ -37,6 +39,8 @@ pub struct Series {
     pub folder: i64,
     /// In reading order, never empty.
     pub volumes: Vec<Volume>,
+    /// Where it comes from, if not from a folder. Its chapters are the volumes.
+    pub online: Option<Arc<online::Series>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +55,8 @@ pub struct Folder {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Going {
     pub id: String,
+    /// The name of its cover.
+    pub cover: String,
     pub title: String,
     /// The volume, or nothing for a book outside the library.
     pub label: String,
@@ -65,6 +71,8 @@ pub struct Library {
     /// By title.
     pub series: Vec<Series>,
     pub going: Vec<Going>,
+    /// The progress in online chapters by id, also of series that are not in the library.
+    pub online: HashMap<String, (Progress, i64)>,
     /// Places of series and volume by id, in small letters.
     places: HashMap<String, (usize, usize)>,
 }
@@ -119,6 +127,50 @@ impl Series {
             .find(|&i| !is_finished(&self.volumes[i]))
     }
 
+    /// The name of its cover.
+    pub fn cover(&self) -> String {
+        match &self.online {
+            Some(online) => online.cover_id(),
+            None => self.volumes[0].id.clone(),
+        }
+    }
+
+    fn from_online(
+        series: online::Series,
+        added: &[i64],
+        progress: &HashMap<String, (Progress, i64)>,
+    ) -> Self {
+        let volumes = series
+            .chapters
+            .iter()
+            .zip(added)
+            .map(|(chapter, &added_at)| {
+                let id = series.chapter_id(chapter);
+                let (progress, read_at) = match progress.get(&id) {
+                    Some((progress, read_at)) => (Some(progress.clone()), *read_at),
+                    None => (None, 0),
+                };
+                Volume {
+                    label: chapter.name(),
+                    added_at,
+                    pages: progress.as_ref().map(|p| p.pages),
+                    accent: None,
+                    problem: None,
+                    progress,
+                    read_at,
+                    id,
+                }
+            })
+            .collect();
+        Self {
+            key: series.id(),
+            title: series.manga.title().to_owned(),
+            folder: ONLINE,
+            volumes,
+            online: Some(Arc::new(series)),
+        }
+    }
+
     pub fn accent(&self) -> Option<[u8; 3]> {
         self.volumes.iter().find_map(|v| v.accent)
     }
@@ -154,6 +206,7 @@ impl Library {
                     title: row.series_title,
                     folder: row.folder,
                     volumes: Vec::new(),
+                    online: None,
                 })
                 .volumes
                 .push(row.volume);
@@ -161,6 +214,12 @@ impl Library {
         let mut series: Vec<Series> = series.into_values().collect();
         for one in &mut series {
             one.volumes.sort_by(|a, b| natural(&a.id, &b.id));
+        }
+        let online = store.online_progress()?;
+        for (one, added) in store.online()? {
+            if !one.chapters.is_empty() {
+                series.push(Series::from_online(one, &added, &online));
+            }
         }
         series.sort_by(|a, b| natural(&a.title, &b.title).then_with(|| a.key.cmp(&b.key)));
         let mut places = HashMap::new();
@@ -174,6 +233,7 @@ impl Library {
             folders,
             series,
             going: Vec::new(),
+            online,
         };
         library.going = library.going(store)?;
         Ok(library)
@@ -195,6 +255,10 @@ impl Library {
                 };
                 let place = volume.progress.as_ref();
                 going.push(Going {
+                    cover: match &series.online {
+                        Some(_) => series.cover(),
+                        None => volume.id.clone(),
+                    },
                     id: volume.id.clone(),
                     title: series.title.clone(),
                     label: volume.label.clone(),
@@ -204,6 +268,7 @@ impl Library {
                 });
             } else if !progress.finished && Path::new(&id).exists() {
                 going.push(Going {
+                    cover: id.clone(),
                     id,
                     title: progress.title,
                     label: String::new(),
@@ -393,8 +458,11 @@ impl<'a> Work<'a> {
             }
         }
         let library = Library::load(&self.store)?;
-        let all = library.series.iter().flat_map(|s| &s.volumes);
-        self.covers.keep(&all.map(|v| v.id.as_str()).collect())?;
+        let all = library.series.iter();
+        let covers: Vec<String> = all.clone().map(Series::cover).collect();
+        let all = all.flat_map(|s| &s.volumes).map(|v| v.id.as_str());
+        self.covers
+            .keep(&all.chain(covers.iter().map(String::as_str)).collect())?;
         let there: HashSet<i64> = library
             .folders
             .iter()
@@ -490,6 +558,7 @@ mod tests {
             title: "Title".into(),
             folder: 1,
             volumes,
+            online: None,
         }
     }
 

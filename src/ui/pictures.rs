@@ -4,9 +4,10 @@ use crate::{
     book,
     covers::{self, Covers},
     crop::Area,
+    online::{self, Online},
     picture::{Picture, Scaling},
 };
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureId, TextureOptions};
 use std::{
     collections::{HashMap, HashSet},
@@ -65,7 +66,7 @@ pub struct Pictures {
 }
 
 impl Pictures {
-    pub fn new(covers: PathBuf, ctx: &Context) -> Self {
+    pub fn new(covers: PathBuf, online: Arc<Online>, ctx: &Context) -> Self {
         let shared = Arc::new(Shared {
             work: Mutex::default(),
             changed: Condvar::new(),
@@ -75,8 +76,8 @@ impl Pictures {
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         for _ in 0..(cores / 2).clamp(2, 4) {
             let (shared, send, ctx) = (shared.clone(), send.clone(), ctx.clone());
-            let covers = covers.clone();
-            std::thread::spawn(move || shared.make(&covers, &send, &ctx));
+            let (covers, online) = (covers.clone(), online.clone());
+            std::thread::spawn(move || shared.make(&covers, &online, &send, &ctx));
         }
         Self {
             shared,
@@ -167,12 +168,12 @@ impl Shared {
         self.work.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn make(&self, covers: &Path, send: &Sender<News>, ctx: &Context) {
+    fn make(&self, covers: &Path, online: &Online, send: &Sender<News>, ctx: &Context) {
         let covers = Covers::open(covers).ok();
         while let Some((key, size)) = self.next() {
             let image = crate::no_panic(|| {
                 let covers = covers.as_ref().context("There is no place for covers")?;
-                picture(covers, &key, size)
+                picture(covers, online, &key, size)
             });
             let result = send.send((key.clone(), size, image.ok()));
             self.work().busy.remove(&key);
@@ -199,14 +200,27 @@ impl Shared {
     }
 }
 
-fn picture(covers: &Covers, (id, what): &Key, size: Size) -> Result<ColorImage> {
-    let cover = || covers.get(id, 0)?.context("There is no cover yet");
+fn picture(covers: &Covers, online: &Online, (id, what): &Key, size: Size) -> Result<ColorImage> {
+    let cover = || {
+        if let Some(cover) = covers.get(id, 0)? {
+            return Ok(cover);
+        }
+        if !online::is_picture(id) {
+            bail!("There is no cover yet");
+        }
+        let bytes = online.picture(id)?;
+        let whole = crate::picture::decode(&bytes)?;
+        covers.save(id, 0, &covers::shrunk(&whole)?)?;
+        Ok(whole)
+    };
     match *what {
         What::Backdrop => cover()?.backdrop(),
         What::Cover => fitted(&cover()?, size, 0.5),
         What::Page(page) => {
             let small = match covers.get(id, page)? {
                 Some(small) => small,
+                // Loading it from its site would take too long. The cover is shown instead.
+                None if online::is_online(id) => bail!("This page is not here"),
                 None => {
                     let book = book::open(Path::new(id))?;
                     let jpeg = covers::page(&book, page.min(book.len() - 1))?;

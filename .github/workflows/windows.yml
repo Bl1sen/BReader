@@ -24,9 +24,38 @@ jobs:
             ~/.cargo/registry
             target
           key: windows-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Build the extension runner
+        working-directory: runner
+        run: .\gradlew.bat --no-daemon test installDist
       - run: cargo clippy --locked --release --all-targets -- -D warnings
       - run: cargo test --locked --release --no-fail-fast
+        env:
+          MANGA_NEEDS_RUNNER: 1
       - run: cargo build --locked --release
+      # Java comes along, cut down to what extensions use, so that nobody has to install it.
+      - name: Put the download together
+        shell: bash
+        run: |
+          mkdir -p dist/runner
+          cp target/release/manga-reader.exe dist/
+          cp -R runner/build/install/manga-runner/lib dist/runner/
+          cp runner/LICENSE runner/LICENSE-injekt runner/README.md dist/runner/
+          "$JAVA_HOME/bin/jlink" --output dist/runner/jre \
+            --add-modules java.base,java.desktop,java.instrument,java.logging,java.sql,java.xml,jdk.charsets,jdk.crypto.ec,jdk.crypto.mscapi,jdk.localedata,jdk.unsupported \
+            --include-locales=en,ja,ko,zh,es,pt,fr,de,it,ru,id,vi,th,tr,ar,pl,uk \
+            --strip-debug --no-man-pages --no-header-files --compress=2
+          du -sh dist dist/runner/*
+      - name: Try the runner with its own Java
+        shell: bash
+        run: |
+          cd dist/runner
+          echo '{"id":1,"op":"nothing"}' | MANGA_RUNNER_DATA="$RUNNER_TEMP/data" ./jre/bin/java.exe -cp "lib/*" yomi.host.MainKt | tee answer.txt
+          grep -q "unknown op" answer.txt
+          rm answer.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -35,4 +64,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Manga Reader
-          path: target/release/manga-reader.exe
+          path: dist

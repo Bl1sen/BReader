@@ -16,17 +16,24 @@ It opens folders of pictures, CBZ, CBR, 7z, PDF and EPUB, and never changes your
 
 - **Tabs and windows:** right-click a book to open it in a new tab or window, or click it with the middle mouse button. **M** moves a window to your other screen.
 - **Reading stats:** your time and pages by day and month, and what you read most. They stay on your PC.
+- **Online sources:** add the link of an extension store, the same kind that Mihon uses, and install sources from it. Search them, read chapters, and add series to your library. The app comes without any store or source.
 - **Your own buttons** for keyboard, mouse and Xbox controller. The library works with a controller too.
 
 Press **K** to see and change all shortcuts.
 
 AVIF and JPEG XL pages cannot be shown yet. The reader says so on the page.
 
+Online sources have some limits so far: sites that check your browser first (Cloudflare) and extensions that need a web view do not work, and there are no search filters or downloads for later.
+
+Keep the `runner` folder next to `manga-reader.exe`. It runs the extensions. Extensions are programs made by other people, so only add stores you trust.
+
 ## Building
 
 ```powershell
 cargo run --release
 ```
+
+Online sources also need the program in [runner](runner/README.md), which is built on its own with JDK 17 or newer.
 
 This needs the Rust toolchain and Visual Studio's "Desktop development with C++". Tests run with `cargo test`; those in `tests/window.rs` draw the real window and save screenshots to `target/tmp/screens`.
 

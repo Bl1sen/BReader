@@ -62,9 +62,23 @@ enum Arrive {
     End,
 }
 
+/// The book to read after this one.
+pub struct Next {
+    pub path: PathBuf,
+    pub name: String,
+}
+
+impl Next {
+    pub fn file(path: PathBuf) -> Self {
+        let name = path.file_stem().unwrap_or_default();
+        let name = name.to_string_lossy().into_owned();
+        Self { path, name }
+    }
+}
+
 pub struct Reader {
     pub book: Arc<Book>,
-    next: Option<PathBuf>,
+    next: Option<Next>,
     loader: Loader,
     progress: Progress,
     changed: Option<Instant>,
@@ -119,7 +133,7 @@ pub struct Reader {
 }
 
 impl Reader {
-    pub fn new(book: Book, next: Option<PathBuf>, mut progress: Progress, ctx: &Context) -> Self {
+    pub fn new(book: Book, next: Option<Next>, mut progress: Progress, ctx: &Context) -> Self {
         let book = Arc::new(book);
         let count = book.len();
         if progress.finished {
@@ -449,7 +463,7 @@ impl Reader {
         }
         if self.end {
             match action {
-                Action::Next => return self.next.clone().map(Wish::Open),
+                Action::Next => return self.next.as_ref().map(|n| Wish::Open(n.path.clone())),
                 Action::Back
                 | Action::Left
                 | Action::Right
