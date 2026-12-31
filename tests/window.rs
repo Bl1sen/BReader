@@ -1,0 +1,341 @@
+//! The real window, drawn without opening one. Screenshots go to `target/tmp/screens`.
+
+use eframe::egui::{Key, Modifiers, PointerButton, Vec2, accesskit::Role, pos2, vec2};
+use egui_kittest::{Harness, kittest::Queryable};
+use manga_reader::ui::App;
+use std::{
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+
+/// Several windows at once can crash the graphics driver.
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn window(folder: &Path, open: Option<PathBuf>, size: Vec2) -> Harness<'static, App> {
+    let database = folder.join("reader.db");
+    Harness::builder()
+        .with_size(size)
+        .with_step_dt(0.05)
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(move |cc| App::new(cc, &database, open))
+}
+
+fn until(window: &mut Harness<'_, App>, what: &str, done: impl Fn(&Harness<'_, App>) -> bool) {
+    let start = Instant::now();
+    loop {
+        window.step();
+        if done(window) {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "waited for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn until_page(window: &mut Harness<'_, App>, page: usize) {
+    until(window, &format!("page {page}"), |w| {
+        w.state().reading() == Some((page, true))
+    });
+    // The slide of a turning page, and the highlight in the bar.
+    window.run_steps(8);
+}
+
+fn picture(window: &mut Harness<'_, App>, name: &str) -> image::RgbaImage {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("screens");
+    std::fs::create_dir_all(&folder).unwrap();
+    let image = window.render().unwrap();
+    image.save(folder.join(format!("{name}.png"))).unwrap();
+    image
+}
+
+/// Pages in plain colours, so that a pixel tells which page is where.
+fn shade(page: usize) -> [u8; 3] {
+    [40 + page as u8 * 20, 0, 200]
+}
+
+fn book(folder: &Path, name: &str, sizes: &[(u32, u32)]) -> PathBuf {
+    let book = folder.join(name);
+    std::fs::create_dir(&book).unwrap();
+    for (page, &(w, h)) in sizes.iter().enumerate() {
+        image::RgbImage::from_pixel(w, h, image::Rgb(shade(page)))
+            .save(book.join(format!("{page}.png")))
+            .unwrap();
+    }
+    book
+}
+
+fn page_at(image: &image::RgbaImage, x: u32, y: u32) -> Option<usize> {
+    let [r, g, b, _] = image.get_pixel(x, y).0;
+    (g < 3 && b.abs_diff(200) < 3).then(|| (usize::from(r) - 38) / 20)
+}
+
+fn click(window: &mut Harness<'_, App>, x: f32, y: f32) {
+    for pressed in [true, false] {
+        window.event(eframe::egui::Event::PointerMoved(pos2(x, y)));
+        window.event(eframe::egui::Event::PointerButton {
+            pos: pos2(x, y),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        window.step();
+    }
+}
+
+const PAGE: (u32, u32) = (500, 710);
+const SIZE: Vec2 = vec2(1200.0, 800.0);
+
+#[test]
+fn a_manga_is_read_from_right_to_left_in_pairs() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let sizes = [PAGE, PAGE, PAGE, (1000, 710), PAGE, PAGE];
+    let path = book(folder.path(), "Volume 1", &sizes);
+    let mut window = window(folder.path(), Some(path), SIZE);
+    until_page(&mut window, 0);
+    let image = picture(&mut window, "cover");
+    assert_eq!(page_at(&image, 600, 400), Some(0));
+    assert_eq!(page_at(&image, 200, 400), None);
+
+    window.key_press(Key::ArrowLeft);
+    until_page(&mut window, 1);
+    let image = picture(&mut window, "pair");
+    assert_eq!(
+        page_at(&image, 800, 400),
+        Some(1),
+        "first page on the right"
+    );
+    assert_eq!(page_at(&image, 400, 400), Some(2));
+
+    // Shifting puts page 1 alone, and page 2 as well, before the wide page.
+    window.key_press(Key::O);
+    until(&mut window, "a single page", |w| {
+        w.state().reading() == Some((1, true))
+    });
+    window.run_steps(8);
+    assert_eq!(page_at(&picture(&mut window, "shifted"), 600, 400), Some(1));
+    window.key_press(Key::O);
+    window.run_steps(8);
+
+    // A click on the left goes on, like the key.
+    click(&mut window, 100.0, 400.0);
+    until_page(&mut window, 3);
+    let image = picture(&mut window, "wide");
+    assert_eq!(page_at(&image, 300, 400), Some(3));
+    assert_eq!(page_at(&image, 900, 400), Some(3));
+
+    window.key_press(Key::ArrowRight);
+    until_page(&mut window, 1);
+}
+
+#[test]
+fn the_place_is_remembered_and_the_next_volume_follows() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let shelf = folder.path().join("shelf");
+    std::fs::create_dir(&shelf).unwrap();
+    let first = book(&shelf, "Volume 1", &[PAGE; 5]);
+    book(&shelf, "Volume 2", &[PAGE; 3]);
+    {
+        let mut window = window(folder.path(), Some(first.clone()), SIZE);
+        until_page(&mut window, 0);
+        window.key_press(Key::Space);
+        until_page(&mut window, 1);
+        window.key_press(Key::Escape);
+        window.run_steps(3);
+        assert_eq!(window.state().reading(), None);
+        picture(&mut window, "start");
+        window.get_by_label("Volume 1").click();
+        until_page(&mut window, 1);
+        window.key_press(Key::Escape);
+        window.run_steps(3);
+    }
+    let mut window = window(folder.path(), Some(first), SIZE);
+    until_page(&mut window, 1);
+    window.key_press(Key::End);
+    until_page(&mut window, 3);
+    window.key_press(Key::Space);
+    window.run_steps(4);
+    picture(&mut window, "end");
+    window.get_by_label("Read the next one").click();
+    until_page(&mut window, 0);
+    window.key_press(Key::End);
+    until_page(&mut window, 1);
+}
+
+#[test]
+fn a_webtoon_opens_as_a_strip_and_stops_at_its_end() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let path = book(
+        folder.path(),
+        "Toon",
+        &[(400, 3000), (400, 6000), (400, 1500)],
+    );
+    let mut window = window(folder.path(), Some(path), SIZE);
+    until_page(&mut window, 0);
+    let image = picture(&mut window, "strip");
+    assert_eq!(page_at(&image, 600, 100), Some(0));
+    assert_eq!(page_at(&image, 600, 700), Some(0));
+    assert!(window.query_by_label("Auto-scroll").is_some());
+    window.key_press(Key::End);
+    window.run_steps(10);
+    until_page(&mut window, 2);
+    let image = picture(&mut window, "strip end");
+    assert_eq!(page_at(&image, 600, 700), Some(2));
+    window.key_press(Key::Space);
+    window.run_steps(4);
+    assert!(window.query_by_label("Close book").is_some());
+}
+
+#[test]
+fn borders_are_cropped_and_the_magnifier_enlarges() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("Bordered");
+    std::fs::create_dir(&path).unwrap();
+    // White paper around a coloured block that has the shape of a wide window.
+    let mut page = image::RgbImage::from_pixel(1000, 1400, image::Rgb([255; 3]));
+    for (x, y, pixel) in page.enumerate_pixels_mut() {
+        if (150..850).contains(&x) && (250..1150).contains(&y) {
+            *pixel = image::Rgb(shade(1));
+        }
+    }
+    page.save(path.join("1.png")).unwrap();
+    let mut window = window(folder.path(), Some(path), SIZE);
+    until_page(&mut window, 0);
+    // The page is 632 points high, so the block ends at 197 + 24 from the top.
+    assert_eq!(page_at(&picture(&mut window, "uncropped"), 600, 110), None);
+    window.key_press(Key::C);
+    window.run_steps(2);
+    until_page(&mut window, 0);
+    assert_eq!(page_at(&picture(&mut window, "cropped"), 600, 110), Some(1));
+
+    window.key_press(Key::C);
+    until_page(&mut window, 0);
+    window.key_press(Key::Z);
+    window.hover_at(pos2(600.0, 400.0));
+    window.run_steps(3);
+    until_page(&mut window, 0);
+    picture(&mut window, "magnifier");
+}
+
+#[test]
+fn every_control_can_be_reached_in_a_small_window() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let path = book(
+        folder.path(),
+        "A book with a rather long title that does not fit",
+        &[PAGE; 4],
+    );
+    let mut window = window(folder.path(), Some(path), vec2(720.0, 520.0));
+    until_page(&mut window, 0);
+    window.key_press(Key::D);
+    window.run_steps(6);
+    picture(&mut window, "small");
+    let mut places = Vec::new();
+    for name in [
+        "Close",
+        "Shift page pairs",
+        "Single",
+        "Double",
+        "Webtoon",
+        "Shortcuts",
+        "Display options",
+        "Full screen",
+        "Next page",
+        "Previous page",
+    ] {
+        let role = match name {
+            "Single" | "Double" | "Webtoon" => Role::RadioButton,
+            _ => Role::Button,
+        };
+        let rect = window.get_by_role_and_label(role, name).rect();
+        assert!(
+            rect.left() >= 0.0 && rect.right() <= 720.0,
+            "{name}: {rect}"
+        );
+        assert!(
+            rect.top() >= 0.0 && rect.bottom() <= 520.0,
+            "{name}: {rect}"
+        );
+        for (other, place) in &places {
+            assert!(
+                !rect.shrink(1.0).intersects(*place),
+                "{name} lies over {other}"
+            );
+        }
+        places.push((name, rect));
+    }
+    window.key_press(Key::K);
+    window.run_steps(3);
+    picture(&mut window, "shortcuts small");
+    window.key_press(Key::Escape);
+    window.run_steps(3);
+    window
+        .get_by_role_and_label(Role::RadioButton, "Webtoon")
+        .click();
+    window.run_steps(3);
+    assert!(window.query_by_label("Auto-scroll").is_some());
+}
+
+#[test]
+fn a_damaged_page_is_explained_and_the_others_still_open() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let path = book(folder.path(), "Damaged", &[PAGE; 4]);
+    std::fs::write(path.join("1.png"), b"not a picture").unwrap();
+    let mut window = window(folder.path(), Some(path), SIZE);
+    until_page(&mut window, 0);
+    window.key_press(Key::Space);
+    until_page(&mut window, 1);
+    let image = picture(&mut window, "damaged");
+    assert_eq!(page_at(&image, 400, 400), Some(2));
+}
+
+/// Looks at real pages: `SAMPLE=book.cbz cargo test --test window sample -- --ignored`.
+#[test]
+#[ignore = "needs a book"]
+fn sample() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let path = PathBuf::from(std::env::var("SAMPLE").unwrap());
+    let mut window = window(folder.path(), Some(path), vec2(1440.0, 900.0));
+    until(&mut window, "the cover", |w| {
+        matches!(w.state().reading(), Some((_, true)))
+    });
+    window.run_steps(20);
+    picture(&mut window, "sample 1");
+    for turn in 2..5 {
+        window.key_press(Key::Space);
+        window.run_steps(20);
+        until(&mut window, "a page", |w| {
+            matches!(w.state().reading(), Some((_, true)))
+        });
+        picture(&mut window, &format!("sample {turn}"));
+    }
+    window.key_press(Key::D);
+    window.key_press(Key::Z);
+    window.hover_at(pos2(500.0, 400.0));
+    window.run_steps(20);
+    until(&mut window, "a page", |w| {
+        matches!(w.state().reading(), Some((_, true)))
+    });
+    window.run_steps(20);
+    picture(&mut window, "sample options");
+    window.key_press(Key::Z);
+    window.hover_at(pos2(600.0, 852.0));
+    window.run_steps(20);
+    std::thread::sleep(Duration::from_millis(500));
+    window.run_steps(3);
+    picture(&mut window, "sample preview");
+}

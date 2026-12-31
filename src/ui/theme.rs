@@ -1,0 +1,411 @@
+//! Colours by what they are for, fonts, and the few controls the app draws itself.
+
+use super::icons;
+use eframe::egui::{
+    self, Align2, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
+    FontTweak, Id, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    WidgetInfo, epaint::RectShape, pos2, vec2,
+};
+use std::sync::Arc;
+
+pub const PAGE: Color32 = Color32::from_rgb(9, 10, 14);
+pub const TEXT: Color32 = Color32::from_rgb(243, 245, 250);
+pub const SOFT: Color32 = Color32::from_rgb(223, 227, 238);
+pub const FAINT: Color32 = Color32::from_rgb(185, 191, 205);
+pub const ACCENT: Color32 = Color32::from_rgb(255, 200, 79);
+pub const ON_ACCENT: Color32 = Color32::from_rgb(20, 17, 10);
+/// Dark enough for white text over a white page: see the test below.
+const GLASS: Color32 = Color32::from_rgba_premultiplied(20, 23, 32, 226);
+const DENSE: Color32 = Color32::from_rgba_premultiplied(21, 24, 33, 240);
+
+const BOLD: &str = "bold";
+
+pub fn white(share: f32) -> Color32 {
+    Color32::from_white_alpha((share * 255.0) as u8)
+}
+
+pub fn text(size: f32) -> FontId {
+    FontId::proportional(size)
+}
+
+pub fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(BOLD.into()))
+}
+
+/// Uses Windows' own font. Other scripts, such as Japanese, come from the system by themselves.
+pub fn install(ctx: &Context) {
+    let mut fonts = FontDefinitions::default();
+    let usual = fonts.families[&FontFamily::Proportional].clone();
+    let folder = std::env::var("WINDIR").unwrap_or_default() + "\\Fonts\\";
+    let mut add = |name: &str, file: &str, family: FontFamily| {
+        let mut order = usual.clone();
+        if let Ok(bytes) = std::fs::read(folder.clone() + file) {
+            // Segoe UI has more room above its letters than below, so it sits low.
+            let data = FontData::from_owned(bytes).tweak(FontTweak {
+                y_offset_factor: -0.064,
+                ..Default::default()
+            });
+            fonts.font_data.insert(name.into(), Arc::new(data));
+            order.insert(0, name.into());
+        }
+        fonts.families.insert(family, order);
+    };
+    add("segoe", "segoeui.ttf", FontFamily::Proportional);
+    add("segoe bold", "seguisb.ttf", FontFamily::Name(BOLD.into()));
+    ctx.set_fonts(fonts);
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.all_styles_mut(|style| {
+        style.spacing.item_spacing = vec2(6.0, 6.0);
+        style.interaction.selectable_labels = false;
+        let visuals = &mut style.visuals;
+        visuals.panel_fill = PAGE;
+        visuals.window_fill = Color32::from_rgb(23, 26, 34);
+        visuals.window_corner_radius = CornerRadius::same(12);
+        visuals.popup_shadow = egui::Shadow::NONE;
+        visuals.window_stroke = Stroke::new(1.0, white(0.16));
+        visuals.widgets.noninteractive.fg_stroke.color = TEXT;
+    });
+}
+
+/// A slab of dark glass with light caught along its edge.
+pub fn glass(painter: &Painter, rect: Rect, radius: u8, dense: bool) {
+    let round = CornerRadius::same(radius);
+    let shadow = RectShape::filled(
+        rect.translate(vec2(0.0, 8.0)).expand(4.0),
+        round,
+        Color32::from_black_alpha(90),
+    )
+    .with_blur_width(28.0);
+    painter.add(shadow);
+    painter.rect_filled(rect, round, if dense { DENSE } else { GLASS });
+    let inside = painter.with_clip_rect(rect.shrink(1.5));
+    let sheen = Rect::from_min_size(
+        rect.min + vec2(f32::from(radius), -8.0),
+        vec2(rect.width() - 2.0 * f32::from(radius), 14.0),
+    );
+    inside.add(RectShape::filled(sheen, 7, white(0.13)).with_blur_width(14.0));
+    painter.rect_stroke(
+        rect,
+        round,
+        Stroke::new(1.0, white(0.24)),
+        StrokeKind::Inside,
+    );
+}
+
+/// The raised drop of glass under a chosen item.
+pub fn drop(painter: &Painter, rect: Rect, radius: u8) {
+    painter.rect(
+        rect,
+        CornerRadius::same(radius),
+        white(0.18),
+        Stroke::new(1.0, white(0.34)),
+        StrokeKind::Inside,
+    );
+}
+
+fn describe(response: &Response, kind: Role, label: &str, on: Option<bool>) {
+    let enabled = response.enabled();
+    response.widget_info(|| match on {
+        Some(on) => WidgetInfo::selected(kind, enabled, on, label),
+        None => WidgetInfo::labeled(kind, enabled, label),
+    });
+}
+
+/// Shows which control the keyboard is on.
+fn focus(ui: &Ui, response: &Response, radius: u8) {
+    if response.has_focus() {
+        let stroke = Stroke::new(2.0, TEXT);
+        ui.painter()
+            .rect_stroke(response.rect, radius, stroke, StrokeKind::Outside);
+    }
+}
+
+/// A round button with only an icon. `label` says what it does on hover and to screen readers.
+pub fn icon_button(ui: &mut Ui, icon: &str, label: &str, on: Option<bool>) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::click());
+    let name = label.split(" (").next().unwrap_or(label);
+    describe(&response, Role::Button, name, on);
+    if on == Some(true) {
+        drop(ui.painter(), rect, 21);
+    } else if response.hovered() {
+        ui.painter().rect_filled(rect, 21, white(0.12));
+    }
+    let color = if on == Some(true) || response.hovered() {
+        TEXT
+    } else {
+        SOFT
+    };
+    let area = Rect::from_center_size(rect.center(), Vec2::splat(20.0));
+    icons::draw(ui.painter(), icon, area, color);
+    focus(ui, &response, 21);
+    response.on_hover_text(label)
+}
+
+/// A button with words, and an icon before them if given. `main` marks the usual choice.
+pub fn button(ui: &mut Ui, icon: Option<&str>, label: &str, main: bool) -> Response {
+    let color = if main { ON_ACCENT } else { TEXT };
+    let font = if main { bold(15.0) } else { text(15.0) };
+    let words = ui.painter().layout_no_wrap(label.to_owned(), font, color);
+    let before = if icon.is_some() { 29.0 } else { 0.0 };
+    let size = vec2(words.size().x + before + 34.0, 42.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    describe(&response, Role::Button, label, None);
+    let hover = response.hovered();
+    let (fill, edge) = match (main, hover) {
+        (true, false) => (ACCENT, white(0.5)),
+        (true, true) => (Color32::from_rgb(255, 214, 122), white(0.6)),
+        (false, false) => (white(0.12), white(0.22)),
+        (false, true) => (white(0.22), white(0.34)),
+    };
+    ui.painter()
+        .rect(rect, 21, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
+    if let Some(icon) = icon {
+        let at = Rect::from_min_size(
+            pos2(rect.left() + 16.0, rect.center().y - 10.0),
+            Vec2::splat(20.0),
+        );
+        icons::draw(ui.painter(), icon, at, color);
+    }
+    let at = pos2(
+        rect.left() + 17.0 + before,
+        rect.center().y - words.size().y / 2.0,
+    );
+    ui.painter().galley(at, words, color);
+    focus(ui, &response, 21);
+    response
+}
+
+/// How much room a `choice` takes.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Room {
+    /// All of this width, shared evenly.
+    All(f32),
+    /// What its icons and words need.
+    Words,
+    /// Icons alone, with the words shown on hover.
+    Icons,
+}
+
+/// One choice out of a few, side by side. Returns whether it changed.
+pub fn choice<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    name: &str,
+    value: &mut T,
+    options: &[(T, Option<&str>, &str)],
+    room: Room,
+) -> bool {
+    let words_too = room != Room::Icons;
+    let width = if let Room::All(width) = room {
+        Some(width)
+    } else {
+        None
+    };
+    let (height, size, pad) = if width.is_some() {
+        (38.0, 14.0, 0.0)
+    } else {
+        (42.0, 15.0, 30.0)
+    };
+    let before = |icon: Option<&str>| match icon {
+        Some(_) if words_too => 28.0,
+        Some(_) => 20.0,
+        None => 0.0,
+    };
+    let mut rects = Vec::new();
+    let mut changed = false;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let words: Vec<_> = options
+            .iter()
+            .map(|o| {
+                let words = if words_too { o.2 } else { "" };
+                ui.painter().layout_no_wrap(words.into(), text(size), TEXT)
+            })
+            .collect();
+        let widths: Vec<f32> = match width {
+            Some(all) => vec![all / options.len() as f32; options.len()],
+            None => options
+                .iter()
+                .zip(&words)
+                .map(|(o, w)| w.size().x + pad + before(o.1))
+                .collect(),
+        };
+        let total = vec2(widths.iter().sum(), height);
+        let (area, _) = ui.allocate_exact_size(total, Sense::hover());
+        if width.is_some() {
+            ui.painter()
+                .rect_filled(area, 19, Color32::from_black_alpha(77));
+        }
+        let mut left = area.left();
+        for (option, width) in options.iter().zip(&widths) {
+            let rect = Rect::from_min_size(pos2(left, area.top()), vec2(*width, height));
+            left += width;
+            let response = ui.interact(rect, ui.scope_id().with((name, option.2)), Sense::click());
+            describe(
+                &response,
+                Role::RadioButton,
+                option.2,
+                Some(*value == option.0),
+            );
+            if response.clicked() && *value != option.0 {
+                *value = option.0;
+                changed = true;
+            }
+            focus(ui, &response, 18);
+            rects.push(rect);
+            if !words_too {
+                response.on_hover_text(option.2);
+            }
+        }
+        if let Some(now) = options.iter().position(|o| *value == o.0) {
+            let id = ui.scope_id().with((name, "drop"));
+            let x = ui
+                .ctx()
+                .animate_value_with_time(id, rects[now].left() - area.left(), 0.16);
+            let rect = rects[now].translate(vec2(area.left() + x - rects[now].left(), 0.0));
+            drop(ui.painter(), rect, 18);
+        }
+        for ((option, rect), words) in options.iter().zip(&rects).zip(words) {
+            let before = before(option.1);
+            let start = rect.center().x - (words.size().x + before) / 2.0;
+            if let Some(icon) = option.1 {
+                let at = pos2(start, rect.center().y - 10.0);
+                let area = Rect::from_min_size(at, Vec2::splat(20.0));
+                icons::draw(ui.painter(), icon, area, TEXT);
+            }
+            let at = pos2(start + before, rect.center().y - words.size().y / 2.0);
+            ui.painter().galley(at, words, TEXT);
+        }
+    });
+    changed
+}
+
+/// A line to drag along. With `backwards`, it starts on the right, as in Japanese books.
+pub fn slider(
+    ui: &mut Ui,
+    label: &str,
+    rect: Rect,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    backwards: bool,
+) -> Response {
+    let (low, high) = (*range.start(), *range.end());
+    let id = ui.scope_id().with(label);
+    let mut response = ui.interact(rect, id, Sense::click_and_drag());
+    let line = Rect::from_center_size(rect.center(), vec2(rect.width() - 18.0, 6.0));
+    let old = *value;
+    if let Some(at) = response.interact_pointer_pos() {
+        *value = low + share_at(line, at, backwards) * (high - low);
+    }
+    if *value != old {
+        response.mark_changed();
+    }
+    let now = *value;
+    response.widget_info(|| WidgetInfo::slider(true, now.into(), label));
+    let share = ((now - low) / (high - low).max(f32::EPSILON)).clamp(0.0, 1.0);
+    let x = if backwards {
+        line.right() - share * line.width()
+    } else {
+        line.left() + share * line.width()
+    };
+    ui.painter().rect_filled(line, 3, white(0.2));
+    let mut full = line;
+    if backwards {
+        full.min.x = x;
+    } else {
+        full.max.x = x;
+    }
+    ui.painter().rect_filled(full, 3, ACCENT);
+    ui.painter()
+        .circle_filled(pos2(x, line.center().y), 9.0, Color32::WHITE);
+    focus(ui, &response, 10);
+    response
+}
+
+/// How far along a slider's line a point is, from 0 to 1.
+pub fn share_at(line: Rect, at: Pos2, backwards: bool) -> f32 {
+    let share = ((at.x - line.left()) / line.width().max(1.0)).clamp(0.0, 1.0);
+    if backwards { 1.0 - share } else { share }
+}
+
+/// A line with a switch at its end.
+pub fn switch(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
+    let size = vec2(ui.available_width(), 42.0);
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    describe(&response, Role::Switch, label, Some(*on));
+    ui.painter().text(
+        rect.left_center(),
+        Align2::LEFT_CENTER,
+        label,
+        text(15.0),
+        SOFT,
+    );
+    let way = ui.ctx().animate_bool_responsive(response.id, *on);
+    let body = Rect::from_min_size(
+        pos2(rect.right() - 44.0, rect.center().y - 13.0),
+        vec2(44.0, 26.0),
+    );
+    let fill = if *on { ACCENT } else { white(0.17) };
+    ui.painter().rect_filled(body, 13, fill);
+    let knob = pos2(body.left() + 13.0 + way * 18.0, body.center().y);
+    ui.painter().circle_filled(knob, 10.0, Color32::WHITE);
+    focus(ui, &response, 12);
+    response
+}
+
+/// One line of text that ends in "…" where it does not fit.
+pub fn one_line(
+    ui: &Ui,
+    words: &str,
+    font: FontId,
+    color: Color32,
+    width: f32,
+) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(words.to_owned(), font, color);
+    job.wrap.max_width = width.max(0.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    ui.painter().layout_job(job)
+}
+
+/// A picture over a whole rectangle, in the colours `tint` lets through.
+pub fn picture(texture: egui::TextureId, rect: Rect, tint: Color32) -> Shape {
+    let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    Shape::image(texture, rect, whole, tint)
+}
+
+/// A name for a control that stays the same from frame to frame.
+pub fn id(name: &str) -> Id {
+    Id::unique(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn brightness(c: [f32; 3]) -> f32 {
+        let line = c.map(|v| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * line[0] + 0.7152 * line[1] + 0.0722 * line[2]
+    }
+
+    #[test]
+    fn text_is_readable_even_over_white_pages() {
+        for glass in [GLASS, DENSE] {
+            let through = 1.0 - f32::from(glass.a()) / 255.0;
+            let over_white =
+                [glass.r(), glass.g(), glass.b()].map(|c| f32::from(c) / 255.0 + through);
+            let text = brightness([FAINT.r(), FAINT.g(), FAINT.b()].map(|c| f32::from(c) / 255.0));
+            let contrast = (text + 0.05) / (brightness(over_white) + 0.05);
+            assert!(contrast >= 4.5, "{contrast}");
+        }
+    }
+}

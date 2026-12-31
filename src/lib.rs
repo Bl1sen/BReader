@@ -1,0 +1,23 @@
+//! A manga and webtoon reader. Only `ui` knows about the window; the rest is tested without one.
+
+pub mod book;
+pub mod crop;
+pub mod loader;
+pub mod pairing;
+pub mod picture;
+pub mod store;
+pub mod ui;
+
+use anyhow::Result;
+
+/// Turns a panic into an ordinary error, so one damaged page cannot close the app.
+pub fn no_panic<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|crash| {
+        let why = crash
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or(crash.downcast_ref::<&str>().copied())
+            .unwrap_or("unknown reason");
+        Err(anyhow::anyhow!("This page could not be read: {why}"))
+    })
+}
