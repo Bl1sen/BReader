@@ -81,7 +81,11 @@ impl Pictures {
         for _ in 0..(cores / 2).clamp(2, 4) {
             let (shared, send, ctx) = (shared.clone(), send.clone(), ctx.clone());
             let (covers, online) = (covers.clone(), online.clone());
-            std::thread::spawn(move || shared.make(&covers, &online, &send, &ctx));
+            let using = crate::home::using(&covers);
+            std::thread::spawn(move || {
+                let _using = using;
+                shared.make(&covers, &online, &send, &ctx);
+            });
         }
         Self {
             shared,

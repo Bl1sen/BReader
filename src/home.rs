@@ -9,6 +9,7 @@ use std::{
     fs,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -23,6 +24,32 @@ const PART: &str = "manga-reader.db.part";
 const NOTE: &str = "folder.json";
 /// How long to wait for files that are still in use.
 const PATIENCE: Duration = Duration::from_secs(5);
+
+/// The folders that threads of the app are working in, or are about to.
+static IN_USE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Says that a thread uses what is beside a file, until this is dropped.
+pub struct Using(PathBuf);
+
+/// Call this before starting the thread. It may open its files at any time after.
+pub fn using(file: &Path) -> Using {
+    let folder = file.parent().unwrap_or(file).to_owned();
+    in_use().push(folder.clone());
+    Using(folder)
+}
+
+fn in_use() -> MutexGuard<'static, Vec<PathBuf>> {
+    IN_USE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Drop for Using {
+    fn drop(&mut self) {
+        let mut all = in_use();
+        if let Some(at) = all.iter().position(|folder| *folder == self.0) {
+            all.swap_remove(at);
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct Note {
@@ -197,6 +224,14 @@ fn same(a: &Path, b: &Path) -> bool {
 /// Brings everything in the databases into their main files, so that these can be copied.
 /// SQLite only allows that while nobody else has them open.
 fn settle(folder: &Path) -> Result<()> {
+    // A thread that has only just started could otherwise open them again while they are moved.
+    let start = Instant::now();
+    while in_use().iter().any(|used| same(used, folder)) {
+        if start.elapsed() > PATIENCE {
+            bail!("The app is still busy with your library. Try again in a moment");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     for name in [DATABASE, COVERS] {
         let file = folder.join(name);
         if !file.is_file() {
@@ -276,12 +311,25 @@ fn copy_file(from: &Path, to: &Path) -> Result<()> {
 
 /// Removes what the app put there, and nothing else.
 fn clear(folder: &Path) {
+    let start = Instant::now();
+    // Windows refuses while anything, such as a virus scanner, still looks at one of them.
+    while !cleared(folder) && start.elapsed() < PATIENCE {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn cleared(folder: &Path) -> bool {
+    let gone = |result: std::io::Result<()>| match result {
+        Ok(()) => true,
+        Err(error) => error.kind() == ErrorKind::NotFound,
+    };
+    let mut all = gone(fs::remove_dir_all(folder.join(ONLINE)));
     for name in [DATABASE, PART, COVERS] {
         for end in ["", "-wal", "-shm", "-journal"] {
-            let _ = fs::remove_file(folder.join(format!("{name}{end}")));
+            all &= gone(fs::remove_file(folder.join(format!("{name}{end}"))));
         }
     }
-    let _ = fs::remove_dir_all(folder.join(ONLINE));
+    all
 }
 
 #[cfg(test)]
@@ -328,6 +376,26 @@ mod tests {
         home.choose(&new).unwrap();
         assert!(new.is_dir());
         assert_eq!(home.chosen(), Some(new));
+    }
+
+    #[test]
+    fn a_thread_that_starts_late_is_waited_for() {
+        let all = tempfile::tempdir().unwrap();
+        let home = home(all.path());
+        let old = all.path().join("usual");
+        drop(fill(&old, "mine"));
+        let file = old.join(DATABASE);
+        let using = using(&file);
+        let late = std::thread::spawn(move || {
+            let _using = using;
+            std::thread::sleep(Duration::from_millis(400));
+            drop(Store::open(&file).unwrap());
+        });
+        let new = home.suggestion();
+        home.choose(&new).unwrap();
+        late.join().unwrap();
+        assert!(!old.join(DATABASE).exists(), "it was not opened again");
+        assert_eq!(title(&new), "mine");
     }
 
     #[test]

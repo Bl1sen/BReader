@@ -413,7 +413,9 @@ impl Librarian {
         let (send, news) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
+        let using = crate::home::using(&store);
         std::thread::spawn(move || {
+            let _using = using;
             let tell = |news| {
                 let _ = send.send(news);
                 wake();
