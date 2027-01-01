@@ -3,7 +3,9 @@
 use eframe::egui::{Key, Modifiers, PointerButton, Vec2, accesskit::Role, pos2, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use manga_reader::{
+    about::About,
     online::{Answers, Online, catalogue::Reply},
+    store::{Looked, Store},
     ui::{App, Button},
 };
 use std::{
@@ -924,6 +926,19 @@ fn a_chapter_is_read_from_an_online_source() {
     }]});
     std::fs::write(folder.path().join("online.json"), list.to_string()).unwrap();
     let database = folder.path().join("reader.db");
+    // Known already, so that nobody is asked. This cover is not there, so the source's is shown.
+    let looked = Looked {
+        title: "Manga 1".into(),
+        about: Some(About {
+            cover: "https://127.0.0.1:1/cover.jpg".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let key = manga_reader::online::series_id("7", "/manga/1");
+    let mut store = Store::open(&database).unwrap();
+    store.save_looked(&key, &looked).unwrap();
+    drop(store);
     let place = folder.path().to_owned();
     let mut window = Harness::builder()
         .with_size(SIZE)
@@ -968,6 +983,8 @@ fn a_chapter_is_read_from_an_online_source() {
     press(&mut window, "Add to library");
     window.run_steps(4);
     picture(&mut window, "online-series");
+    press(&mut window, "Use the cover from Some Site");
+    press(&mut window, "Use the cover from AniList");
 
     press(&mut window, "Chapter 2");
     until_page(&mut window, 0);

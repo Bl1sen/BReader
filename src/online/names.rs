@@ -73,6 +73,20 @@ pub fn is_picture(id: &str) -> bool {
     id.starts_with(COVER) || id.starts_with(ICON)
 }
 
+/// A picture, and the one to take if the first has not the shape of a cover or is not there.
+pub fn either(first: &str, other: &str) -> String {
+    format!("{first} {other}")
+}
+
+/// The pictures that an id from `either` names, or the id alone. Files can have spaces too.
+pub fn choices(id: &str) -> impl Iterator<Item = &str> {
+    let (first, other) = match id.split_once(' ') {
+        Some((first, other)) if is_picture(id) => (first, Some(other)),
+        _ => (id, None),
+    };
+    std::iter::once(first).chain(other)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

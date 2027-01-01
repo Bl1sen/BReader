@@ -8,7 +8,9 @@ pub mod runner;
 pub mod shop;
 
 use anyhow::{Context, Result, bail};
-pub use names::{chapter_id, cover_id, icon_id, is_online, is_picture, series_id, series_of};
+pub use names::{
+    chapter_id, choices, cover_id, either, icon_id, is_online, is_picture, series_id, series_of,
+};
 use runner::Runner;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
