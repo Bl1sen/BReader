@@ -29,6 +29,9 @@ const AROUND: Color32 = Color32::from_rgb(27, 31, 42);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum What {
     Cover,
+    /// The cover in a wide place. One picture is kept for each of these, and the same cover can be
+    /// on screen in both shapes.
+    Wide,
     Page(usize),
     /// The blurred background, made from the cover.
     Backdrop,
@@ -235,7 +238,8 @@ fn picture(covers: &Covers, online: &Online, (id, what): &Key, size: Size) -> Re
     match *what {
         What::Backdrop => cover()?.backdrop(),
         What::Cover if online::is_picture(id) => from_site(&cover()?, size),
-        What::Cover => fitted(&cover()?, size, 0.5),
+        What::Wide if online::is_picture(id) => whole_in(&cover()?, size),
+        What::Cover | What::Wide => fitted(&cover()?, size, 0.5),
         What::Page(page) => {
             let small = match covers.get(id, page)? {
                 Some(small) => small,
@@ -280,6 +284,52 @@ fn from_site(picture: &Picture, size: Size) -> Result<ColorImage> {
         pixels[start..start + w].copy_from_slice(line);
     }
     Ok(ColorImage::new(size, pixels))
+}
+
+/// The whole cover in a place that is wider, on a blurred copy of itself.
+fn whole_in(picture: &Picture, size: Size) -> Result<ColorImage> {
+    let [width, height] = size;
+    let margin = height / 20;
+    let most = ((width - margin).max(1), (height - 2 * margin).max(1));
+    let scale = (most.0 as f32 / picture.width as f32).min(most.1 as f32 / picture.height as f32);
+    let w = ((picture.width as f32 * scale).round() as usize).clamp(1, most.0);
+    let h = ((picture.height as f32 * scale).round() as usize).clamp(1, most.1);
+    let small = picture.scaled(Area::all(picture), (w, h), 0..h, Scaling::Sharp)?;
+    // The words are on the left, if there is room beside them.
+    let left = if width > 2 * height {
+        width - w - margin
+    } else {
+        (width - w) / 2
+    };
+    let mut pixels = stretched(&picture.backdrop()?, size);
+    for (row, line) in small.pixels().chunks_exact(w).enumerate() {
+        let start = ((height - h) / 2 + row) * width + left;
+        pixels[start..start + w].copy_from_slice(line);
+    }
+    Ok(ColorImage::new(size, pixels))
+}
+
+/// Made larger without steps between its pixels.
+fn stretched(image: &ColorImage, [width, height]: Size) -> Vec<Color32> {
+    let [w, h] = image.resolution();
+    // The two pixels to mix for each place, and how much of the second one.
+    let between = |at: usize, all: usize, of: usize| {
+        let at = (at as f32 + 0.5) * of as f32 / all as f32 - 0.5;
+        let at = at.clamp(0.0, (of - 1) as f32);
+        (at as usize, (at as usize + 1).min(of - 1), at.fract())
+    };
+    let columns: Vec<_> = (0..width).map(|x| between(x, width, w)).collect();
+    let from = image.pixels();
+    let mut pixels = Vec::with_capacity(width * height);
+    for y in 0..height {
+        let (top, bottom, down) = between(y, height, h);
+        pixels.extend(columns.iter().map(|&(left, right, across)| {
+            let upper = from[top * w + left].lerp_to_gamma(from[top * w + right], across);
+            let lower = from[bottom * w + left].lerp_to_gamma(from[bottom * w + right], across);
+            upper.lerp_to_gamma(lower, down)
+        }));
+    }
+    pixels
 }
 
 /// Fills all of `size`. `focus` says which part stays when the picture is too high.
@@ -398,6 +448,38 @@ mod tests {
                     let whole = seen.into_iter().zip([0, 0, 255, 255]).all(near);
                     assert!(whole, "{w} × {h} in {size:?}: {seen:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_wide_place_shows_the_whole_cover() {
+        // Green at the top and at the bottom, and red between them.
+        let whole = image::RgbImage::from_fn(140, 200, |_, y| {
+            image::Rgb(if (20..180).contains(&y) {
+                [255, 0, 0]
+            } else {
+                [0, 255, 0]
+            })
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        whole.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let cover = crate::picture::decode(png.get_ref()).unwrap();
+        for (size, column) in [
+            ([640, 250], 548),
+            ([290, 250], 145),
+            ([3, 2], 1),
+            ([1, 1], 0),
+        ] {
+            let image = whole_in(&cover, size).unwrap();
+            assert_eq!(image.resolution(), size);
+            if size[1] > 100 {
+                let at = |y: usize| image.pixels()[y * size[0] + column];
+                assert!(at(20).g() > 200 && at(125).r() > 200 && at(230).g() > 200);
+                assert!(
+                    at(125).r() > 200 && image.pixels()[0].g() < 100,
+                    "dark beside it"
+                );
             }
         }
     }
