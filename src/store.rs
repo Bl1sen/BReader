@@ -254,6 +254,10 @@ pub struct Settings {
     pub unmetered_only: bool,
     /// The most kilobytes a second to download, or 0 for no limit.
     pub speed_cap: u32,
+    /// When new chapters are looked for without being asked.
+    pub chapter_schedule: crate::schedule::Schedule,
+    /// When that was last done, or the schedule changed, in milliseconds since 1970.
+    pub last_looked: i64,
     /// Points from the left to the right of a cover in the library.
     pub cover_size: f32,
     pub sort: Sort,
@@ -320,6 +324,8 @@ impl Default for Settings {
             downloads_paused: false,
             unmetered_only: false,
             speed_cap: 0,
+            chapter_schedule: crate::schedule::Schedule::Off,
+            last_looked: 0,
             cover_size: 180.0,
             sort: Sort::LastRead,
             language: "en".into(),
@@ -1426,6 +1432,17 @@ impl Store {
         Ok(())
     }
 
+    /// How many milliseconds the clock here is ahead of UTC, now.
+    pub fn local_offset(&self) -> Result<i64> {
+        let seconds: i64 = self.db.query_row(
+            "SELECT CAST(round((julianday('now', 'localtime') - julianday('now')) * 86400)
+                 AS INTEGER)",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(seconds * 1000)
+    }
+
     /// The notes of bookmarked books and chapters, by their ids in small letters. A note can be
     /// empty.
     pub fn bookmarks(&self) -> Result<HashMap<String, String>> {
@@ -1514,6 +1531,12 @@ fn label(time: &str, with_year: bool) -> String {
         (Some(month), None) => month.to_owned(),
         (None, _) => year.to_owned(),
     }
+}
+
+/// Milliseconds since 1970, now.
+pub fn now_ms() -> i64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.map_or(0, |d| d.as_millis() as i64)
 }
 
 #[cfg(test)]

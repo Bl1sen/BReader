@@ -3842,6 +3842,58 @@ fn download_limits_are_set() {
     assert_eq!(settings.speed_cap, 1024);
 }
 
+/// New chapters are looked for on a schedule, chosen in the settings, and a time missed while
+/// the app was shut counts once it starts.
+#[test]
+fn new_chapters_are_looked_for_on_schedule() {
+    use breader::schedule::Schedule;
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let database = folder.path().join("reader.db");
+    {
+        let store = Store::open(&database).unwrap();
+        let settings = Settings {
+            look_up: false,
+            chapter_schedule: Schedule::Every(12),
+            last_looked: 1,
+            ..Default::default()
+        };
+        store.save_settings(&settings).unwrap();
+    }
+    let mut window = window(folder.path(), None, SIZE);
+    window.run_steps(3);
+    until(&mut window, "looking at the start", |_| {
+        let settings = Store::open(&database).unwrap().settings().unwrap();
+        settings.last_looked > 1
+    });
+
+    window
+        .get_by_role_and_label(Role::Button, "Settings")
+        .click();
+    window.run_steps(6);
+    window.get_by_role_and_label(Role::Tab, "Library").click();
+    window.run_steps(6);
+    let daily = window.get_by_role_and_label(Role::RadioButton, "At a set time");
+    daily.scroll_to_me();
+    window.run_steps(20);
+    window
+        .get_by_role_and_label(Role::RadioButton, "At a set time")
+        .click();
+    window.run_steps(4);
+    window
+        .get_by_role_and_label(Role::TextInput, "Time of day")
+        .click();
+    window.run_steps(2);
+    select_all(&mut window);
+    window.event(eframe::egui::Event::Text("08:30".into()));
+    window.run_steps(4);
+    picture(&mut window, "update schedule");
+    window.key_press(Key::Escape);
+    window.run_steps(6);
+    let settings = Store::open(&database).unwrap().settings().unwrap();
+    assert_eq!(settings.chapter_schedule, Schedule::Daily(8 * 60 + 30));
+}
+
 /// Selects everything.
 fn select_all(window: &mut Harness<'_, App>) {
     window.key_press_modifiers(Modifiers::COMMAND, Key::A);

@@ -16,12 +16,13 @@ use crate::{
     home::DATABASE,
     library::Library,
     picture::Scaling,
+    schedule::Schedule,
     store::{Behind, Fit, Layout, Settings, Sort},
     update::{self, Now},
 };
 use eframe::egui::{
     self, Align, Color32, Id, Key, Modifiers, Order, Rect, Response, RichText, Role, ScrollArea,
-    Sense, Ui, UiBuilder, WidgetInfo,
+    Sense, TextEdit, Ui, UiBuilder, WidgetInfo,
     text::{LayoutJob, TextFormat},
     vec2,
 };
@@ -580,6 +581,7 @@ fn library(ui: &mut Ui, around: &mut Around<'_>, import: &mut import::Import, wi
             *wish = Wish::Ask(pane::Wish::Scan);
         }
     });
+    schedule(ui, &mut around.settings.chapter_schedule);
     ui.add_space(4.0);
     words(
         ui,
@@ -847,6 +849,58 @@ pub fn line(ui: &mut Ui, label: &str, note: &str, control: f32, add: impl FnOnce
     add(&mut ui);
 }
 
+/// When new chapters are looked for by themselves.
+fn schedule(ui: &mut Ui, schedule: &mut Schedule) {
+    let daily = match *schedule {
+        Schedule::Daily(minutes) => Schedule::Daily(minutes),
+        _ => Schedule::Daily(12 * 60),
+    };
+    let options = [
+        (Schedule::Off, None, "Off"),
+        (Schedule::Every(6), None, "6 hours"),
+        (Schedule::Every(12), None, "12 hours"),
+        (Schedule::Every(24), None, "Every day"),
+        (daily, None, "At a set time"),
+    ];
+    let note = "Online series only. A time missed while the app was shut counts when it starts.";
+    ui.add_space(8.0);
+    line(ui, "Look for new chapters by itself", note, 430.0, |ui| {
+        theme::choice(ui, "schedule", schedule, &options, Room::All(430.0));
+    });
+    let Schedule::Daily(minutes) = *schedule else {
+        return;
+    };
+    line(
+        ui,
+        "Time of day",
+        "As hours and minutes, such as 18:30.",
+        CONTROL,
+        |ui| {
+            let id = ui.scope_id().with("time of day");
+            let shown = format!("{:02}:{:02}", minutes / 60, minutes % 60);
+            let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or(shown);
+            let field = ui.add(TextEdit::singleline(&mut text).desired_width(70.0));
+            field.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Time of day"));
+            if field.changed() {
+                if let Some(minutes) = time_of_day(&text) {
+                    *schedule = Schedule::Daily(minutes);
+                }
+                ui.data_mut(|d| d.insert_temp(id, text));
+            }
+            if field.lost_focus() {
+                ui.data_mut(|d| d.remove::<String>(id));
+            }
+        },
+    );
+}
+
+/// Minutes after midnight, from hours and minutes such as "8:30", or hours alone.
+fn time_of_day(text: &str) -> Option<u32> {
+    let (hours, minutes) = text.trim().split_once(':').unwrap_or((text.trim(), "0"));
+    let (hours, minutes): (u32, u32) = (hours.parse().ok()?, minutes.parse().ok()?);
+    (hours < 24 && minutes < 60).then_some(hours * 60 + minutes)
+}
+
 fn choose<T: PartialEq + Copy>(
     ui: &mut Ui,
     label: &str,
@@ -924,4 +978,19 @@ fn range(
             theme::SOFT,
         );
     });
+}
+
+#[cfg(test)]
+mod schedule_tests {
+    use super::time_of_day;
+
+    #[test]
+    fn a_typed_time_of_day_is_read() {
+        assert_eq!(time_of_day("08:30"), Some(8 * 60 + 30));
+        assert_eq!(time_of_day(" 18 "), Some(18 * 60));
+        assert_eq!(time_of_day("0:05"), Some(5));
+        for wrong in ["24:00", "12:60", "", "noon", "8:"] {
+            assert_eq!(time_of_day(wrong), None, "{wrong}");
+        }
+    }
 }

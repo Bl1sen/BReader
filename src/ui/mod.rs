@@ -171,6 +171,8 @@ pub struct App {
     importing: Option<import::Importing>,
     /// How many checks of sites there had been when covers were last tried again.
     checks: usize,
+    /// When it was last seen whether new chapters are due to be looked for.
+    scheduled: Option<std::time::Instant>,
     /// Covers made and to make.
     busy: Option<(usize, usize)>,
     pad: Pad,
@@ -266,6 +268,7 @@ impl App {
             updates: None,
             importing: None,
             checks: 0,
+            scheduled: None,
             pad: Pad::new(ctx),
             updater: Updater::of_this_build(),
             downloader,
@@ -643,6 +646,29 @@ impl App {
         self.reload();
     }
 
+    /// Looks for new chapters when the schedule says so, seeing to that every half minute.
+    fn on_schedule(&mut self, ctx: &Context) {
+        use crate::schedule::{Schedule, due};
+        let schedule = self.settings.chapter_schedule;
+        if schedule == Schedule::Off {
+            return;
+        }
+        let half = std::time::Duration::from_secs(30);
+        ctx.request_repaint_after(half);
+        if self.scheduled.is_some_and(|seen| seen.elapsed() < half) {
+            return;
+        }
+        self.scheduled = Some(std::time::Instant::now());
+        let offset = self.store.local_offset().unwrap_or(0);
+        let now = crate::store::now_ms();
+        if self.updates.is_none() && due(schedule, self.settings.last_looked, now, offset) {
+            self.settings.last_looked = now;
+            self.saved_settings.last_looked = now;
+            let _ = self.store.save_settings(&self.settings);
+            self.update_online(|_| true, ctx);
+        }
+    }
+
     /// Asks the sources of these online series for new chapters, one after another. Those whose
     /// source is not installed have nobody to ask.
     fn update_online(&mut self, which: impl Fn(&Series) -> bool, ctx: &Context) {
@@ -798,6 +824,10 @@ impl App {
     fn save_settings(&mut self) {
         if self.settings == self.saved_settings {
             return;
+        }
+        if self.settings.chapter_schedule != self.saved_settings.chapter_schedule {
+            // The first time comes round from now, not at once.
+            self.settings.last_looked = crate::store::now_ms();
         }
         if self.settings.delete_read && !self.saved_settings.delete_read {
             // What was read before stays.
@@ -1203,6 +1233,7 @@ impl eframe::App for App {
             let wake = ctx.clone();
             self.updater.keep_looking(move || wake.request_repaint());
         }
+        self.on_schedule(&ctx);
         if let Some(news) = self.updater.news() {
             self.say(ViewportId::ROOT, news);
         }

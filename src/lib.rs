@@ -18,6 +18,7 @@ pub mod panels;
 pub mod picture;
 pub mod profiles;
 mod proto;
+pub mod schedule;
 pub mod scout;
 pub mod search;
 pub mod shelf;
