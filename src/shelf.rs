@@ -323,6 +323,75 @@ pub fn part(label: &str) -> Part {
     part
 }
 
+/// Words in brackets that say how a book was made, and not by whom.
+const NOT_NAMES: [&str; 22] = [
+    "digital", "scan", "raw", "raws", "color", "colored", "colour", "coloured", "complete", "end",
+    "fixed", "hd", "hq", "manga", "manhwa", "manhua", "omnibus", "oneshot", "webrip", "webtoon",
+    "english", "japanese",
+];
+
+/// Whoever translated or uploaded a book, as names say it: "[Group] Title" or "Title (Group)".
+pub fn translator(name: &str) -> String {
+    bracketed(name, '[', ']')
+        .next()
+        .or_else(|| bracketed(name, '(', ')').last())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The same for a book in the library, from its own name or that of its folder.
+pub fn translator_of(id: &str) -> String {
+    let mut parts = id.rsplit(['/', '\\']);
+    let own = parts.next().map(translator).unwrap_or_default();
+    if !own.is_empty() {
+        return own;
+    }
+    let folder = parts.next().unwrap_or_default();
+    let name = bracketed(folder, '[', ']').next();
+    name.unwrap_or_default().to_owned()
+}
+
+fn bracketed(name: &str, open: char, close: char) -> impl Iterator<Item = &str> {
+    let parts = name.split(open).skip(1);
+    let parts = parts.filter_map(move |part| Some(part.split_once(close)?.0.trim()));
+    parts.filter(|name| {
+        let small = name.to_lowercase();
+        // Years, sizes such as "1080p", and languages such as "en".
+        let word = !small.starts_with(|c: char| c.is_ascii_digit())
+            || !small
+                .trim_end_matches('p')
+                .bytes()
+                .all(|b| b.is_ascii_digit());
+        word && small.chars().count() > if small.is_ascii() { 2 } else { 0 }
+            && !NOT_NAMES.contains(&&small[..])
+    })
+}
+
+/// The number of a chapter by its name, as sites write it: "Vol.2 Ch.10.5: The end".
+pub fn chapter_number(name: &str) -> Option<f64> {
+    let name = name.replace([':', '|'], " ");
+    let words: Vec<String> = name.split_whitespace().map(str::to_lowercase).collect();
+    let parsed = parse(&name).label.map(|label| part(&label));
+    let first = |range: Option<(f64, f64)>| range.map(|(from, _)| from);
+    let chapter = parsed.and_then(|part| first(part.chapter));
+    let episode = || {
+        words.iter().enumerate().find_map(|(at, word)| {
+            let rest = ["episode", "ep.", "ep"]
+                .iter()
+                .find_map(|kind| word.strip_prefix(kind))?;
+            let text = if rest.is_empty() {
+                words.get(at + 1)?
+            } else {
+                rest
+            };
+            number(text)?.parse().ok()
+        })
+    };
+    chapter
+        .or_else(episode)
+        .or_else(|| parsed.and_then(|part| first(part.number)))
+}
+
 /// "003" is "3". Also takes "1.5" and "1-3".
 fn number(text: &str) -> Option<String> {
     let text = text.trim_matches([',', '-', '.']);
@@ -422,6 +491,38 @@ mod tests {
         all.iter()
             .map(|(a, b)| (a.to_string(), b.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn translators_stand_in_brackets() {
+        for (name, by) in [
+            ("[Some Group] Title c012", "Some Group"),
+            ("Chapter5 [Some Group]", "Some Group"),
+            ("One Piece v001 (2003) (Digital) (Empire-HD)", "Empire-HD"),
+            ("One Piece v001 (2003) (Digital) [Group]", "Group"),
+            ("Title (Official) [1080p] [en] v2 (f)", "Official"),
+            ("Title (2003)", ""),
+            ("Title [", ""),
+            ("Title v1", ""),
+        ] {
+            assert_eq!(translator(name), by, "{name}");
+        }
+    }
+
+    #[test]
+    fn chapters_are_numbered_by_their_names() {
+        for (name, number) in [
+            ("Vol.2 Ch.10.5: The end", Some(10.5)),
+            ("Chapter 3 - Again", Some(3.0)),
+            ("Season 2 Episode 7", Some(7.0)),
+            ("Ep. 12 - Rain", Some(12.0)),
+            ("012", Some(12.0)),
+            ("#4", Some(4.0)),
+            ("Prologue", None),
+            ("Volume 3", None),
+        ] {
+            assert_eq!(chapter_number(name), number, "{name}");
+        }
     }
 
     #[test]

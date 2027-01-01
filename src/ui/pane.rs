@@ -22,7 +22,7 @@ use eframe::egui::{
     Sense, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportCommand, ViewportId, WidgetInfo, pos2,
     vec2,
 };
-use std::{path::PathBuf, time::Instant};
+use std::{collections::BTreeSet, path::PathBuf, time::Instant};
 
 const NAME: &str = "Manga Reader";
 const STRIP: f32 = 46.0;
@@ -56,6 +56,12 @@ pub enum Wish {
     Follow(Box<Series>),
     /// Takes one out, by its id.
     Unfollow(String),
+    /// Downloads chapters of a series, which is put into the library for that.
+    Download(Box<Series>, Vec<String>),
+    /// Stops downloading these chapters, or deletes their files.
+    DropDownloads(Vec<String>),
+    /// Shows only translations by these, for the series of this key.
+    Translators(String, BTreeSet<String>),
     /// Opens a chapter of a series that may not be in the library.
     Read(Box<Series>, PathBuf, Place),
     Stats,
@@ -402,6 +408,11 @@ impl Pane {
     /// Moving through the library or the settings without a mouse.
     fn browse(&mut self, action: Action, ctx: &Context) {
         let direction = match action {
+            // Only the menu, and not the page under it as well.
+            Action::Back if egui::Popup::is_any_open(ctx) => {
+                egui::Popup::close_all(ctx);
+                return;
+            }
             Action::Back => {
                 self.page.back(ctx);
                 return;

@@ -2,6 +2,7 @@
 //! Only a small note of where it is stays in the user's profile, or the next start, or the next
 //! version of the app, could not find it.
 
+use crate::downloads::whole;
 use anyhow::{Context, Result, bail};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -150,8 +151,9 @@ impl Home {
             bail!("This folder belongs to your extensions. Choose another one");
         }
         let plan = self.plan(folder);
+        let cut_short = folder.join(PART).exists();
         if matches!(plan, Plan::Begin | Plan::Move) {
-            if folder.join(PART).exists() {
+            if cut_short {
                 // Copying was cut short here.
                 clear(folder);
             }
@@ -164,19 +166,30 @@ impl Home {
         }
         if plan == Plan::Move {
             settle(&old)?;
-            fs::write(folder.join(PART), b"")?;
-            copy(&old, folder).inspect_err(|_| clear(folder))?;
-        }
-        if let Err(error) = self.note(folder) {
-            if plan == Plan::Move {
-                clear(folder);
+            let downloads = downloads(&old)?;
+            if cut_short {
+                // Those that it had brought already are in the way now.
+                let size = |path: PathBuf| fs::metadata(path).ok().map(|about| about.len());
+                let mut there = downloads.clone();
+                there.retain(|path| size(whole(folder, path)) == size(whole(&old, path)));
+                remove(folder, &there);
             }
-            return Err(error);
-        }
-        if plan == Plan::Move {
+            fs::write(folder.join(PART), b"")?;
+            let mut moved = Vec::new();
+            let result = bring(&old, folder, &downloads, &mut moved)
+                .and_then(|()| copy(&old, folder))
+                .and_then(|()| self.note(folder));
+            if let Err(error) = result {
+                clear(folder);
+                remove(folder, &moved);
+                return Err(error);
+            }
             clear(&old);
+            remove(&old, &downloads);
             // Only goes if nothing else is in it.
             let _ = fs::remove_dir(&old);
+        } else {
+            self.note(folder)?;
         }
         Ok(())
     }
@@ -263,6 +276,48 @@ fn settle(folder: &Path) -> Result<()> {
         })?;
     }
     Ok(())
+}
+
+/// The downloaded chapters in a folder, by their paths from there on.
+fn downloads(folder: &Path) -> Result<Vec<String>> {
+    let store = crate::store::Store::open(&folder.join(DATABASE))?;
+    let mut all: Vec<String> = store.download_paths()?.into_iter().map(|d| d.1).collect();
+    // The user may have deleted some.
+    all.retain(|path| whole(folder, path).is_file());
+    Ok(all)
+}
+
+/// Puts downloaded chapters into the new folder too. `done` are those that were not there before.
+fn bring(from: &Path, to: &Path, all: &[String], done: &mut Vec<String>) -> Result<()> {
+    for path in all {
+        let (from, to) = (whole(from, path), whole(to, path));
+        if let Some(folder) = to.parent() {
+            fs::create_dir_all(folder)
+                .with_context(|| format!("{} could not be created", folder.display()))?;
+        }
+        if to.exists() {
+            bail!("There is another {} already", to.display());
+        }
+        done.push(path.clone());
+        // On the same drive it only gets a second name, which takes no time and no room.
+        if fs::hard_link(&from, &to).is_err() {
+            copy_file(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes downloaded chapters, and the folders of them that are empty then.
+fn remove(folder: &Path, all: &[String]) {
+    for path in all {
+        let file = whole(folder, path);
+        let _ = fs::remove_file(&file);
+        for around in file.ancestors().skip(1).take_while(|f| *f != folder) {
+            if fs::remove_dir(around).is_err() {
+                break;
+            }
+        }
+    }
 }
 
 /// The library comes last and gets its name at the end, as its name says that all is there.
@@ -383,6 +438,51 @@ mod tests {
         home.choose(&new).unwrap();
         assert!(new.is_dir());
         assert_eq!(home.chosen(), Some(new));
+    }
+
+    #[test]
+    fn downloads_move_along_and_nothing_else_does() {
+        let all = tempfile::tempdir().unwrap();
+        let home = home(all.path());
+        let old = all.path().join("usual");
+        let store = fill(&old, "mine");
+        store
+            .save_download("s", "a", "Site/M/Chapter1.cbz")
+            .unwrap();
+        store
+            .save_download("s", "b", "Site/M/Chapter2.cbz")
+            .unwrap();
+        store
+            .save_download("s", "gone", "Site/N/Chapter1.cbz")
+            .unwrap();
+        drop(store);
+        fs::create_dir_all(old.join("Site/M")).unwrap();
+        for name in ["Chapter1.cbz", "Chapter2.cbz", "mine.txt"] {
+            fs::write(old.join("Site/M").join(name), name).unwrap();
+        }
+        let new = all.path().join("new");
+        // Something else of that name is there.
+        fs::create_dir_all(new.join("Site/M")).unwrap();
+        fs::write(new.join("Site/M/Chapter2.cbz"), "another one").unwrap();
+        let error = home.choose(&new).unwrap_err();
+        assert!(format!("{error:#}").contains("Chapter2.cbz"), "{error:#}");
+        assert!(old.join("Site/M/Chapter1.cbz").is_file());
+        assert!(!new.join("Site/M/Chapter1.cbz").exists());
+        let text = fs::read_to_string(new.join("Site/M/Chapter2.cbz")).unwrap();
+        assert_eq!(text, "another one");
+
+        fs::remove_file(new.join("Site/M/Chapter2.cbz")).unwrap();
+        // As if the PC had been switched off in the middle of it.
+        fs::write(new.join(PART), "").unwrap();
+        fs::write(new.join("Site/M/Chapter1.cbz"), "Chapter1.cbz").unwrap();
+        home.choose(&new).unwrap();
+        assert_eq!(title(&new), "mine");
+        for name in ["Chapter1.cbz", "Chapter2.cbz"] {
+            let text = fs::read_to_string(new.join("Site/M").join(name)).unwrap();
+            assert_eq!(text, name);
+            assert!(!old.join("Site/M").join(name).exists());
+        }
+        assert!(old.join("Site/M/mine.txt").is_file());
     }
 
     #[test]

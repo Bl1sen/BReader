@@ -259,6 +259,7 @@ mod tests {
                 problem: None,
                 progress: None,
                 read_at: 0,
+                translator: String::new(),
             })
             .collect();
         Series::new(format!("{folder}/{title}"), title.into(), folder, volumes)

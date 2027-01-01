@@ -1,6 +1,7 @@
 //! The windows, and what they share: the library, the settings and the controller.
 
 mod categories;
+mod chapters;
 mod controls;
 mod details;
 mod finder;
@@ -23,9 +24,10 @@ mod theme;
 use crate::{
     book::{self, Book},
     covers::Covers,
+    downloads::{self, Downloader},
     home::{COVERS, ONLINE},
     library::{Ask, Librarian, Library},
-    online::{Online, Series, browser::Challenge, series_of},
+    online::{Online, Series, browser::Challenge, chapter_title, series_of},
     scout::{self, Job, Scout},
     store::{Settings, Store},
     update::{self, Updater},
@@ -43,7 +45,7 @@ use pad::Pad;
 use pane::{Pads, Pane, Place, Shown, Wish};
 use reader::{Next, Reader};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -159,6 +161,7 @@ pub struct App {
     busy: Option<(usize, usize)>,
     pad: Pad,
     updater: Updater,
+    downloader: Downloader,
 }
 
 impl App {
@@ -208,6 +211,15 @@ impl App {
         let scout = Scout::new(database.to_owned(), online.clone(), move || {
             let _ = asks.send(Ask::Refresh);
         });
+        let (asks, wake) = (librarian.asks(), ctx.clone());
+        let downloader = Downloader::new(
+            database.to_owned(),
+            online.clone(),
+            move || {
+                let _ = asks.send(Ask::Refresh);
+            },
+            move || wake.request_repaint(),
+        );
         let mut main = Pane::new(
             ViewportId::ROOT,
             graphics::window(),
@@ -237,6 +249,7 @@ impl App {
             checks: 0,
             pad: Pad::new(ctx),
             updater: Updater::of_this_build(),
+            downloader,
         };
         if let Some(path) = first {
             app.open(path, Place::Here, ViewportId::ROOT, ctx);
@@ -325,9 +338,17 @@ impl App {
             found.or_else(|| self.reading.get(series).cloned())
         });
         let online = self.online.clone();
+        let file = self.library.downloads.get(&id).cloned();
+        let chosen = series.as_ref().and_then(|series| {
+            let key = series.as_ref()?.id();
+            self.settings.translators.get(&key).cloned()
+        });
+        let chosen = chosen.unwrap_or_default();
         std::thread::spawn(move || {
             let opened = match series {
-                Some(series) => crate::no_panic(|| open_online(&online, series.as_deref(), &id)),
+                Some(series) => crate::no_panic(|| {
+                    open_online(&online, series.as_deref(), &id, file.as_deref(), &chosen)
+                }),
                 None => book::open(&path).map(|book| Opened {
                     next: book
                         .path
@@ -570,7 +591,8 @@ impl App {
             }
             // The library knows the order across folders too.
             if series.online.is_none() {
-                let next = series.volumes.get(at + 1);
+                let next = series.shown().into_iter().find(|&place| place > at);
+                let next = next.map(|place| &series.volumes[place]);
                 opened.next = next.map(|v| Next::file(PathBuf::from(&v.id)));
             }
         }
@@ -747,6 +769,28 @@ impl App {
                 }
                 self.reload();
             }
+            Wish::Download(series, chapters) => self.download(&series, &chapters, window),
+            Wish::DropDownloads(chapters) => {
+                self.downloader.cancel(&chapters);
+                for chapter in &chapters {
+                    let file = self.library.downloads.get(chapter);
+                    let gone = file.map_or(Ok(()), |file| downloads::delete(file));
+                    if let Err(error) = gone.and_then(|()| self.store.forget_download(chapter)) {
+                        self.say(window, format!("{error:#}."));
+                    }
+                }
+                self.reload();
+            }
+            Wish::Translators(series, chosen) => {
+                if chosen.is_empty() {
+                    self.settings.translators.remove(&series);
+                } else {
+                    self.settings.translators.insert(series, chosen);
+                }
+                // The library reads them from there.
+                self.save_settings();
+                self.reload();
+            }
             Wish::Read(series, path, place) => {
                 self.reading.insert(series.id(), Arc::new(*series));
                 self.open(path, place, window, ctx);
@@ -790,8 +834,24 @@ impl App {
         ctx.request_repaint();
     }
 
+    fn download(&mut self, series: &Series, chapters: &[String], window: ViewportId) {
+        let id = series.id();
+        let known = self.library.series.iter().any(|s| s.key == id);
+        let saved = self.store.save_online(series).map(drop);
+        if let Err(error) = saved.and_then(|()| self.store.want(&id, chapters)) {
+            self.say(window, format!("It could not be downloaded: {error:#}"));
+            return;
+        }
+        self.downloader.add(&id, chapters);
+        if !known {
+            self.say(window, "Added to your library, and downloading.");
+        }
+        self.reload();
+    }
+
     fn show_pane(&mut self, at: usize, ui: &mut Ui, pads: &Pads) -> Vec<Wish> {
         let window = self.panes[at].id;
+        self.panes[at].page.online.loading = self.downloader.states();
         let shown =
             Shown {
                 library: &self.library,
@@ -807,17 +867,36 @@ impl App {
     }
 }
 
-/// `series` is the one of the chapter, if it is known.
-fn open_online(online: &Arc<Online>, series: Option<&Series>, id: &str) -> Result<Opened> {
+/// `series` is the one of the chapter, if it is known. `file` is the chapter if it was downloaded,
+/// and `chosen` are the translators to read on with, or all if it is empty.
+fn open_online(
+    online: &Arc<Online>,
+    series: Option<&Series>,
+    id: &str,
+    file: Option<&Path>,
+    chosen: &BTreeSet<String>,
+) -> Result<Opened> {
     let series = series.context("Open this chapter from the page of its series")?;
     let all = &series.chapters;
     let place = all.iter().position(|c| series.chapter_id(c) == id);
     let place = place.context("This chapter is not there any more")?;
-    let next = series.next(place).map(|at| Next {
+    let any = chosen.is_empty() || !all.iter().any(|c| chosen.contains(c.group()));
+    let next = series.next(place, |c| any || chosen.contains(c.group()));
+    let next = next.map(|at| Next {
         path: PathBuf::from(series.chapter_id(&all[at])),
         name: all[at].name(),
     });
-    let book = online.open(series, place)?;
+    // A file that is gone or damaged does not keep anyone from reading.
+    let book = match file.and_then(|file| book::open(file).ok()) {
+        Some(mut book) => {
+            // The same one as online, so that the place in it is too.
+            id.clone_into(&mut book.id);
+            book.title = chapter_title(series, &all[place]);
+            book.path = None;
+            book
+        }
+        None => online.open(series, place)?,
+    };
     Ok(Opened { book, next })
 }
 

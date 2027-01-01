@@ -12,7 +12,7 @@ use crate::{
 };
 use anyhow::Result;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -50,6 +50,8 @@ pub struct Series {
     pub looked: Option<Looked>,
     /// The title to look it up by.
     pub search: String,
+    /// Whose translations are shown. All of them if it is empty.
+    pub chosen: BTreeSet<String>,
     /// Volumes or chapters are missing.
     pub gaps: bool,
     /// What a search looks through.
@@ -88,6 +90,8 @@ pub struct Library {
     pub findings: Findings,
     /// The progress in online chapters by id, also of series that are not in the library.
     pub online: HashMap<String, (Progress, i64)>,
+    /// The files of downloaded chapters, by the ids of these.
+    pub downloads: HashMap<String, PathBuf>,
     /// Places of series and volume by id, in small letters.
     places: HashMap<String, (usize, usize)>,
 }
@@ -119,6 +123,7 @@ impl Series {
             about: About::default(),
             looked: None,
             search: String::new(),
+            chosen: BTreeSet::new(),
             gaps: false,
             words: Words::default(),
         }
@@ -149,12 +154,40 @@ impl Series {
         (!about.cover.is_empty()).then(|| self.poster().is_some())
     }
 
+    /// Who translated or uploaded the volumes, and how many each. Those with the most come first.
+    pub fn translators(&self) -> Vec<(String, usize)> {
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for volume in &self.volumes {
+            *counts.entry(&volume.translator).or_default() += 1;
+        }
+        let mut all: Vec<(String, usize)> = counts
+            .into_iter()
+            .map(|(name, count)| (name.to_owned(), count))
+            .collect();
+        all.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| natural(&a.0, &b.0)));
+        all
+    }
+
+    /// Volumes by chosen translators, with their places.
+    fn seen(&self) -> impl Iterator<Item = (usize, &Volume)> + Clone {
+        let chosen = |v: &Volume| self.chosen.contains(&v.translator);
+        // A translator who has nothing here any more must not hide everything.
+        let all = self.chosen.is_empty() || !self.volumes.iter().any(chosen);
+        let volumes = self.volumes.iter().enumerate();
+        volumes.filter(move |(_, v)| all || chosen(v))
+    }
+
+    /// Places of the volumes by chosen translators.
+    pub fn shown(&self) -> Vec<usize> {
+        self.seen().map(|(at, _)| at).collect()
+    }
+
     pub fn state(&self) -> State {
-        if self.volumes.iter().all(is_finished) {
+        if self.seen().all(|(_, v)| is_finished(v)) {
             State::Finished
         } else if self
-            .volumes
-            .iter()
+            .seen()
+            .map(|(_, v)| v)
             .any(|v| is_finished(v) || v.progress.is_some() && v.read_at > 0)
         {
             State::Reading
@@ -173,13 +206,13 @@ impl Series {
 
     /// The volume to read on with: the one read last, or if that is finished, the next unfinished.
     pub fn current(&self) -> Option<usize> {
+        // Also one by somebody else, as the chapter after it is the next one here.
         let last = (0..self.volumes.len())
             .filter(|&i| self.volumes[i].read_at > 0)
             .max_by_key(|&i| self.volumes[i].read_at);
         let from = last.unwrap_or(0);
-        (from..self.volumes.len())
-            .chain(0..from)
-            .find(|&i| !is_finished(&self.volumes[i]))
+        let open = || self.seen().filter(|(_, v)| !is_finished(v)).map(|(i, _)| i);
+        open().find(|&i| i >= from).or_else(|| open().next())
     }
 
     /// The name of its cover.
@@ -220,6 +253,7 @@ impl Series {
                     problem: None,
                     progress,
                     read_at,
+                    translator: chapter.group().to_owned(),
                     id,
                 }
             })
@@ -237,12 +271,9 @@ impl Series {
 
     /// Where the bar under its cover ends, from 0 to 1.
     pub fn share(&self) -> f32 {
-        let sum: f32 = self
-            .volumes
-            .iter()
-            .map(|v| share(v.progress.as_ref()))
-            .sum();
-        sum / self.volumes.len() as f32
+        let shares = self.seen().map(|(_, v)| share(v.progress.as_ref()));
+        let count = shares.clone().count().max(1);
+        shares.sum::<f32>() / count as f32
     }
 }
 
@@ -259,7 +290,19 @@ impl Library {
             .collect();
         type Books = Vec<(Volume, Option<About>)>;
         let mut books: HashMap<(i64, String), (String, Books)> = HashMap::new();
+        let downloads = store.downloads()?;
+        let followed = store.online()?;
+        // A downloaded chapter stands in its online series, and not in a folder as well.
+        let chapters = followed
+            .iter()
+            .flat_map(|(one, _)| one.chapters.iter().map(|c| one.chapter_id(c)));
+        let inside: HashSet<String> = chapters
+            .filter_map(|id| Some(downloads.get(&id)?.to_string_lossy().to_lowercase()))
+            .collect();
         for row in store.volumes()? {
+            if !inside.is_empty() && inside.contains(&row.volume.id.to_lowercase()) {
+                continue;
+            }
             books
                 .entry((row.folder, row.series))
                 .or_insert_with(|| (row.series_title, Vec::new()))
@@ -286,7 +329,7 @@ impl Library {
             series.push(one);
         }
         let online = store.online_progress()?;
-        for (one, added) in store.online()? {
+        for (one, added) in followed {
             if !one.chapters.is_empty() {
                 let mut one = Series::from_online(one, &added, &online);
                 // Only for its cover. The source knows the rest.
@@ -295,6 +338,10 @@ impl Library {
             }
         }
         series.sort_by(|a, b| natural(&a.title, &b.title).then_with(|| a.key.cmp(&b.key)));
+        let mut translators = store.settings().unwrap_or_default().translators;
+        for one in &mut series {
+            one.chosen = translators.remove(&one.key).unwrap_or_default();
+        }
         let mut places = HashMap::new();
         for (s, one) in series.iter().enumerate() {
             for (v, volume) in one.volumes.iter().enumerate() {
@@ -308,6 +355,7 @@ impl Library {
             going: Vec::new(),
             findings: Findings::default(),
             online,
+            downloads,
         };
         library.findings = finder::look(&library);
         for gap in &library.findings.gaps {
@@ -535,6 +583,7 @@ impl<'a> Work<'a> {
     }
 
     fn scan(&mut self) -> Result<()> {
+        self.store.forget_lost_downloads()?;
         for (number, path) in self.store.folders()? {
             if self.stop.load(Ordering::Relaxed) {
                 return Ok(());
@@ -645,6 +694,7 @@ mod tests {
                 ..Default::default()
             }),
             read_at,
+            translator: String::new(),
         }
     }
 

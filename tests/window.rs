@@ -1003,7 +1003,13 @@ impl Answers for Site {
                     json!({"url": format!("/c/{n}"), "name": format!("Chapter {n}"),
                            "chapterNumber": n, "scanlator": "Some Group"})
                 };
-                json!({"manga": with["manga"], "chapters": [chapter(3), chapter(2), chapter(1)]})
+                let mut all = vec![chapter(3), chapter(2), chapter(1)];
+                if with["manga"]["url"] == "/manga/5" {
+                    let mut other = chapter(2);
+                    (other["url"], other["scanlator"]) = ("/other".into(), "Other Group".into());
+                    all.insert(1, other);
+                }
+                json!({"manga": with["manga"], "chapters": all})
             }
             "pages" => json!([{"index": 0}, {"index": 1}, {"index": 2}]),
             "settings" => json!([
@@ -1149,6 +1155,116 @@ fn a_chapter_is_read_from_an_online_source() {
     picture(&mut window, "online-library");
     press(&mut window, "Continue Manga 1");
     until_page(&mut window, 0);
+}
+
+#[test]
+fn chapters_are_downloaded_and_chosen_by_translator() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let list = serde_json::json!({"installed": [{
+        "package": "a.b", "name": "Some Site", "version": "1.6.2", "code": 1, "key": "ab",
+        "icon": "", "adult": false, "sources": [{"id": "7", "name": "Some Site", "lang": "en"}],
+    }]});
+    std::fs::write(folder.path().join("online.json"), list.to_string()).unwrap();
+    let database = folder.path().join("reader.db");
+    let place = folder.path().to_owned();
+    let mut window = Harness::builder()
+        .with_size(SIZE)
+        .with_step_dt(0.05)
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(move |cc| {
+            let files = place.clone();
+            let online = Online::with(place, move |_| Ok(std::sync::Arc::new(Site(files.clone()))))
+                .asking(Box::new(|_| anyhow::bail!("offline")));
+            App::with(cc, &database, None, online)
+        });
+    window.run_steps(3);
+    let press = |window: &mut Harness<'_, App>, name: &str| {
+        until(window, name, |w| {
+            w.query_by_role_and_label(Role::Button, name).is_some()
+        });
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(4);
+    };
+    for name in ["Online", "Some Site", "Manga 5", "All translators"] {
+        press(&mut window, name);
+    }
+    window.get_by_label("Other Group (1)").click();
+    window.run_steps(4);
+    picture(&mut window, "translators");
+    window.key_press(Key::Escape);
+    until(&mut window, "one chapter", |w| {
+        w.query_by_role_and_label(Role::Button, "Chapter 2")
+            .is_some()
+            && w.query_by_role_and_label(Role::Button, "Chapter 3")
+                .is_none()
+    });
+    press(&mut window, "Download Chapter 2");
+    until(&mut window, "the file", |w| {
+        let label = "Chapter 2 is downloaded";
+        w.query_by_role_and_label(Role::Button, label).is_some()
+    });
+    let series = folder.path().join("Some Site/Manga 5");
+    assert!(series.join("Chapter2 [Other Group].cbz").is_file());
+
+    press(&mut window, "Other Group");
+    window.get_by_label("All translators").click();
+    window.run_steps(4);
+    window.key_press(Key::Escape);
+    window.run_steps(4);
+    press(&mut window, "Download");
+    press(&mut window, "All chapters (2)");
+    until(&mut window, "the files", |w| {
+        let all = ["Chapter 1 is downloaded", "Chapter 3 is downloaded"];
+        all.iter()
+            .all(|name| w.query_by_role_and_label(Role::Button, name).is_some())
+    });
+    picture(&mut window, "downloads");
+    assert!(series.join("Chapter1.cbz").is_file() && series.join("Chapter3.cbz").is_file());
+
+    // The file is read, without its site.
+    std::fs::write(folder.path().join("online.json"), "{}").unwrap();
+    press(&mut window, "Chapter 3");
+    until_page(&mut window, 0);
+    assert_eq!(window.state().title(), Some("Manga 5, chapter 3"));
+    window.key_press(Key::Escape);
+    window.run_steps(6);
+
+    press(&mut window, "Chapter 3 is downloaded");
+    press(&mut window, "Delete the file");
+    until(&mut window, "no file", |w| {
+        w.query_by_role_and_label(Role::Button, "Download Chapter 3")
+            .is_some()
+    });
+    assert!(!series.join("Chapter3.cbz").exists() && series.join("Chapter1.cbz").is_file());
+}
+
+#[test]
+fn books_are_chosen_by_translator() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let series = folder.path().join("Manga/Akira");
+    std::fs::create_dir_all(&series).unwrap();
+    for name in ["Chapter 1 [Ash]", "Chapter 1 [Birch]", "Chapter 2 [Birch]"] {
+        book(&series, name, &[PAGE; 2]);
+    }
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&folder.path().join("Manga"));
+    until_covers(&mut window, "Akira");
+    window.get_by_role_and_label(Role::Button, "Akira").click();
+    window.run_steps(4);
+    window
+        .get_by_role_and_label(Role::Button, "All translators")
+        .click();
+    window.run_steps(4);
+    window.get_by_label("Ash (1)").click();
+    window.run_steps(4);
+    window.key_press(Key::Escape);
+    window.run_steps(6);
+    picture(&mut window, "translators-local");
+    let has = |name: &str| window.query_by_role_and_label(Role::Button, name).is_some();
+    assert!(has("Chapter 1") && !has("Chapter 2"));
 }
 
 /// The same site, once the user has passed its check.

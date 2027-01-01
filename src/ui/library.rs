@@ -3,6 +3,7 @@
 use super::{
     Picking,
     categories::{Done, Edit, Filter},
+    chapters,
     controls::{Action, hint},
     details::{self, Do, Matcher},
     finder, icons, online,
@@ -848,7 +849,9 @@ impl Page {
         let head = big / RATIO;
         let below = top + head + 20.0;
         let before = below + self.details.height + 20.0 + 36.0;
-        let count = series.volumes.len();
+        let shown = series.shown();
+        let count = shown.len();
+        let several = series.translators().len() > 1;
         let grid = Grid::new(width, settings.cover_size, count);
         ScrollArea::vertical()
             .id_salt((series.folder, &series.key))
@@ -897,18 +900,33 @@ impl Page {
                     ctx.request_repaint();
                 }
 
-                let name = if count == 1 {
-                    "1 book".to_owned()
-                } else {
-                    format!("{count} books")
+                let name = match series.volumes.len() {
+                    all if all > count => format!("{count} of {all} books"),
+                    1 => "1 book".to_owned(),
+                    _ => format!("{count} books"),
                 };
                 heading(ui, origin + vec2(2.0, before - 36.0), &name);
+                let line =
+                    Rect::from_min_size(origin + vec2(0.0, before - 50.0), vec2(width, 42.0));
+                let mut line = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt("translators")
+                        .max_rect(line)
+                        .layout(Layout::right_to_left(Align::Center)),
+                );
+                if let Some(chosen) = chapters::translators(&mut line, series) {
+                    *wish = Wish::ask(pane::Wish::Translators(series.key.clone(), chosen));
+                }
                 for place in grid.visible(view, before) {
-                    let volume = &series.volumes[place];
+                    let volume = &series.volumes[shown[place]];
                     let card = Card {
                         id: &volume.id,
                         title: &volume.label,
-                        under: one_state(volume),
+                        under: match one_state(volume) {
+                            state if !several || volume.translator.is_empty() => state,
+                            state if state.is_empty() => volume.translator.clone(),
+                            state => format!("{}, {state}", volume.translator),
+                        },
                         share: share(volume.progress.as_ref()),
                         accent: volume.accent.or(series.accent()),
                         problem: volume.problem.as_deref(),
