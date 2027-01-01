@@ -667,6 +667,26 @@ fn sources(ui: &mut Ui, around: &mut Around<'_>, wish: &mut Wish) {
         "Deletes a downloaded chapter when you have read it to its end, unless it is bookmarked.",
         &mut around.settings.delete_read,
     );
+    toggle(
+        ui,
+        "Download only on unmetered networks",
+        "Waits while Windows says the connection is metered, such as a phone's hotspot.",
+        &mut around.settings.unmetered_only,
+    );
+    let speeds = [
+        (0, None, "No limit"),
+        (512, None, "512 KB/s"),
+        (1024, None, "1 MB/s"),
+        (5120, None, "5 MB/s"),
+    ];
+    let note = "On average, over each chapter. Reading online is never slowed.";
+    choose(
+        ui,
+        "Download speed",
+        note,
+        &mut around.settings.speed_cap,
+        &speeds,
+    );
     ui.add_space(12.0);
     let label = "Stores and extensions";
     if button(ui, Some(icons::WORLD), label, false).clicked() {

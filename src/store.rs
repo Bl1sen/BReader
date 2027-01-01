@@ -250,6 +250,10 @@ pub struct Settings {
     pub delete_read_since: i64,
     /// Nothing more is downloaded until it is turned off.
     pub downloads_paused: bool,
+    /// Nothing is downloaded on a metered network.
+    pub unmetered_only: bool,
+    /// The most kilobytes a second to download, or 0 for no limit.
+    pub speed_cap: u32,
     /// Points from the left to the right of a cover in the library.
     pub cover_size: f32,
     pub sort: Sort,
@@ -314,6 +318,8 @@ impl Default for Settings {
             delete_read: false,
             delete_read_since: 0,
             downloads_paused: false,
+            unmetered_only: false,
+            speed_cap: 0,
             cover_size: 180.0,
             sort: Sort::LastRead,
             language: "en".into(),

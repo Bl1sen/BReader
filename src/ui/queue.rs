@@ -89,7 +89,7 @@ fn by_series(items: &[Item]) -> Vec<(&str, Vec<&Item>)> {
 pub fn show(
     ui: &mut Ui,
     items: &[Item],
-    paused: bool,
+    (paused, held): (bool, bool),
     library: &Library,
     pictures: &mut Pictures,
     area: (f32, f32),
@@ -118,6 +118,8 @@ pub fn show(
             }
             let words = if paused {
                 "Paused. Nothing more downloads until you resume."
+            } else if held {
+                "Waiting for a network that isn't metered."
             } else {
                 "One chapter at a time, in this order. Drag to change it."
             };

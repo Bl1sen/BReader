@@ -15,8 +15,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
+    time::{Duration, Instant},
 };
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
@@ -239,6 +240,10 @@ struct Queue {
     now: Option<(String, Arc<AtomicBool>)>,
     /// Nothing more is loaded until it goes on.
     paused: bool,
+    /// Nothing is loaded while the network is metered.
+    unmetered_only: bool,
+    /// Waiting for a network that is not metered.
+    held: bool,
     closed: bool,
 }
 
@@ -286,6 +291,19 @@ impl Queue {
                 self.add(job);
             }
         }
+    }
+
+    /// The next one to load, unless paused or held by a metered network.
+    fn next(&mut self, metered: impl Fn() -> bool) -> Option<Job> {
+        self.held = false;
+        if self.paused || self.jobs.is_empty() {
+            return None;
+        }
+        if self.unmetered_only && metered() {
+            self.held = true;
+            return None;
+        }
+        self.jobs.pop_front()
     }
 
     /// Pauses, which gives up the one being loaded and puts it first again, or goes on.
@@ -340,6 +358,10 @@ impl Queue {
 struct Shared {
     queue: Mutex<Queue>,
     news: Condvar,
+    /// Whether the network is metered.
+    metered: Box<dyn Fn() -> bool + Send + Sync>,
+    /// The most kilobytes a second to load, or 0 for no limit.
+    cap: AtomicU32,
     /// Called when something has changed.
     wake: Box<dyn Fn() + Send + Sync>,
 }
@@ -378,6 +400,8 @@ impl Downloader {
         let shared = Arc::new(Shared {
             queue: Mutex::default(),
             news: Condvar::new(),
+            metered: Box::new(crate::network::metered),
+            cap: AtomicU32::new(0),
             wake: Box::new(wake),
         });
         let theirs = shared.clone();
@@ -454,6 +478,20 @@ impl Downloader {
         self.shared.queue().paused
     }
 
+    /// Waits for a network that is not metered, if asked, and loads at most `cap` kilobytes a
+    /// second, or as fast as it can with 0.
+    pub fn limit(&self, unmetered_only: bool, cap: u32) {
+        self.shared.cap.store(cap, Ordering::Relaxed);
+        self.shared.queue().unmetered_only = unmetered_only;
+        self.shared.news.notify_all();
+        (self.shared.wake)();
+    }
+
+    /// Whether it is waiting for a network that is not metered.
+    pub fn is_held(&self) -> bool {
+        self.shared.queue().held
+    }
+
     /// Moves these waiting chapters to before `before`, or to the end.
     pub fn put(&self, chapters: &[String], before: Option<&str>) {
         self.shared.queue().put(chapters, before);
@@ -486,8 +524,11 @@ struct Work {
 impl Work {
     fn run(&self, saved: &dyn Fn()) {
         // Paused last time, it stays so.
-        if self.store.settings().is_ok_and(|s| s.downloads_paused) {
-            self.shared.queue().paused = true;
+        if let Ok(settings) = self.store.settings() {
+            let mut queue = self.shared.queue();
+            queue.paused = settings.downloads_paused;
+            queue.unmetered_only = settings.unmetered_only;
+            self.shared.cap.store(settings.speed_cap, Ordering::Relaxed);
         }
         for (series, chapter) in self.store.wanted().unwrap_or_default() {
             self.shared.queue().add(Job {
@@ -504,14 +545,26 @@ impl Work {
                     if queue.closed {
                         return;
                     }
-                    if !queue.paused
-                        && let Some(job) = queue.jobs.pop_front()
-                    {
+                    let was = queue.held;
+                    if let Some(job) = queue.next(&self.shared.metered) {
                         queue.now = Some((job.chapter.clone(), stop.clone()));
+                        if was {
+                            (self.shared.wake)();
+                        }
                         break job;
                     }
+                    if queue.held != was {
+                        (self.shared.wake)();
+                    }
                     let news = &self.shared.news;
-                    queue = news.wait(queue).unwrap_or_else(|e| e.into_inner());
+                    queue = if queue.held {
+                        // The network is looked at again now and then.
+                        let wait = std::time::Duration::from_secs(20);
+                        news.wait_timeout(queue, wait)
+                            .map_or_else(|e| e.into_inner().0, |(q, _)| q)
+                    } else {
+                        news.wait(queue).unwrap_or_else(|e| e.into_inner())
+                    };
                 }
             };
             let result = crate::no_panic(|| self.one(&job, &stop));
@@ -544,7 +597,8 @@ impl Work {
         let place = place.context("This chapter is not there any more")?;
         let files = self.online.files(&series, place, job.asked, stop.clone())?;
         let shared = &self.shared;
-        load(&files, |share| shared.tell(&job.chapter, share, stop))?;
+        let tell = |share| shared.tell(&job.chapter, share, stop);
+        load(&files, &shared.cap, stop, tell)?;
 
         let taken = self.store.download_paths()?;
         let folder = series_folder(&series, &taken);
@@ -569,10 +623,38 @@ impl Work {
 }
 
 /// Loads all pages, a few at the same time.
-fn load(files: &impl Files, tell: impl Fn(f32) + Sync) -> Result<()> {
+/// How much longer to wait, with `bytes` loaded in `taken`, to load at most `cap` kilobytes a
+/// second. No wait with a cap of 0.
+fn wait(cap: u32, bytes: u64, taken: Duration) -> Duration {
+    if cap == 0 {
+        return Duration::ZERO;
+    }
+    let needed = Duration::from_secs_f64(bytes as f64 / (f64::from(cap) * 1024.0));
+    needed.saturating_sub(taken)
+}
+
+/// Loads all pages, a few at the same time, at most `cap` kilobytes a second on the whole.
+fn load(
+    files: &impl Files,
+    cap: &AtomicU32,
+    stop: &AtomicBool,
+    tell: impl Fn(f32) + Sync,
+) -> Result<()> {
     let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let count = files.count();
     let problem = Mutex::new(None);
+    let (start, bytes) = (Instant::now(), std::sync::atomic::AtomicU64::new(0));
+    let pace = |size: usize| {
+        let all = bytes.fetch_add(size as u64, Ordering::Relaxed) + size as u64;
+        // Looked at again in short steps, so a new cap or giving up counts at once.
+        while !stop.load(Ordering::Relaxed) {
+            let left = wait(cap.load(Ordering::Relaxed), all, start.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(100)));
+        }
+    };
     std::thread::scope(|scope| {
         for _ in 0..AT_ONCE.min(count) {
             scope.spawn(|| {
@@ -581,12 +663,15 @@ fn load(files: &impl Files, tell: impl Fn(f32) + Sync) -> Result<()> {
                     if page >= count {
                         return;
                     }
-                    if let Err(error) = crate::no_panic(|| files.read(page)) {
-                        // The others need not go on.
-                        next.store(count, Ordering::Relaxed);
-                        let mut problem = problem.lock().unwrap_or_else(|e| e.into_inner());
-                        problem.get_or_insert(error);
-                        return;
+                    match crate::no_panic(|| files.read(page)) {
+                        Ok(read) => pace(read.len()),
+                        Err(error) => {
+                            // The others need not go on.
+                            next.store(count, Ordering::Relaxed);
+                            let mut problem = problem.lock().unwrap_or_else(|e| e.into_inner());
+                            problem.get_or_insert(error);
+                            return;
+                        }
                     }
                     let done = done.fetch_add(1, Ordering::Relaxed) + 1;
                     tell(done as f32 / count as f32);
@@ -686,6 +771,44 @@ mod tests {
         assert_eq!(queue.jobs.len(), 2);
         queue.pause(false);
         assert!(!queue.paused);
+    }
+
+    #[test]
+    fn a_metered_network_holds_the_queue_when_asked() {
+        let mut queue = Queue::default();
+        assert!(queue.next(|| true).is_none());
+        queue.add(job("s", "s1"));
+        // Not asked to wait, it goes on.
+        queue.unmetered_only = false;
+        assert!(queue.next(|| true).is_some() && !queue.held);
+        queue.add(job("s", "s2"));
+        queue.unmetered_only = true;
+        assert!(queue.next(|| true).is_none() && queue.held);
+        assert_eq!(queue.jobs.len(), 1);
+        let job = queue.next(|| false).unwrap();
+        assert_eq!(job.chapter, "s2");
+        assert!(!queue.held);
+        // Paused, it is not held by the network.
+        queue.add(job_again());
+        queue.paused = true;
+        assert!(queue.next(|| true).is_none() && !queue.held);
+    }
+
+    fn job_again() -> Job {
+        job("t", "t1")
+    }
+
+    #[test]
+    fn downloads_are_paced_to_the_cap() {
+        let second = std::time::Duration::from_secs(1);
+        // 1000 KB/s: 2 MB loaded in a second waits about another second.
+        assert_eq!(wait(1000, 2_048_000, second), second);
+        assert_eq!(wait(1000, 512_000, second), std::time::Duration::ZERO);
+        // No cap, no wait.
+        assert_eq!(
+            wait(0, 9_000_000, std::time::Duration::ZERO),
+            std::time::Duration::ZERO
+        );
     }
 
     #[test]

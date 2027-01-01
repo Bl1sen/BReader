@@ -11,6 +11,7 @@ pub mod library;
 pub mod loader;
 pub mod mihon;
 pub mod mine;
+pub mod network;
 pub mod online;
 pub mod pairing;
 pub mod panels;

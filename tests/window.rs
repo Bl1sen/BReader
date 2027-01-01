@@ -3806,6 +3806,42 @@ fn the_queue_is_paused_and_put_in_order() {
     assert!(!settings.downloads_paused);
 }
 
+/// Downloading on a metered network, and how fast, are chosen in the settings.
+#[test]
+fn download_limits_are_set() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let database = folder.path().join("reader.db");
+    let mut window = window(folder.path(), None, SIZE);
+    window.run_steps(3);
+    window
+        .get_by_role_and_label(Role::Button, "Settings")
+        .click();
+    window.run_steps(6);
+    window.get_by_role_and_label(Role::Tab, "Online").click();
+    window.run_steps(6);
+    let toggle = window.get_by_label("Download only on unmetered networks");
+    toggle.scroll_to_me();
+    window.run_steps(20);
+    window
+        .get_by_label("Download only on unmetered networks")
+        .click();
+    window.run_steps(4);
+    let cap = window.get_by_role_and_label(Role::RadioButton, "1 MB/s");
+    cap.scroll_to_me();
+    window.run_steps(20);
+    window
+        .get_by_role_and_label(Role::RadioButton, "1 MB/s")
+        .click();
+    window.run_steps(4);
+    picture(&mut window, "download limits");
+    window.key_press(Key::Escape);
+    window.run_steps(6);
+    let settings = Store::open(&database).unwrap().settings().unwrap();
+    assert!(settings.unmetered_only);
+    assert_eq!(settings.speed_cap, 1024);
+}
+
 /// Selects everything.
 fn select_all(window: &mut Harness<'_, App>) {
     window.key_press_modifiers(Modifiers::COMMAND, Key::A);

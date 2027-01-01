@@ -107,6 +107,8 @@ pub struct Page {
     downloading: bool,
     /// What is still to be downloaded, and what failed.
     pub downloads: Vec<downloads::Item>,
+    /// Downloading waits for a network that is not metered.
+    pub held: bool,
     /// A category is being made or changed.
     edit: Option<Edit>,
     /// Details are being looked up for the series that is open.
@@ -299,6 +301,7 @@ impl Page {
             history: None,
             downloading: false,
             downloads: Vec::new(),
+            held: false,
             edit: None,
             matcher: None,
             details: details::Shown::default(),
@@ -414,7 +417,8 @@ impl Page {
             } else if self.downloading {
                 let size = (width, EDGE + BAR + 18.0);
                 let (items, paused) = (&self.downloads, settings.downloads_paused);
-                match queue::show(ui, items, paused, library, &mut self.pictures, size) {
+                let state = (paused, self.held);
+                match queue::show(ui, items, state, library, &mut self.pictures, size) {
                     Some(queue::Choice::Open(at)) => self.enter(&library.series[at]),
                     Some(queue::Choice::Cancel(all)) => {
                         wish = Wish::ask(pane::Wish::DropDownloads(all));

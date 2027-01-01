@@ -34,7 +34,7 @@ winresource = "0.1.34"
 [target.'cfg(windows)'.dependencies]
 # The small browser window in which a site checks its visitor.
 webview2-com = "0.39.1"
-windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell", "Networking_Connectivity"] }
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 wry = { version = "0.58.3", default-features = false, features = ["os-webview"] }
 windows-core = "0.62.2"

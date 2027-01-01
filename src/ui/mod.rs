@@ -810,6 +810,10 @@ impl App {
                 format!("Your settings could not be saved: {error:#}"),
             );
         }
+        let (new, old) = (&self.settings, &self.saved_settings);
+        if new.unmetered_only != old.unmetered_only || new.speed_cap != old.speed_cap {
+            self.downloader.limit(new.unmetered_only, new.speed_cap);
+        }
         let changed = self.settings.look_up != self.saved_settings.look_up;
         let reread = self.settings.one_each != self.saved_settings.one_each
             || self.settings.delete_read && !self.saved_settings.delete_read;
@@ -1135,6 +1139,7 @@ impl App {
         let window = self.panes[at].id;
         self.panes[at].page.online.loading = self.downloader.states();
         self.panes[at].page.downloads = self.downloader.items();
+        self.panes[at].page.held = self.downloader.is_held();
         let shown =
             Shown {
                 library: self.shown.as_ref().unwrap_or(&self.library),
