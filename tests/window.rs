@@ -1262,6 +1262,93 @@ fn a_chapter_is_read_from_an_online_source() {
     until_page(&mut window, 0);
 }
 
+/// A search that finds nothing in the library offers to look in the online sources.
+#[test]
+fn an_empty_search_offers_the_sources() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let list = serde_json::json!({"installed": [{
+        "package": "a.b", "name": "Some Site", "version": "1.6.2", "code": 1, "key": "ab",
+        "icon": "", "adult": false, "sources": [{"id": "7", "name": "Some Site", "lang": "en"}],
+    }]});
+    std::fs::write(folder.path().join("online.json"), list.to_string()).unwrap();
+    let database = folder.path().join("reader.db");
+    let store = Store::open(&database).unwrap();
+    let mut settings = store.settings().unwrap();
+    settings.pinned.insert("7".into());
+    store.save_settings(&settings).unwrap();
+    drop(store);
+    let place = folder.path().to_owned();
+    let db = database.clone();
+    let mut window = Harness::builder()
+        .with_size(SIZE)
+        .with_step_dt(0.05)
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(move |cc| {
+            let files = place.clone();
+            let online = Online::with(place, move |_| Ok(std::sync::Arc::new(Site(files.clone()))))
+                .asking(Box::new(|_| anyhow::bail!("offline")));
+            App::with(cc, &db, None, online)
+        });
+    window.run_steps(3);
+    let root = folder.path().join("Manga");
+    std::fs::create_dir_all(root.join("Akira")).unwrap();
+    book(&root.join("Akira"), "Volume 1", &[PAGE; 4]);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Akira");
+    let search = |window: &mut Harness<'_, App>, text: &str| {
+        window.get_by_role(Role::TextInput).focus();
+        window.run_steps(2);
+        window.get_by_role(Role::TextInput).type_text(text);
+        window.run_steps(4);
+    };
+    // Only filters: there is nothing a site could look for.
+    search(&mut window, "is:finished");
+    assert!(
+        window
+            .query_by_label_contains("Search your sources")
+            .is_none()
+    );
+    window.key_press(Key::Escape);
+    window.run_steps(4);
+
+    // Only near misses: the offer is there too.
+    search(&mut window, "Akiro");
+    until(&mut window, "the offer beside near misses", |w| {
+        w.query_by_label("Search your sources for “Akiro”?")
+            .is_some()
+    });
+    assert!(window.query_by_label("Akira").is_some());
+    window.key_press(Key::Escape);
+    window.run_steps(4);
+
+    search(&mut window, "Manga genre:action");
+    until(&mut window, "the offer", |w| {
+        w.query_by_label("Search your sources for “Manga”?")
+            .is_some()
+    });
+    picture(&mut window, "search sources offer");
+    assert!(
+        window
+            .query_by_role_and_label(Role::Button, "All sources")
+            .is_some()
+    );
+    window
+        .get_by_role_and_label(Role::Button, "Pinned sources")
+        .click();
+    window.run_steps(4);
+    // The search in many sources shows what the site found.
+    until(&mut window, "what the site found", |w| {
+        w.query_by_label("Manga 5").is_some()
+    });
+    picture(&mut window, "search sources found");
+    window.run_steps(4);
+    drop(window);
+    let settings = Store::open(&database).unwrap().settings().unwrap();
+    assert!(settings.only_pinned);
+}
+
 /// The same site, which puts up one more chapter each time the user asks what is new, and then
 /// shows none at all.
 struct Growing(Site, AtomicUsize);

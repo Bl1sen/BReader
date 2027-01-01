@@ -361,6 +361,12 @@ impl Page {
         self.views = vec![View::Sources];
     }
 
+    /// Searches many sources at once for these words, as "Search all sources" does.
+    pub fn search_everywhere(&mut self, words: &str, settings: &Settings) {
+        let all = Everywhere::new(words, &self.online, settings);
+        self.views = vec![View::Sources, View::Everywhere(Box::new(all))];
+    }
+
     /// Opens the page with stores and extensions.
     pub fn open_stores(&mut self) {
         self.views = vec![View::Sources, View::Stores];

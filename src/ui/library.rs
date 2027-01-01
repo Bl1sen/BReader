@@ -6,7 +6,7 @@ use super::{
     chapters,
     controls::{Action, Kind, input, shown},
     details::{self, Do, Matcher},
-    finder, icons, online,
+    everywhere, finder, icons, online,
     pane::{self, Place},
     pictures::{Pictures, What},
     profiles,
@@ -19,7 +19,7 @@ use crate::{
     covers::RATIO,
     library::{Library, ONLINE, Series, State, is_finished, share},
     online::Online,
-    search::Query,
+    search::{self, Query},
     store::{Category, Settings, Sort, Stars, Stats, Volume},
 };
 use eframe::egui::{
@@ -204,6 +204,38 @@ pub struct Card<'a> {
     pub stars: Option<Stars>,
     /// The cover to show if the other one is not there.
     pub spare: Option<&'a str>,
+}
+
+/// Asks whether to look for the words in the online sources: in all of them, or in the pinned ones
+/// if there are any. Says which was chosen: whether only the pinned ones.
+fn offer_sources(ui: &mut Ui, words: &str, pinned: bool) -> Option<bool> {
+    let question = format!("Search your sources for “{words}”?");
+    let buttons: &[(&str, bool)] = match pinned {
+        true => &[("All sources", false), ("Pinned sources", true)],
+        false => &[("Search all sources", false)],
+    };
+    let mut chosen = None;
+    let ask = |ui: &mut Ui| {
+        ui.label(
+            RichText::new(&question)
+                .font(theme::text(16.0))
+                .color(theme::SOFT),
+        );
+    };
+    let mut button = |ui: &mut Ui, (name, only): (&str, bool)| {
+        if theme::button(ui, None, name, false).clicked() {
+            chosen = Some(only);
+        }
+    };
+    // Read from the left, whichever way the line is filled.
+    if ui.layout().prefer_right_to_left() {
+        buttons.iter().rev().for_each(|b| button(ui, *b));
+        ask(ui);
+    } else {
+        ask(ui);
+        buttons.iter().for_each(|b| button(ui, *b));
+    }
+    chosen
 }
 
 fn color(accent: Option<[u8; 3]>, settings: &Settings) -> Color32 {
@@ -768,6 +800,15 @@ impl Page {
             similar = !shown.is_empty();
         }
         drop(fits);
+        // What the online sources could look for instead, and whether some are pinned.
+        let words = search::words(&self.search);
+        let offer = {
+            let state = self.web.state();
+            let sources = everywhere::offered(&state, settings);
+            let pinned = sources.iter().any(|(_, s)| settings.pinned.contains(&s.id));
+            (!words.is_empty() && !sources.is_empty()).then_some(pinned)
+        };
+        let mut look = None;
         let names: Vec<&str> = shown
             .iter()
             .map(|&at| &library.series[at].key[..])
@@ -810,6 +851,17 @@ impl Page {
                         .map_or(String::new(), |f| f.path.display().to_string()),
                 };
                 heading(ui, origin + vec2(2.0, before - 36.0), &name);
+                if let Some(pinned) = offer.filter(|_| similar) {
+                    let size = vec2(width, 42.0);
+                    let line = Rect::from_min_size(origin + vec2(0.0, before - 46.0), size);
+                    let mut line = ui.new_child(
+                        UiBuilder::new()
+                            .id_salt("search sources")
+                            .max_rect(line)
+                            .layout(Layout::right_to_left(Align::Center)),
+                    );
+                    look = look.or(offer_sources(&mut line, &words, pinned));
+                }
                 if !search.is_empty() && !similar {
                     let size = vec2(width, 42.0);
                     let line = Rect::from_min_size(origin + vec2(0.0, before - 46.0), size);
@@ -842,8 +894,22 @@ impl Page {
                     let why = ui
                         .painter()
                         .layout(why, font, theme::SOFT, width.min(760.0));
+                    let below = why.size().y + 16.0;
                     ui.painter()
                         .galley(origin + vec2(2.0, before), why, theme::SOFT);
+                    if let Some(pinned) = offer.filter(|_| !search.is_empty()) {
+                        let line = Rect::from_min_size(
+                            origin + vec2(2.0, before + below),
+                            vec2(width, 42.0),
+                        );
+                        let mut line = ui.new_child(
+                            UiBuilder::new()
+                                .id_salt("search sources")
+                                .max_rect(line)
+                                .layout(Layout::left_to_right(Align::Center)),
+                        );
+                        look = look.or(offer_sources(&mut line, &words, pinned));
+                    }
                 }
                 for place in grid.visible(view, before) {
                     let series = &library.series[shown[place]];
@@ -930,6 +996,11 @@ impl Page {
         }
         if bulked.done {
             self.marks.clear();
+        }
+        if let Some(only_pinned) = look {
+            settings.only_pinned = only_pinned;
+            self.side = false;
+            self.online.search_everywhere(&words, settings);
         }
     }
 
