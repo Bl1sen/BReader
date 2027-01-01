@@ -3,6 +3,7 @@
 use super::theme::{self, Room};
 use crate::{
     library::{Library, is_finished},
+    online,
     store::{Bucket, Stats},
 };
 use eframe::egui::{
@@ -202,22 +203,64 @@ fn chart(ui: &mut Ui, buckets: &[Bucket]) {
     }
 }
 
+/// The time spent on each series, most first. `in_library` gives the title of the series a book
+/// is in. Chapters of an online series that is not in the library go together as well; a book
+/// outside it that is not online stands alone.
+fn totals(
+    books: &[(String, String, u64)],
+    in_library: impl Fn(&str) -> Option<String>,
+) -> Vec<(String, u64)> {
+    // By library title, online series or book, with the saved titles of the chapters.
+    let mut groups: HashMap<String, (Option<String>, Vec<&str>, u64)> = HashMap::new();
+    for (id, title, seconds) in books {
+        let (key, name) = match in_library(id) {
+            Some(name) => (format!("library:{name}"), Some(name)),
+            None => match online::series_of(id) {
+                Some(series) => (series.to_owned(), None),
+                None => (id.clone(), Some(title.clone())),
+            },
+        };
+        let group = groups.entry(key).or_insert((name, Vec::new(), 0));
+        group.1.push(title);
+        group.2 += seconds;
+    }
+    let mut all: Vec<(String, u64)> = groups
+        .into_values()
+        .map(|(name, titles, seconds)| (name.unwrap_or_else(|| series_title(&titles)), seconds))
+        .collect();
+    all.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    all
+}
+
+/// The series in "Solo Leveling, Chapter 12" and the like: what the titles have in common, up to
+/// the last comma in it.
+fn series_title(titles: &[&str]) -> String {
+    let first = titles.first().copied().unwrap_or_default();
+    let mut same = first.len();
+    for title in titles {
+        let common = first.char_indices().zip(title.chars());
+        let upto = common.take_while(|((_, a), b)| a == b).last();
+        same = same.min(upto.map_or(0, |((i, c), _)| i + c.len_utf8()));
+    }
+    let common = &first[..same];
+    common
+        .rfind(", ")
+        .map_or(first, |end| &first[..end])
+        .to_owned()
+}
+
 /// The series, or books outside the library, with the most time spent.
 fn most(ui: &mut Ui, stats: &Stats, library: &Library) {
-    let mut by_title: HashMap<&str, u64> = HashMap::new();
-    for (id, title, seconds) in &stats.books {
-        let name = library.find(id).map_or(title.as_str(), |(s, _)| &s.title);
-        *by_title.entry(name).or_default() += seconds;
-    }
-    let mut all: Vec<_> = by_title.into_iter().collect();
-    all.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let mut all = totals(&stats.books, |id| {
+        library.find(id).map(|(series, _)| series.title.clone())
+    });
     all.truncate(TOP);
     let longest = all.first().map_or(1, |a| a.1).max(1);
     for (title, seconds) in all {
         let size = vec2(ui.available_width(), 32.0);
         let (row, _) = ui.allocate_exact_size(size, Sense::hover());
         let names = (row.width() * 0.36).min(300.0);
-        let words = theme::one_line(ui, title, theme::text(15.0), theme::TEXT, names - 14.0);
+        let words = theme::one_line(ui, &title, theme::text(15.0), theme::TEXT, names - 14.0);
         let at = pos2(row.left(), row.center().y - words.size().y / 2.0);
         ui.painter().galley(at, words, theme::TEXT);
         let room = row.width() - names - 100.0;
@@ -275,6 +318,34 @@ fn step(most: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_is_added_up_by_series() {
+        let id = |series: &str, chapter: &str| {
+            let series = online::series_id("7", series);
+            online::chapter_id(&series, chapter)
+        };
+        let books = [
+            (id("kept", "1"), "Kept, Chapter 1".to_owned(), 60),
+            (id("kept", "2"), "Kept, Chapter 2".to_owned(), 60),
+            (id("gone", "1"), "Gone, Too, Chapter 1".to_owned(), 100),
+            (id("gone", "2"), "Gone, Too, Chapter 2".to_owned(), 100),
+            (id("lone", "9"), "Lone, Chapter 9".to_owned(), 30),
+            (r"D:\\a.cbz".to_owned(), "a".to_owned(), 50),
+            (r"D:\\b.cbz".to_owned(), "b".to_owned(), 40),
+        ];
+        let in_library = |id: &str| id.contains("kept").then(|| "Kept in library".to_owned());
+        assert_eq!(
+            totals(&books, in_library),
+            [
+                ("Gone, Too".to_owned(), 200),
+                ("Kept in library".to_owned(), 120),
+                ("a".to_owned(), 50),
+                ("b".to_owned(), 40),
+                ("Lone".to_owned(), 30),
+            ]
+        );
+    }
 
     #[test]
     fn times_are_short_and_steps_are_round() {
