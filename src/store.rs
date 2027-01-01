@@ -139,6 +139,65 @@ pub struct Category {
     pub rule: String,
     /// Keys of series put here by hand.
     pub picked: BTreeSet<String>,
+    /// How its series are read, if that is kept for it.
+    pub look: Option<Look>,
+}
+
+/// How pages are shown, as the reader's display options choose it, when it is kept for a series
+/// or a category.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Look {
+    pub direction: Direction,
+    pub layout: Layout,
+    pub fit: Fit,
+    pub crop: bool,
+    pub guided: bool,
+    pub gap: f32,
+    pub behind: Behind,
+    pub brightness: f32,
+    pub warmth: f32,
+    pub scaling: Scaling,
+    pub strip_width: f32,
+}
+
+impl Look {
+    pub fn of(settings: &Settings) -> Self {
+        Self {
+            direction: settings.direction,
+            layout: settings.layout,
+            fit: settings.fit,
+            crop: settings.crop,
+            guided: settings.guided,
+            gap: settings.gap,
+            behind: settings.behind,
+            brightness: settings.brightness,
+            warmth: settings.warmth,
+            scaling: settings.scaling,
+            strip_width: settings.strip_width,
+        }
+    }
+
+    pub fn apply(&self, settings: &mut Settings) {
+        settings.direction = self.direction;
+        settings.layout = self.layout;
+        settings.fit = self.fit;
+        settings.crop = self.crop;
+        settings.guided = self.guided;
+        settings.gap = self.gap;
+        settings.behind = self.behind;
+        settings.brightness = self.brightness;
+        settings.warmth = self.warmth;
+        settings.scaling = self.scaling;
+        settings.strip_width = self.strip_width;
+    }
+}
+
+/// What the reader settings of a series are kept by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Keeper {
+    Series(String),
+    /// By its place in the categories.
+    Category(usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -199,6 +258,8 @@ pub struct Settings {
     pub homes: Homes,
     /// Whose translations are shown, by the key of the series. All of them if it is not here.
     pub translators: BTreeMap<String, BTreeSet<String>>,
+    /// Reader settings kept for series, by their keys.
+    pub looks: BTreeMap<String, Look>,
     /// Gaps and duplicates that are put away, but can still be looked at.
     pub hidden: BTreeSet<String>,
     /// Gaps and duplicates that are never listed again.
@@ -248,6 +309,7 @@ impl Default for Settings {
             profile: 1,
             homes: Homes::default(),
             translators: BTreeMap::new(),
+            looks: BTreeMap::new(),
             hidden: BTreeSet::new(),
             ignored: BTreeSet::new(),
             fold_categories: false,
@@ -261,6 +323,41 @@ impl Default for Settings {
 
 impl Settings {
     /// Everything that the settings show under "Reading".
+    /// What keeps the reader settings of the series with `key`: the series itself, or else the
+    /// first category that it `fits` in and that keeps them.
+    pub fn keeper(&self, key: &str, fits: impl Fn(&Category) -> bool) -> Option<Keeper> {
+        if self.looks.contains_key(key) {
+            return Some(Keeper::Series(key.to_owned()));
+        }
+        let at = self
+            .categories
+            .iter()
+            .position(|c| c.look.is_some() && fits(c))?;
+        Some(Keeper::Category(at))
+    }
+
+    pub fn look(&self, keeper: &Keeper) -> Option<Look> {
+        match keeper {
+            Keeper::Series(key) => self.looks.get(key).copied(),
+            Keeper::Category(at) => self.categories.get(*at)?.look,
+        }
+    }
+
+    /// Keeps `look` by `keeper`, or lets go of it with `None`.
+    pub fn keep(&mut self, keeper: &Keeper, look: Option<Look>) {
+        match keeper {
+            Keeper::Series(key) => match look {
+                Some(look) => _ = self.looks.insert(key.clone(), look),
+                None => _ = self.looks.remove(key),
+            },
+            Keeper::Category(at) => {
+                if let Some(category) = self.categories.get_mut(*at) {
+                    category.look = look;
+                }
+            }
+        }
+    }
+
     pub fn reset_reading(&mut self) {
         let usual = Self::default();
         self.direction = usual.direction;
@@ -1659,6 +1756,49 @@ mod tests {
         let all = store.bookmarks().unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all["online:b|c"], "Better");
+    }
+
+    #[test]
+    fn reader_settings_are_kept_by_series_then_category() {
+        let paper = Look {
+            behind: Behind::Paper,
+            ..Look::of(&Settings::default())
+        };
+        let black = Look {
+            behind: Behind::Black,
+            ..paper
+        };
+        let category = |name: &str, look: Option<Look>| Category {
+            name: name.into(),
+            look,
+            ..Default::default()
+        };
+        let mut settings = Settings {
+            categories: vec![
+                category("Plain", None),
+                category("Night", Some(black)),
+                category("Day", Some(paper)),
+            ],
+            ..Default::default()
+        };
+        let all = |_: &Category| true;
+        assert_eq!(settings.keeper("akira", all), Some(Keeper::Category(1)));
+        let not_night = |c: &Category| c.name != "Night";
+        assert_eq!(
+            settings.keeper("akira", not_night),
+            Some(Keeper::Category(2))
+        );
+        assert_eq!(settings.keeper("akira", |_| false), None);
+        settings.looks.insert("akira".into(), paper);
+        let keeper = settings.keeper("akira", all).unwrap();
+        assert_eq!(keeper, Keeper::Series("akira".into()));
+        assert_eq!(settings.look(&keeper), Some(paper));
+
+        // Kept, a look goes over the settings, and back.
+        let mut view = Settings::default();
+        paper.apply(&mut view);
+        assert_eq!(view.behind, Behind::Paper);
+        assert_eq!(Look::of(&view), paper);
     }
 
     #[test]

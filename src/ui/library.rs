@@ -1280,6 +1280,15 @@ impl Page {
                 }
                 under.add_space(10.0);
                 self.note(&mut under, series, wish);
+                if settings.looks.contains_key(&series.key) {
+                    under.add_space(8.0);
+                    under.horizontal(|ui| {
+                        ui.label("Display options are kept for this series");
+                        if theme::button(ui, None, "Forget them", false).clicked() {
+                            *wish = Wish::ask(pane::Wish::ForgetLook(series.key.clone()));
+                        }
+                    });
+                }
                 let height = under.min_rect().height();
                 if (height - self.details.height).abs() > 0.5 {
                     // What is below was drawn in the wrong place.

@@ -88,8 +88,29 @@ impl Next {
     }
 }
 
+/// Whom the display options are kept for, and what the user asks about that.
+#[derive(Default)]
+pub struct Keep {
+    /// "this series", or "the category Night", while they are kept.
+    pub by: Option<String>,
+    /// The book is in a series, so they can be kept for it.
+    pub series: bool,
+    /// Categories its series is in, by place and name.
+    pub categories: Vec<(usize, String)>,
+    pub asked: Option<KeepAsk>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum KeepAsk {
+    Series,
+    Category(usize),
+    Stop,
+}
+
 pub struct Reader {
     pub book: Arc<Book>,
+    /// Set before it is shown.
+    pub keep: Keep,
     next: Option<Next>,
     loader: Loader,
     progress: Progress,
@@ -223,6 +244,7 @@ impl Reader {
             bottom: None,
             ahead: None,
             behind: None,
+            keep: Keep::default(),
             asked: Asked::No,
             leaving: false,
             follows: false,

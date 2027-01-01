@@ -3594,6 +3594,90 @@ fn read_downloads_are_deleted_when_chosen() {
     assert_eq!(left.len(), 2);
 }
 
+/// Display options kept for a series are its own, and others keep the usual ones.
+#[test]
+fn reader_settings_are_kept_for_a_series() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let database = folder.path().join("reader.db");
+    let root = small_library(folder.path());
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    let read = |window: &mut Harness<'_, App>, series: &str| {
+        window.get_by_role_and_label(Role::Button, series).click();
+        window.run_steps(6);
+        window
+            .get_by_role_and_label(Role::Button, "Volume 1")
+            .click();
+        until_page(window, 0);
+        window.key_press(Key::D);
+        window.run_steps(6);
+    };
+    let paper = |window: &Harness<'_, App>| {
+        let on = window
+            .get_by_role_and_label(Role::RadioButton, "Paper")
+            .accesskit_node()
+            .toggled();
+        on == Some(eframe::egui::accesskit::Toggled::True)
+    };
+    let leave = |window: &mut Harness<'_, App>| {
+        for _ in 0..2 {
+            window.key_press(Key::Escape);
+            window.run_steps(6);
+        }
+    };
+    read(&mut window, "Akira");
+    window
+        .get_by_role_and_label(Role::Button, "Keep for this series")
+        .click();
+    window.run_steps(4);
+    window
+        .get_by_role_and_label(Role::RadioButton, "Paper")
+        .scroll_to_me();
+    window.run_steps(20);
+    window
+        .get_by_role_and_label(Role::RadioButton, "Paper")
+        .click();
+    window.run_steps(4);
+    picture(&mut window, "kept display options");
+    assert!(window.query_by_label("Kept for this series").is_some());
+    leave(&mut window);
+    let settings = Store::open(&database).unwrap().settings().unwrap();
+    assert_eq!(settings.looks.len(), 1);
+    let kept = settings.looks.values().next().unwrap();
+    assert_eq!(kept.behind, breader::store::Behind::Paper);
+    assert_ne!(settings.behind, breader::store::Behind::Paper);
+    // The page of the series says so.
+    window.get_by_role_and_label(Role::Button, "Akira").click();
+    window.run_steps(6);
+    let told = "Display options are kept for this series";
+    assert!(window.query_by_label(told).is_some());
+    window
+        .get_by_role_and_label(Role::Button, "Library")
+        .click();
+    window.run_steps(6);
+
+    read(&mut window, "Berserk");
+    assert!(!paper(&window));
+    assert!(window.query_by_label("Kept for this series").is_none());
+    leave(&mut window);
+    read(&mut window, "Akira");
+    assert!(paper(&window));
+    // Let go of, it reads as the others do.
+    window
+        .get_by_role_and_label(Role::Button, "Stop keeping")
+        .scroll_to_me();
+    window.run_steps(20);
+    window
+        .get_by_role_and_label(Role::Button, "Stop keeping")
+        .click();
+    window.run_steps(4);
+    leave(&mut window);
+    let settings = Store::open(&database).unwrap().settings().unwrap();
+    assert!(settings.looks.is_empty());
+}
+
 /// Selects everything.
 fn select_all(window: &mut Harness<'_, App>) {
     window.key_press_modifiers(Modifiers::COMMAND, Key::A);

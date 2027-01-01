@@ -14,7 +14,7 @@ use crate::{
     library::Library,
     mihon::{self, Backup},
     online::Series,
-    store::{Looked, Settings, Stars, Status, Volume, import::Way},
+    store::{Keeper, Look, Looked, Settings, Stars, Status, Volume, import::Way},
     ui::icons,
     update::Now,
 };
@@ -62,6 +62,8 @@ pub enum Wish {
     Note(String, String),
     /// Opens the history.
     History,
+    /// Lets go of the display options kept for the series with this key.
+    ForgetLook(String),
     /// Shows each chapter number of online series once, or every one.
     OneEach(bool),
     /// Bookmarks a book or chapter by id with a note, or takes the bookmark away.
@@ -516,7 +518,52 @@ impl Pane {
             right: pads.right,
             asleep: self.card.is_open(),
         };
-        match reader.show(ui, shown.settings, &mut self.toast, &input) {
+        // Display options kept for its series or a category go over the usual ones meanwhile.
+        let series = shown.library.find(&reader.book.id).map(|(s, _)| s);
+        let settings = &mut *shown.settings;
+        let fits = |s: &crate::library::Series, c: &crate::store::Category| {
+            super::categories::Filter::new(c).fits(s)
+        };
+        let keeper = series.and_then(|s| settings.keeper(&s.key, |c| fits(s, c)));
+        reader.keep.by = keeper.as_ref().map(|keeper| match keeper {
+            Keeper::Series(_) => "this series".to_owned(),
+            Keeper::Category(at) => format!("the category {}", settings.categories[*at].name),
+        });
+        reader.keep.series = series.is_some();
+        reader.keep.categories = series.map_or_else(Vec::new, |s| {
+            let all = settings.categories.iter().enumerate();
+            all.filter(|(_, c)| fits(s, c))
+                .map(|(at, c)| (at, c.name.clone()))
+                .collect()
+        });
+        let kept = keeper.as_ref().and_then(|k| settings.look(k));
+        let usual = Look::of(settings);
+        if let Some(look) = kept {
+            look.apply(settings);
+        }
+        let done = reader.show(ui, settings, &mut self.toast, &input);
+        let now = Look::of(settings);
+        usual.apply(settings);
+        if let (Some(keeper), Some(look)) = (&keeper, kept)
+            && now != look
+        {
+            settings.keep(keeper, Some(now));
+        }
+        match reader.keep.asked.take() {
+            Some(reader::KeepAsk::Series) => {
+                if let Some(s) = series {
+                    settings.keep(&Keeper::Series(s.key.clone()), Some(now));
+                }
+            }
+            Some(reader::KeepAsk::Category(at)) => settings.keep(&Keeper::Category(at), Some(now)),
+            Some(reader::KeepAsk::Stop) => {
+                if let Some(keeper) = &keeper {
+                    settings.keep(keeper, None);
+                }
+            }
+            None => {}
+        }
+        match done {
             reader::Wish::Stay => {}
             reader::Wish::Close => {
                 wishes.push(Wish::Closed(self.take(at, true)));

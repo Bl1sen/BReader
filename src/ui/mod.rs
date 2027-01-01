@@ -1028,6 +1028,9 @@ impl App {
                     }
                 }
             }
+            Wish::ForgetLook(series) => {
+                self.settings.looks.remove(&series);
+            }
             Wish::History => {
                 self.save_all(true);
                 self.show_history(window);

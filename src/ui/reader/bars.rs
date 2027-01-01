@@ -310,6 +310,7 @@ impl Reader {
         egui::ScrollArea::vertical().show(&mut inside, |ui| {
             ui.set_width(width);
             heading(ui, "Display options");
+            self.keep_buttons(ui);
             if layout == Layout::Strip {
                 range(
                     ui,
@@ -424,6 +425,35 @@ impl Reader {
                 self.go(self.page);
             }
         });
+    }
+
+    /// Keeps the display options for the series or a category, or lets go of them.
+    fn keep_buttons(&mut self, ui: &mut Ui) {
+        let keep = &mut self.keep;
+        ui.horizontal_wrapped(|ui| {
+            if let Some(by) = &keep.by {
+                ui.label(format!("Kept for {by}"));
+                if theme::button(ui, None, "Stop keeping", false).clicked() {
+                    keep.asked = Some(super::KeepAsk::Stop);
+                }
+                return;
+            }
+            if keep.series && theme::button(ui, None, "Keep for this series", false).clicked() {
+                keep.asked = Some(super::KeepAsk::Series);
+            }
+            if keep.categories.is_empty() {
+                return;
+            }
+            let button = theme::button(ui, None, "Keep for a category", false);
+            egui::Popup::menu(&button).show(|ui| {
+                for (at, name) in &keep.categories {
+                    if ui.button(name).clicked() {
+                        keep.asked = Some(super::KeepAsk::Category(*at));
+                    }
+                }
+            });
+        });
+        ui.add_space(6.0);
     }
 
     /// Shown at the end of the book.
