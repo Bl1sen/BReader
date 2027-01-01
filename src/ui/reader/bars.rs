@@ -354,6 +354,7 @@ impl Reader {
                     self.go(self.page);
                 }
             }
+            theme::switch(ui, "Continue to the next chapter", &mut settings.carry_on);
             theme::switch(ui, "Crop borders", &mut settings.crop);
             theme::switch(ui, "Magnifier", &mut self.lens);
             theme::switch(
@@ -402,6 +403,7 @@ impl Reader {
                 *settings = Settings {
                     direction: settings.direction,
                     layout: settings.layout,
+                    carry_on: settings.carry_on,
                     follow: settings.follow,
                     look_up: settings.look_up,
                     categories: std::mem::take(&mut settings.categories),
@@ -420,7 +422,7 @@ impl Reader {
     }
 
     /// Shown at the end of the book.
-    pub fn cards(&mut self, ui: &mut Ui, window: Rect) -> Option<Wish> {
+    pub fn cards(&mut self, ui: &mut Ui, window: Rect, settings: &Settings) -> Option<Wish> {
         if !self.end {
             return None;
         }
@@ -454,10 +456,8 @@ impl Reader {
         ui.label(words);
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            if let Some(next) = &self.next
-                && theme::button(ui, None, "Read the next one", true).clicked()
-            {
-                wish = Some(Wish::Open(next.path.clone()));
+            if self.next.is_some() && theme::button(ui, None, "Read the next one", true).clicked() {
+                self.go_on(&ui.ctx().clone(), settings);
             }
             if theme::button(ui, None, "Close book", false).clicked() {
                 wish = Some(Wish::Close);

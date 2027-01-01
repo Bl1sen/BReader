@@ -13,6 +13,7 @@ It opens folders of pictures, CBZ, CBR, 7z, PDF and EPUB, and never changes your
 - **Webtoons** open as one long strip by themselves, with auto-scroll.
 - **Sharp scaling, border cropping and a magnifier.**
 - **Your place** is kept for every book, and the next volume in the folder follows.
+- **Chapter after chapter:** the next chapter is loaded before you reach it, from your files and from online sources, and follows like one more page. Webtoons go on in the same strip, and you can go back the same way. "Continue to the next chapter" in the display options turns it off.
 
 - **Tabs and windows:** right-click a book to open it in a new tab or window, or click it with the middle mouse button. **M** moves a window to your other screen.
 - **Reading stats:** your time and pages by day and month, and what you read most. They stay on your PC.

@@ -2,6 +2,7 @@
 
 mod bars;
 mod guide;
+mod join;
 mod stage;
 
 use super::{
@@ -36,12 +37,15 @@ const PANEL: f32 = 292.0;
 const LONGEST_PAGE: Duration = Duration::from_secs(120);
 const SHORTEST: Duration = Duration::from_secs(5);
 const SAVE_SITTING: Duration = Duration::from_secs(30);
+/// This many pages before the end, the next book is opened and its first pages are made.
+const NEAR: usize = 5;
 const SECOND: Duration = Duration::from_secs(1);
 
 pub enum Wish {
     Stay,
     Close,
-    Open(PathBuf),
+    /// Opens the book after this one, for `get_ready`.
+    Ahead(PathBuf),
     /// Something for the window around it.
     Do(Action),
 }
@@ -60,6 +64,14 @@ pub struct Input<'a> {
 enum Arrive {
     Start,
     End,
+}
+
+/// Whether the next book was asked for.
+#[derive(Clone, Copy, PartialEq)]
+enum Asked {
+    No,
+    Waiting,
+    Failed,
 }
 
 /// The book to read after this one.
@@ -129,6 +141,19 @@ pub struct Reader {
     /// The stick has turned a page and is still held to the side.
     flicked: bool,
     auto: bool,
+    /// Since when the end of a strip is in the window.
+    bottom: Option<f64>,
+    /// The next book, ready to be read on into, and the one just read.
+    ahead: Option<Box<Reader>>,
+    behind: Option<Box<Reader>>,
+    asked: Asked,
+    /// The next book follows as soon as it is there.
+    leaving: bool,
+    /// It has no layout of its own, so it takes that of the book before it.
+    follows: bool,
+    /// Left behind for good, but perhaps not stored yet.
+    done: Vec<Reader>,
+    /// The card at the end of the book is open.
     end: bool,
 }
 
@@ -195,6 +220,13 @@ impl Reader {
             lens_at: None,
             flicked: false,
             auto: false,
+            bottom: None,
+            ahead: None,
+            behind: None,
+            asked: Asked::No,
+            leaving: false,
+            follows: false,
+            done: Vec::new(),
             end: false,
             book,
         }
@@ -250,9 +282,16 @@ impl Reader {
         self.auto = false;
         // The time until it is shown again was not spent reading it.
         self.counted.1 = false;
+        for other in self.neighbours() {
+            other.rest();
+        }
     }
 
-    pub fn finish(self) {
+    pub fn finish(mut self) {
+        let others = [self.ahead.take(), self.behind.take()];
+        for other in others.into_iter().flatten() {
+            other.finish();
+        }
         self.loader.finish();
     }
 
@@ -314,6 +353,7 @@ impl Reader {
         self.count_time(ctx.input(|i| i.focused));
         self.used.clear();
         self.wants.clear();
+        self.meet_neighbours(&ctx, settings);
         let window = ui.max_rect();
         let mut wish = Wish::Stay;
         let mut actions = input.actions.to_vec();
@@ -342,7 +382,7 @@ impl Reader {
         {
             wish = new;
         }
-        if let Some(new) = self.cards(ui, window) {
+        if let Some(new) = self.cards(ui, window, settings) {
             wish = new;
         }
         // The mouse takes the magnifier back from the controller as soon as it moves.
@@ -357,9 +397,22 @@ impl Reader {
         {
             self.magnifier(ui, stage, settings, at);
         }
+        if matches!(wish, Wish::Stay)
+            && let Some(path) = self.ask(settings)
+        {
+            wish = Wish::Ahead(path);
+        }
         self.remember(settings);
         self.let_go();
         self.loader.want(self.wants.clone());
+        for other in self.neighbours() {
+            other.let_go();
+            if other.used.is_empty() && other.wants.is_empty() {
+                other.loader.rest();
+            } else {
+                other.loader.want(other.wants.clone());
+            }
+        }
         wish
     }
 
@@ -463,7 +516,9 @@ impl Reader {
         }
         if self.end {
             match action {
-                Action::Next => return self.next.as_ref().map(|n| Wish::Open(n.path.clone())),
+                Action::Next if self.next.is_some() => {
+                    self.go_on(ctx, settings);
+                }
                 Action::Back
                 | Action::Left
                 | Action::Right
@@ -486,6 +541,9 @@ impl Reader {
             Action::Up | Action::Down => {
                 let down = action == Action::Down;
                 if layout == Layout::Strip || self.can_scroll(down, settings) {
+                    if down && self.bottom.is_some() {
+                        self.leave(ctx, settings);
+                    }
                     self.glide += if down { 140.0 } else { -140.0 };
                 } else {
                     self.step(down, view, ctx, settings);
@@ -511,6 +569,7 @@ impl Reader {
                 if layout == Layout::Strip {
                     // Its last window full, not the top of its last page.
                     self.within = 1.0;
+                    self.arrive = Some(Arrive::End);
                 }
             }
             Action::Shift if layout == Layout::Double => {
@@ -589,6 +648,8 @@ impl Reader {
 
     pub fn go(&mut self, page: usize) {
         self.page = page.min(self.book.len() - 1);
+        self.leaving = false;
+        self.bottom = None;
         self.within = 0.0;
         self.zoom = 1.0;
         self.glide = 0.0;
@@ -610,10 +671,12 @@ impl Reader {
 
     /// One spread on or back, or most of a window in a strip.
     fn step(&mut self, forward: bool, view: f32, ctx: &Context, settings: &Settings) {
+        if !forward {
+            self.leaving = false;
+        }
         if self.layout(settings) == Layout::Strip {
-            if forward && self.progress.finished {
-                self.end = true;
-                self.auto = false;
+            if forward && self.bottom.is_some() {
+                self.leave(ctx, settings);
             } else {
                 self.glide += view * if forward { 0.75 } else { -0.75 };
             }
@@ -631,18 +694,26 @@ impl Reader {
             here + 1
         } else {
             let Some(there) = here.checked_sub(1) else {
+                if settings.carry_on && self.turn(false, ctx, settings) {
+                    self.arrive = Some(Arrive::End);
+                    self.slide(false, ctx, settings);
+                }
                 return;
             };
             there
         };
         let Some(spread) = spreads.get(there) else {
-            self.end = true;
+            self.leave(ctx, settings);
             return;
         };
         self.go(spread.first);
         if !forward {
             self.arrive = Some(Arrive::End);
         }
+        self.slide(forward, ctx, settings);
+    }
+
+    fn slide(&mut self, forward: bool, ctx: &Context, settings: &Settings) {
         let side = if forward != self.backwards(settings) {
             1.0
         } else {
@@ -684,7 +755,8 @@ impl Reader {
             self.auto = false;
             self.glide = 0.0;
             if strip {
-                self.scroll_strip(-touch.drag_delta().y, stage, settings);
+                let by = -touch.drag_delta().y;
+                self.scroll_strip(by, stage, ctx, settings);
             } else {
                 self.scroll -= touch.drag_delta();
             }
@@ -731,7 +803,7 @@ impl Reader {
         if strip {
             if moved.y != 0.0 {
                 self.glide = 0.0;
-                self.scroll_strip(-moved.y, stage, settings);
+                self.scroll_strip(-moved.y, stage, ctx, settings);
             }
             return actions;
         }
@@ -782,7 +854,7 @@ impl Reader {
         self.glide = 0.0;
         if self.layout(settings) == Layout::Strip {
             self.auto = false;
-            self.scroll_strip(by.y * 2200.0, stage, settings);
+            self.scroll_strip(by.y * 2200.0, stage, ctx, settings);
             return None;
         }
         self.scroll += by * 1800.0;
@@ -802,7 +874,7 @@ impl Reader {
     }
 
     /// Moves a strip by this many points.
-    fn scroll_strip(&mut self, by: f32, stage: Rect, settings: &Settings) {
+    fn scroll_strip(&mut self, by: f32, stage: Rect, ctx: &Context, settings: &Settings) {
         let width = self.strip_width(stage, settings);
         let count = self.book.len();
         let height = |this: &Self, page: usize| {
@@ -811,15 +883,33 @@ impl Reader {
         };
         let mut page = self.page;
         let mut y = self.within * height(self, page) + by;
+        while y < 0.0 && page > 0 {
+            page -= 1;
+            y += height(self, page);
+        }
+        if y < 0.0 && by < 0.0 && self.joins(false, settings) && self.turn(false, ctx, settings) {
+            // Its end is where this one begins.
+            self.within = 1.0;
+            self.scroll_strip(y, stage, ctx, settings);
+            return;
+        }
+        // At the end, unless the next book goes on there.
+        let open = self.joins(true, settings) && self.arrive != Some(Arrive::End);
         // Not past the end: the last page stays at the bottom of the window.
         let mut below = -y;
         let mut last = page;
+        // The height of a page is a guess until it has been looked at.
+        let mut known = true;
         while below < stage.height() && last < count {
+            known &= last < self.measured
+                || self.sizes[last].is_some()
+                || self.failed.contains_key(&last);
             below += height(self, last);
             last += 1;
         }
-        let at_end = below <= stage.height();
-        if at_end {
+        // Rounding must not move it away from the end.
+        let at_end = last == count && below <= stage.height() + 0.5;
+        if at_end && !open {
             y -= stage.height() - below;
             self.glide = 0.0;
         }
@@ -831,11 +921,26 @@ impl Reader {
             y -= height(self, page);
             page += 1;
         }
+        let over = y - height(self, page);
+        if over >= 0.0 && open && self.turn(true, ctx, settings) {
+            self.scroll_strip(over, stage, ctx, settings);
+            return;
+        }
         let y = y.max(0.0);
         self.within = y / height(self, page);
         self.page = page;
-        if at_end {
+        if at_end && known {
             self.finished();
+        }
+        if at_end && known && !open {
+            self.bottom = self.bottom.or(Some(ctx.input(|i| i.time)));
+            if by > 0.0 && self.asked == Asked::Failed {
+                // Another try, as scrolling on is all one would do here.
+                self.leave(ctx, settings);
+            }
+        } else {
+            self.bottom = None;
+            self.leaving = false;
         }
     }
 
