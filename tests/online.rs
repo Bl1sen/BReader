@@ -2,9 +2,10 @@
 
 use anyhow::{Result, bail};
 use manga_reader::{
+    about::About,
     library::{Library, ONLINE},
-    online::{Answers, List, Manga, Online, Series},
-    store::{Progress, Store},
+    online::{self, Answers, List, Manga, Online, Series},
+    store::{Looked, Progress, Store},
 };
 use serde_json::{Value, json};
 use std::{
@@ -162,6 +163,28 @@ fn online_series_stand_in_the_library() {
     assert_eq!(library.going[0].id, ids[1]);
     assert_eq!(library.going[0].cover, series.cover_id());
     assert_eq!(library.find(&ids[1]).unwrap().1, 1);
+
+    // The cover from AniList comes first, unless it is not wanted.
+    let about = About {
+        cover: "https://b.test/2.jpg".into(),
+        ..Default::default()
+    };
+    let mut looked = Looked {
+        title: "Some manga".into(),
+        about: Some(about),
+        ..Default::default()
+    };
+    let mut covers = |cover| {
+        looked.cover = cover;
+        store.save_looked(&series.id(), &looked).unwrap();
+        let cover = Library::load(&store).unwrap().series[0].cover();
+        online::choices(&cover)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let theirs = online::icon_id("https://b.test/2.jpg");
+    assert_eq!(covers(None), [theirs, series.cover_id()]);
+    assert_eq!(covers(Some(false)), [series.cover_id()]);
 
     store.remove_online(&series.id()).unwrap();
     let library = Library::load(&store).unwrap();

@@ -123,6 +123,11 @@ pub fn page(book: &Book, page: usize) -> Result<Vec<u8>> {
     jpeg(&picture, area, PAGE)
 }
 
+/// Whether a width, for a height of 1, is about that of a cover. Some sites show a banner instead.
+pub fn is_shape(ratio: f32) -> bool {
+    (0.55..=0.85).contains(&ratio)
+}
+
 /// A cover from the internet, as it is kept.
 pub fn shrunk(picture: &Picture) -> Result<Vec<u8>> {
     jpeg(picture, Area::all(picture), COVER)
