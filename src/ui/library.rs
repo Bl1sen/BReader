@@ -6,7 +6,7 @@ use super::{
     chapters,
     controls::{Action, Kind, input, shown},
     details::{self, Do, Matcher},
-    everywhere, finder, icons, online,
+    everywhere, finder, history, icons, online,
     pane::{self, Place},
     pictures::{Pictures, What},
     profiles, queue,
@@ -96,6 +96,8 @@ pub struct Page {
     side: bool,
     /// The statistics are open.
     pub stats: Option<Stats>,
+    /// The history is open.
+    pub history: Option<history::History>,
     span: Span,
     /// The page with what is missing or there twice is open.
     finder: bool,
@@ -289,6 +291,7 @@ impl Page {
             stats: None,
             span: Span::default(),
             finder: false,
+            history: None,
             downloading: false,
             downloads: Vec::new(),
             edit: None,
@@ -394,6 +397,15 @@ impl Page {
             } else if let Some(stats) = &self.stats {
                 let top = EDGE + BAR + 18.0;
                 stats::show(ui, stats, library, &mut self.span, width, top);
+            } else if let Some(history) = &self.history {
+                let size = (width, EDGE + BAR + 18.0);
+                match history::show(ui, history, &mut self.pictures, size) {
+                    Some(history::Choice::Open(id, place)) => wish = Wish::open(&id, place),
+                    Some(history::Choice::Forget(id)) => {
+                        wish = Wish::ask(pane::Wish::Forget(id));
+                    }
+                    None => {}
+                }
             } else if self.downloading {
                 let size = (width, EDGE + BAR + 18.0);
                 let items = &self.downloads;
@@ -489,6 +501,7 @@ impl Page {
         (self.series, self.stats, self.edit, self.matcher) = (None, None, None, None);
         self.finder = false;
         self.downloading = false;
+        self.history = None;
     }
 
     fn enter(&mut self, series: &Series) {
@@ -533,6 +546,8 @@ impl Page {
             Some("Missing and duplicates")
         } else if self.downloading {
             Some("Downloads")
+        } else if self.history.is_some() {
+            Some("History")
         } else if let Some(edit) = &self.edit {
             Some(if edit.at.is_some() {
                 "Change category"
@@ -647,7 +662,11 @@ impl Page {
             let fits = on_shelf(shelf, categories);
             library.series.iter().filter(|s| fits(s)).count()
         };
-        let away = self.stats.is_some() || self.online.is_open() || self.finder;
+        let away = self.stats.is_some()
+            || self.online.is_open()
+            || self.finder
+            || self.downloading
+            || self.history.is_some();
         let now = (!away).then_some(self.shelf);
         ScrollArea::vertical()
             .max_height(ui.available_height() - foot)
@@ -695,6 +714,13 @@ impl Page {
                     self.online.close();
                     self.home();
                     *wish = Wish::ask(pane::Wish::Stats);
+                }
+                let on = self.history.is_some() && !self.online.is_open();
+                if Row::new(icons::AGAIN, "History").on(on).show(ui).clicked() {
+                    self.side = false;
+                    self.online.close();
+                    self.home();
+                    *wish = Wish::ask(pane::Wish::History);
                 }
                 let on = self.finder && !self.online.is_open();
                 let mut row = Row::new(icons::MISSING, "Missing and duplicates").on(on);

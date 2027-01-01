@@ -60,6 +60,10 @@ pub enum Wish {
     Status(Vec<String>, Option<Status>),
     /// A new note on a series, by key.
     Note(String, String),
+    /// Opens the history.
+    History,
+    /// Takes a book out of the history.
+    Forget(String),
     Mark(Vec<Volume>, bool),
     /// Puts an online series into the library, or stores what is new about it.
     Follow(Box<Series>),

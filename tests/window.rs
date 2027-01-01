@@ -3293,6 +3293,52 @@ fn covers_count_unread_chapters() {
     assert_eq!(said(&window), None);
 }
 
+/// What was opened is listed by day, and can be taken out of the list.
+#[test]
+fn the_history_lists_what_was_read() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let database = folder.path().join("reader.db");
+    {
+        let store = Store::open(&database).unwrap();
+        let progress = breader::store::Progress {
+            title: "Old Book, Chapter 3".into(),
+            page: 4,
+            pages: 20,
+            ..Default::default()
+        };
+        store.save_progress(r"D:\Manga\old.cbz", &progress).unwrap();
+    }
+    let root = small_library(folder.path());
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    window.run_steps(3);
+    until(&mut window, "the sidebar", |w| {
+        w.query_by_role_and_label(Role::Button, "History").is_some()
+    });
+    window
+        .get_by_role_and_label(Role::Button, "History")
+        .click();
+    window.run_steps(6);
+    picture(&mut window, "history");
+    assert!(window.query_by_label("Today").is_some());
+    let by = egui_kittest::kittest::By::new()
+        .role(Role::ListItem)
+        .label("Old Book, Chapter 3");
+    let said = window
+        .query_all(by)
+        .next()
+        .and_then(|n| n.accesskit_node().description());
+    assert!(said.is_some_and(|s| s.starts_with("Page 5 of 20")));
+    window
+        .get_by_role_and_label(Role::Button, "Remove Old Book, Chapter 3 from the history")
+        .click();
+    window.run_steps(6);
+    until(&mut window, "an empty history", |w| {
+        w.query_by_label("Nothing read yet.").is_some()
+    });
+}
+
 /// Selects everything.
 fn select_all(window: &mut Harness<'_, App>) {
     window.key_press_modifiers(Modifiers::COMMAND, Key::A);

@@ -58,6 +58,17 @@ pub enum Sort {
     Random,
 }
 
+/// A book in the history.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seen {
+    pub id: String,
+    pub progress: Progress,
+    /// "2027-01-05", here.
+    pub day: String,
+    /// "14:05", here.
+    pub time: String,
+}
+
 /// What you mean to do with a series, when it is not what its progress says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Status {
@@ -515,6 +526,12 @@ impl Store {
         }
         ratings_table(&change)?;
         marks_table(&change)?;
+        change.execute_batch(
+            "CREATE TABLE IF NOT EXISTS forgotten(
+                 id TEXT PRIMARY KEY COLLATE NOCASE,
+                 read_at INTEGER NOT NULL
+             ) WITHOUT ROWID;",
+        )?;
         downloads_table(&change)?;
         translator_column(&change)?;
         change.pragma_update(None, "user_version", VERSION)?;
@@ -1211,6 +1228,60 @@ impl Store {
     }
 
     /// The books read last, newest first.
+    /// The books opened last, newest first, without those taken out of the history since.
+    pub fn history(&self, most: usize) -> Result<Vec<Seen>> {
+        let mut query = self.db.prepare_cached(
+            "SELECT b.id, b.progress,
+                    strftime('%Y-%m-%d', b.read_at / 1000, 'unixepoch', 'localtime'),
+                    strftime('%H:%M', b.read_at / 1000, 'unixepoch', 'localtime')
+             FROM books b
+             WHERE b.read_at > 0 AND NOT EXISTS (
+                 SELECT 1 FROM forgotten f WHERE f.id = b.id AND f.read_at >= b.read_at
+             )
+             ORDER BY b.read_at DESC LIMIT ?1",
+        )?;
+        let rows = query.query_map([most as i64], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get(2)?,
+                r.get(3)?,
+            ))
+        })?;
+        let mut found = Vec::new();
+        for row in rows {
+            let (id, text, day, time) = row?;
+            if let Ok(progress) = serde_json::from_str(&text) {
+                found.push(Seen {
+                    id,
+                    progress,
+                    day,
+                    time,
+                });
+            }
+        }
+        Ok(found)
+    }
+
+    /// Takes a book out of the history until it is read again. Its place in it stays.
+    pub fn forget_history(&self, id: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO forgotten
+             SELECT id, read_at FROM books WHERE id = ?1",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// Today and yesterday, as `Seen::day` writes them.
+    pub fn today(&self) -> Result<(String, String)> {
+        Ok(self.db.query_row(
+            "SELECT date('now', 'localtime'), date('now', 'localtime', '-1 day')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
     pub fn recent(&self, most: usize) -> Result<Vec<(String, Progress)>> {
         let mut query = self.db.prepare_cached(
             "SELECT id, progress FROM books WHERE read_at > 0 ORDER BY read_at DESC LIMIT ?1",
@@ -1453,6 +1524,52 @@ mod tests {
         assert_eq!(store.ratings().unwrap()[r"d:\manga\a"].halves(), 2);
         store.rate(&[r"D:\manga\a"], None).unwrap();
         assert_eq!(store.ratings().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn history_is_newest_first_and_forgets_only_what_was_read_then() {
+        let store = Store::in_memory();
+        let read = |id: &str, title: &str, at: i64| {
+            let progress = Progress {
+                title: title.into(),
+                page: 2,
+                pages: 9,
+                ..Default::default()
+            };
+            store.save_progress(id, &progress).unwrap();
+            store
+                .db
+                .execute(
+                    "UPDATE books SET read_at = ?2 WHERE id = ?1",
+                    params![id, at],
+                )
+                .unwrap();
+        };
+        // Midday in the middle of 2026, so that no time zone moves it to another day.
+        let day = 1_782_000_000_000;
+        read("a", "A, Chapter 1", day);
+        read("b", "B, Chapter 7", day + 60_000);
+        read("c", "C", day - 86_400_000);
+        let ids = |store: &Store| -> Vec<String> {
+            store
+                .history(10)
+                .unwrap()
+                .into_iter()
+                .map(|h| h.id)
+                .collect()
+        };
+        assert_eq!(ids(&store), ["b", "a", "c"]);
+        let all = store.history(10).unwrap();
+        assert_eq!(all[0].progress.title, "B, Chapter 7");
+        assert_eq!(all[0].day, all[1].day);
+        assert_ne!(all[1].day, all[2].day);
+        assert_eq!(store.history(1).unwrap().len(), 1);
+
+        store.forget_history("a").unwrap();
+        assert_eq!(ids(&store), ["b", "c"]);
+        // Read again, it is back.
+        read("a", "A, Chapter 1", day + 120_000);
+        assert_eq!(ids(&store), ["a", "b", "c"]);
     }
 
     #[test]

@@ -7,6 +7,7 @@ mod details;
 mod everywhere;
 mod finder;
 mod graphics;
+mod history;
 mod home;
 mod icons;
 mod import;
@@ -954,6 +955,16 @@ impl App {
                 }
                 self.reload();
             }
+            Wish::Forget(id) => {
+                if let Err(error) = self.store.forget_history(&id) {
+                    self.say(window, format!("That could not be saved: {error:#}"));
+                }
+                self.show_history(window);
+            }
+            Wish::History => {
+                self.save_all(true);
+                self.show_history(window);
+            }
             Wish::Stats => {
                 self.save_all(true);
                 match self.store.stats() {
@@ -969,6 +980,22 @@ impl App {
             }
         }
         ctx.request_repaint();
+    }
+
+    /// Reads the history again, for the library of this window.
+    fn show_history(&mut self, window: egui::ViewportId) {
+        let read = self
+            .store
+            .history(history::MOST)
+            .and_then(|seen| Ok((seen, self.store.today()?)));
+        match read {
+            Ok((seen, today)) => {
+                if let Some(pane) = self.panes.iter_mut().find(|p| p.id == window) {
+                    pane.page.history = Some(history::History { seen, today });
+                }
+            }
+            Err(error) => self.say(window, format!("The history could not be read: {error:#}")),
+        }
     }
 
     /// Stores an online series in the library, and in the open profile. Returns whether it was there.
