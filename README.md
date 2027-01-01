@@ -21,6 +21,7 @@ It opens folders of pictures, CBZ, CBR, 7z, PDF and EPUB, and never changes your
 - **Details of each series:** authors, genres, a description and more, read from your files (ComicInfo.xml and EPUB) and looked up at [AniList](https://anilist.co). Only the titles of your series are sent, one every few seconds. "Look up details" in the settings turns it off. AniList's cover stands in where the first page is not one. Series from online sources use its cover too, and you can change back to the source's on their page.
 - **Search and categories:** `genre:comedy -is:finished year:1990-2005 author:"Some Name"`, with small typing mistakes forgiven. Any search can be saved as a category that fills itself, and a right-click puts a series into one by hand.
 - **Missing and duplicates:** gaps in your volumes and chapters, and books that are there twice. It never deletes anything.
+- **Updates itself:** new versions are downloaded in the background and used from the next start. "Updates" in the settings turns this off.
 - **Your own buttons** for keyboard, mouse and Xbox controller. The library works with a controller too.
 
 The gear at the top right, or **Ctrl+,**, opens all settings: reading, look, library folders, online sources and shortcuts. **K** goes straight to the shortcuts.
@@ -32,6 +33,12 @@ Some sites check your browser first (Cloudflare). Then a small window opens, you
 Online sources have some limits so far: extensions that run a hidden web view do not work, and there are no search filters or downloads for later.
 
 Keep the `runner` folder next to `manga-reader.exe`. It runs the extensions. Extensions are programs made by other people, so only add stores you trust.
+
+## Getting it
+
+Download `Manga-Reader.zip` from [the newest release](https://github.com/Bl1sen/Manga-Reader-Downloads/releases/latest), unzip all of it, and start `manga-reader.exe`. Keep it in a folder of your own, not in `C:\Program Files`, where the app may not change its own files.
+
+Every change on `main` becomes a release there, made by `.github/workflows/windows.yml` with the secret `DOWNLOADS_TOKEN`: a fine-grained key that may write the contents of that repository only. Publishing fails once the key has expired, until a new one is stored.
 
 ## Building
 
@@ -75,6 +82,7 @@ Older versions kept everything in `%LOCALAPPDATA%\Manga Reader`. It moves when y
 | `src/covers.rs` | Making and keeping covers |
 | `src/home.rs` | The folder everything is saved in, and moving it |
 | `src/store.rs` | Settings, progress and what is in the library |
+| `src/update.rs` | Getting new versions, and putting them in place at the next start |
 | `src/ui` | The windows. `pane.rs` is one window with its tabs, `settings.rs` the settings page, `controls.rs` the shortcuts, and `pad.rs` the controller |
 
 RAR files are read with [UnRAR](https://www.rarlab.com/rar_add.htm), whose licence does not allow using its code to make a RAR-compatible archiver.

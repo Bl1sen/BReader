@@ -13,6 +13,7 @@ use manga_reader::{
     },
     store::{Layout, Looked, Settings, Store},
     ui::{App, Button, Program},
+    update::Updater,
 };
 use std::{
     path::{Path, PathBuf},
@@ -1645,6 +1646,78 @@ fn settings_open_over_a_book_and_with_a_controller() {
     picture(&mut window, "settings stores");
 }
 
+/// A release as GitHub would hand it out.
+fn release(build: u64) -> (serde_json::Value, Vec<u8>) {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for name in ["manga-reader.exe", "runner/lib/new.jar"] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(name.as_bytes()).unwrap();
+    }
+    let zip = zip.finish().unwrap().into_inner();
+    let sum: String = Sha256::digest(&zip)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let version = format!("0.1.{build}");
+    let note = serde_json::json!({
+        "build": build, "version": version, "file": "Manga.Reader.zip", "sha256": sum,
+    });
+    (note, zip)
+}
+
+#[test]
+fn a_new_version_is_fetched_by_itself() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let program = folder.path().join("app");
+    std::fs::create_dir(&program).unwrap();
+    let (note, zip) = release(8);
+    let updater = Updater::new(
+        7,
+        program.clone(),
+        "a/b".into(),
+        Box::new(move |address| {
+            let bytes = match address {
+                "https://github.com/a/b/releases/latest/download/latest.json" => {
+                    note.to_string().into_bytes()
+                }
+                "https://github.com/a/b/releases/download/v0.1.8/Manga.Reader.zip" => zip.clone(),
+                _ => anyhow::bail!("unexpected: {address}"),
+            };
+            let size = bytes.len() as u64;
+            Ok((Box::new(std::io::Cursor::new(bytes)), Some(size)))
+        }),
+    );
+    let mut updater = Some(updater);
+    let database = folder.path().join("reader.db");
+    let mut window = Harness::builder()
+        .with_size(SIZE)
+        .with_step_dt(0.05)
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(move |cc| {
+            let online = offline(database.with_file_name("online"));
+            App::with(cc, &database, None, online).updating(updater.take().unwrap())
+        });
+    press(&mut window, Modifiers::COMMAND, Key::Comma);
+    window.get_by_role_and_label(Role::Tab, "Updates").click();
+    until(&mut window, "the new version", |w| {
+        w.query_by_label("Restart now").is_some()
+    });
+    window.run_steps(4);
+    picture(&mut window, "settings updates");
+    assert!(program.join("manga-reader-update/ready.json").exists());
+    window
+        .get_by_role_and_label(Role::Switch, "Update by itself")
+        .click();
+    window.run_steps(4);
+    let store = Store::open(&folder.path().join("reader.db")).unwrap();
+    assert!(!store.settings().unwrap().auto_update);
+}
+
 #[test]
 fn settings_fit_a_small_window() {
     let _one = one_at_a_time();
@@ -1654,7 +1727,14 @@ fn settings_fit_a_small_window() {
     window
         .get_by_role_and_label(Role::Button, "Settings")
         .click();
-    for section in ["Reading", "Look", "Library", "Online", "Shortcuts"] {
+    for section in [
+        "Reading",
+        "Look",
+        "Library",
+        "Online",
+        "Updates",
+        "Shortcuts",
+    ] {
         window.run_steps(4);
         let tab = window.get_by_role_and_label(Role::RadioButton, section);
         assert!(tab.rect().left() >= 0.0 && tab.rect().right() <= 720.0);

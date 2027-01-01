@@ -17,6 +17,7 @@ pub mod search;
 pub mod shelf;
 pub mod store;
 pub mod ui;
+pub mod update;
 
 use anyhow::Result;
 

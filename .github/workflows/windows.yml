@@ -12,6 +12,10 @@ concurrency:
   group: windows-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Everyone can read this one, so that the app gets its new versions without signing in.
+  DOWNLOADS: Bl1sen/Manga-Reader-Downloads
+
 jobs:
   build:
     runs-on: windows-latest
@@ -35,6 +39,17 @@ jobs:
       - run: cargo test --locked --release --no-fail-fast
         env:
           MANGA_NEEDS_RUNNER: 1
+      # Builds of pull requests have no number, and do not update themselves.
+      - name: Number this version
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          base=$(sed -n 's/^version = "\(.*\)\..*"$/\1/p' Cargo.toml | head -n 1)
+          {
+            echo "VERSION=$base.$GITHUB_RUN_NUMBER"
+            echo "MANGA_BUILD=$GITHUB_RUN_NUMBER"
+            echo "MANGA_DOWNLOADS=$DOWNLOADS"
+          } >> "$GITHUB_ENV"
       - run: cargo build --locked --release
       # Java comes along, cut down to what extensions use, so that nobody has to install it.
       - name: Put the download together
@@ -65,3 +80,26 @@ jobs:
         with:
           name: Manga Reader
           path: dist
+      # The app looks for latest.json, and compares "build" with its own number.
+      - name: Publish this version
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.DOWNLOADS_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::The secret DOWNLOADS_TOKEN is missing, so this version cannot be published."
+            exit 1
+          fi
+          if gh release view "v$VERSION" -R "$DOWNLOADS" > /dev/null 2>&1; then
+            echo "Version $VERSION is published already."
+            exit 0
+          fi
+          file=Manga-Reader.zip
+          (cd dist && 7z a -tzip -mx=7 "../$file" . > /dev/null)
+          sum=$(sha256sum "$file" | cut -d ' ' -f 1)
+          printf '{"build":%s,"version":"%s","file":"%s","sha256":"%s"}\n' \
+            "$MANGA_BUILD" "$VERSION" "$file" "$sum" | tee latest.json
+          notes="Download $file, unzip all of it, and start manga-reader.exe. Later versions arrive by themselves."
+          gh release create "v$VERSION" "$file" latest.json -R "$DOWNLOADS" \
+            --title "Manga Reader $VERSION" --notes "$notes" --latest
