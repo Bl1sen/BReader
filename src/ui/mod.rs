@@ -98,6 +98,8 @@ struct Opened {
 struct Opening {
     window: ViewportId,
     place: Place,
+    /// The book before it, for `Place::Ahead`.
+    after: Option<String>,
     result: Receiver<Result<Opened>>,
 }
 
@@ -225,6 +227,11 @@ impl App {
         self.panes[0].reader().map(|r| (r.page(), r.is_shown()))
     }
 
+    /// For tests: the book being read.
+    pub fn title(&self) -> Option<&str> {
+        self.panes[0].reader().map(|r| r.book.title.as_str())
+    }
+
     /// For tests: the panel being read, counted from 0, and how many there are on these pages.
     pub fn panel(&self) -> Option<(usize, usize)> {
         self.panes[0].reader().map(Reader::panel)
@@ -277,6 +284,10 @@ impl App {
     }
 
     fn open(&mut self, path: PathBuf, place: Place, window: ViewportId, ctx: &Context) {
+        let after = (place == Place::Ahead)
+            .then(|| self.panes.iter().find(|p| p.id == window)?.reader())
+            .flatten()
+            .map(|reader| reader.book.id.clone());
         let (send, result) = channel();
         let ctx = ctx.clone();
         let id = path.to_string_lossy().into_owned();
@@ -301,14 +312,15 @@ impl App {
             let _ = send.send(opened);
             ctx.request_repaint();
         });
-        if place != Place::Behind {
+        if !matches!(place, Place::Behind | Place::Ahead) {
             // Only the last one chosen, after several clicks.
             self.opening
-                .retain(|o| o.window != window || o.place == Place::Behind);
+                .retain(|o| o.window != window || matches!(o.place, Place::Behind | Place::Ahead));
         }
         self.opening.push(Opening {
             window,
             place,
+            after,
             result,
         });
     }
@@ -391,12 +403,21 @@ impl App {
                     continue;
                 }
                 Ok(Ok(opened)) => {
-                    let Opening { window, place, .. } = self.opening.remove(at);
-                    self.start(opened, place, window, ctx);
+                    let Opening {
+                        window,
+                        place,
+                        after,
+                        ..
+                    } = self.opening.remove(at);
+                    self.start(opened, place, after.as_deref(), window, ctx);
                 }
                 Ok(Err(error)) => {
-                    let window = self.opening.remove(at).window;
-                    self.say(window, format!("{error:#}"));
+                    let Opening { window, after, .. } = self.opening.remove(at);
+                    let before = after.as_deref().and_then(|id| self.waiting(id));
+                    // Nobody has to know before the end is reached.
+                    if after.is_none() || before.is_some_and(Reader::stay) {
+                        self.say(window, format!("{error:#}"));
+                    }
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.opening.remove(at);
@@ -476,7 +497,20 @@ impl App {
         self.updates = Some(updates);
     }
 
-    fn start(&mut self, mut opened: Opened, place: Place, window: ViewportId, ctx: &Context) {
+    /// The open book of this name that waits for the one after it.
+    fn waiting(&mut self, id: &str) -> Option<&mut Reader> {
+        let mut tabs = self.panes.iter_mut().flat_map(|p| &mut p.tabs);
+        tabs.find_map(|reader| reader.waiting(id))
+    }
+
+    fn start(
+        &mut self,
+        mut opened: Opened,
+        place: Place,
+        after: Option<&str>,
+        window: ViewportId,
+        ctx: &Context,
+    ) {
         if let Some((series, at)) = self.library.find(&opened.book.id) {
             let label = &series.volumes[at].label;
             if *label != series.title {
@@ -494,7 +528,7 @@ impl App {
         let mut at = self.panes.iter().position(|p| p.id == window).unwrap_or(0);
         if place == Place::Window {
             at = self.add_window(ctx);
-        } else if place != Place::Instead
+        } else if place != Place::Ahead
             && let Some(tab) = self.panes[at].tabs.iter().position(|r| r.book.id == id)
         {
             let start = opened.book.start;
@@ -511,8 +545,14 @@ impl App {
             None
         });
         let reader = Reader::new(opened.book, opened.next, progress.unwrap_or_default(), ctx);
-        if let Some(mut old) = self.panes[at].add(reader, place) {
-            self.save(&mut old, true, window);
+        if let Some(after) = after {
+            let settings = self.settings.clone();
+            // Unless it was closed in the meantime.
+            if let Some(before) = self.waiting(after) {
+                before.get_ready(reader, &settings);
+            }
+        } else {
+            self.panes[at].add(reader, place);
         }
     }
 
@@ -539,6 +579,10 @@ impl App {
     }
 
     fn save(&mut self, reader: &mut Reader, now: bool, window: ViewportId) {
+        reader.each(&mut |reader| self.save_one(reader, now, window));
+    }
+
+    fn save_one(&mut self, reader: &mut Reader, now: bool, window: ViewportId) {
         let after = if now { Duration::ZERO } else { SAVE_AFTER };
         if let Some(progress) = reader.unsaved(after)
             && let Err(error) = self.store.save_progress(&reader.book.id, &progress)
@@ -688,16 +732,16 @@ impl App {
 
     fn show_pane(&mut self, at: usize, ui: &mut Ui, pads: &Pads) -> Vec<Wish> {
         let window = self.panes[at].id;
-        let shown = Shown {
-            library: &self.library,
-            settings: &mut self.settings,
-            recent: &self.recent,
-            busy: self.busy,
-            opening: self
-                .opening
-                .iter()
-                .any(|o| o.window == window && o.place != Place::Behind),
-        };
+        let shown =
+            Shown {
+                library: &self.library,
+                settings: &mut self.settings,
+                recent: &self.recent,
+                busy: self.busy,
+                opening: self.opening.iter().any(|o| {
+                    o.window == window && !matches!(o.place, Place::Behind | Place::Ahead)
+                }) || self.panes[at].reader().is_some_and(Reader::is_leaving),
+            };
         self.panes[at].show(ui, shown, pads)
     }
 }

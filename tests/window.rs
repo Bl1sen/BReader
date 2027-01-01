@@ -182,13 +182,127 @@ fn the_place_is_remembered_and_the_next_volume_follows() {
     until_page(&mut window, 1);
     window.key_press(Key::End);
     until_page(&mut window, 3);
+    // The first page of the next volume has been made by now, and is there at once.
+    settle(&mut window);
+    window.key_press(Key::Space);
+    window.run_steps(2);
+    assert_eq!(window.state().reading(), Some((0, true)));
+    assert_eq!(window.state().title(), Some("Volume 2"));
+    // Back is the last page again, and on from there the first.
+    window.key_press(Key::ArrowRight);
+    until_page(&mut window, 3);
+    assert_eq!(window.state().title(), Some("Volume 1"));
+    window.key_press(Key::ArrowLeft);
+    until_page(&mut window, 0);
+    assert_eq!(window.state().title(), Some("Volume 2"));
+    window.key_press(Key::End);
+    until_page(&mut window, 1);
+    // Nothing comes after the last one.
     window.key_press(Key::Space);
     window.run_steps(4);
     picture(&mut window, "end");
+    assert!(window.query_by_label("Read the next one").is_none());
+    assert!(window.query_by_label("Close book").is_some());
+}
+
+#[test]
+fn the_next_volume_can_wait_for_a_click() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let shelf = folder.path().join("shelf");
+    std::fs::create_dir(&shelf).unwrap();
+    let first = book(&shelf, "Volume 1", &[PAGE; 5]);
+    book(&shelf, "Volume 2", &[PAGE; 3]);
+    let mut window = window(folder.path(), Some(first), SIZE);
+    until_page(&mut window, 0);
+    window.key_press(Key::D);
+    window.run_steps(4);
+    picture(&mut window, "options");
+    window
+        .get_by_role_and_label(Role::Switch, "Continue to the next chapter")
+        .click();
+    window.run_steps(4);
+    window.key_press(Key::End);
+    until_page(&mut window, 3);
+    window.key_press(Key::Space);
+    window.run_steps(4);
+    assert_eq!(window.state().reading(), Some((3, true)));
     window.get_by_label("Read the next one").click();
     until_page(&mut window, 0);
+}
+
+/// Until what comes next has been made as well.
+fn settle(window: &mut Harness<'_, App>) {
+    for _ in 0..20 {
+        window.step();
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn scroll(window: &mut Harness<'_, App>, lines: f32) {
+    window.event(eframe::egui::Event::MouseWheel {
+        unit: eframe::egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, -lines),
+        phase: eframe::egui::TouchPhase::Move,
+        source: eframe::egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    window.run_steps(6);
+}
+
+#[test]
+fn a_webtoon_scrolls_on_into_the_next_chapter() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let shelf = folder.path().join("shelf");
+    std::fs::create_dir(&shelf).unwrap();
+    let first = book(&shelf, "Chapter 1", &[(400, 3000); 2]);
+    book(&shelf, "Chapter 2", &[(400, 3000); 3]);
+    book(&shelf, "Chapter 3", &[(400, 600), (400, 1500), (400, 1500)]);
+    let mut window = window(folder.path(), Some(first), SIZE);
+    until_page(&mut window, 0);
+    window.hover_at(pos2(600.0, 400.0));
+    window.key_press(Key::H);
+    window.run_steps(4);
+
+    // The next chapter goes on right below this one, without a stop.
     window.key_press(Key::End);
     until_page(&mut window, 1);
+    settle(&mut window);
+    scroll(&mut window, 10.0);
+    settle(&mut window);
+    let image = picture(&mut window, "strip join");
+    assert_eq!(window.state().title(), Some("Chapter 1"));
+    assert_eq!(page_at(&image, 600, 395), Some(1));
+    assert_eq!(page_at(&image, 600, 405), Some(0));
+    assert_eq!(page_at(&image, 600, 795), Some(0));
+    scroll(&mut window, 11.0);
+    until_page(&mut window, 0);
+    assert_eq!(window.state().title(), Some("Chapter 2"));
+    assert!(
+        window.query_by_label("Auto-scroll").is_none(),
+        "the controls stay hidden"
+    );
+    // And back up the same way.
+    scroll(&mut window, -11.0);
+    until_page(&mut window, 1);
+    assert_eq!(window.state().title(), Some("Chapter 1"));
+    assert_eq!(picture(&mut window, "strip back"), image);
+    // All of it in one go.
+    scroll(&mut window, 30.0);
+    until_page(&mut window, 0);
+    assert_eq!(window.state().title(), Some("Chapter 2"));
+
+    // Auto-scroll goes on by itself, and is still on in the next chapter.
+    window.key_press(Key::End);
+    until_page(&mut window, 2);
+    window.key_press(Key::S);
+    until(&mut window, "the next chapter", |w| {
+        w.state().title() == Some("Chapter 3")
+    });
+    until(&mut window, "its second page", |w| {
+        w.state().reading().is_some_and(|(page, _)| page == 1)
+    });
 }
 
 #[test]
@@ -375,10 +489,8 @@ fn a_library_shows_series_and_goes_on_reading() {
     until_page(&mut window, 0);
     window.key_press(Key::End);
     until_page(&mut window, 3);
-    window.key_press(Key::Space);
-    window.run_steps(4);
     // The next volume is known from the library.
-    window.get_by_label("Read the next one").click();
+    window.key_press(Key::Space);
     until_page(&mut window, 0);
     window.key_press(Key::Escape);
     window.run_steps(3);
@@ -999,14 +1111,23 @@ fn a_chapter_is_read_from_an_online_source() {
             .is_some_and(|(page, shown)| page > 0 && shown)
     });
     window.key_press(Key::Space);
+    until_page(&mut window, 0);
+    window.key_press(Key::End);
+    until(&mut window, "the last page", |w| {
+        w.state()
+            .reading()
+            .is_some_and(|(page, shown)| page > 0 && shown)
+    });
+    window.key_press(Key::Space);
     window.run_steps(4);
     picture(&mut window, "online-end");
     assert!(
         window
-            .query_by_label_contains("Chapter 3 is next")
+            .query_by_label_contains("That was the newest chapter")
             .is_some()
     );
-    press(&mut window, "Read the next one");
+    window.key_press(Key::Escape);
+    window.key_press(Key::Home);
     until_page(&mut window, 0);
     window.key_press(Key::Escape);
     window.run_steps(10);

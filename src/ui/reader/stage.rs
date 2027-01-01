@@ -1,6 +1,6 @@
 //! Placing pages on the screen, asking for them, and painting them.
 
-use super::{Arrive, Reader, guide};
+use super::{Arrive, Asked, NEAR, Reader, guide};
 use crate::{
     loader::{Job, PIECE, Shape},
     pairing::Spread,
@@ -71,18 +71,35 @@ impl Reader {
         let painter = ui.painter().with_clip_rect(stage);
         if self.layout(settings) == Layout::Strip {
             if self.auto {
-                if self.progress.finished {
-                    self.auto = false;
-                    self.end = true;
+                let by = settings.scroll_speed * 30.0 * step;
+                // Time to read what is in the window at the end.
+                let rest = stage.height() * 0.6 / (settings.scroll_speed * 30.0);
+                if self
+                    .bottom
+                    .is_none_or(|since| now - since < f64::from(rest))
+                {
+                    glide += by;
                 } else {
-                    glide += settings.scroll_speed * 30.0 * step;
-                    ui.ctx().request_repaint();
+                    self.leave(ui.ctx(), settings);
                 }
+                ui.ctx().request_repaint();
             }
+            self.scroll_strip(glide, stage, ui.ctx(), settings);
             self.arrive = None;
-            self.scroll_strip(glide, stage, settings);
             let placed = self.strip(stage, settings, ui.pixels_per_point());
             self.paint_all(ui, &painter, &placed, stage, settings, Vec2::ZERO, 1.0);
+            self.join_strips(ui, &painter, &placed, stage, settings);
+            if self.bottom.is_some()
+                && self.asked == Asked::Waiting
+                && settings.carry_on
+                && !self.leaving
+            {
+                let area = Rect::from_center_size(
+                    pos2(stage.center().x, stage.bottom() - 40.0),
+                    Vec2::splat(34.0),
+                );
+                Spinner::new().paint_at(ui, area);
+            }
         } else {
             self.scroll.y += glide;
             self.paint_spread(ui, &painter, stage, settings, now);
@@ -158,6 +175,91 @@ impl Reader {
                 }
             }
         }
+        if settings.carry_on {
+            let (near_end, near_start) = (self.is_near_end(), self.page < NEAR);
+            if let Some(next) = self.ahead.as_deref_mut().filter(|_| near_end) {
+                next.warm(true, ui, stage, settings);
+            }
+            if let Some(last) = self.behind.as_deref_mut().filter(|_| near_start) {
+                last.warm(false, ui, stage, settings);
+            }
+        }
+    }
+
+    /// Makes the first pages, or the last ones, while the book beside this one is read.
+    fn warm(&mut self, start: bool, ui: &Ui, stage: Rect, settings: &Settings) {
+        let scale = ui.pixels_per_point();
+        if self.layout(settings) == Layout::Strip {
+            let page = if start { 0 } else { self.book.len() - 1 };
+            let placed = self.strip_from(page, stage.top(), stage, settings, scale);
+            for Placed { page, rect } in placed {
+                self.prepare(page, rect, stage, settings, scale);
+            }
+            return;
+        }
+        let spreads = self.spreads(settings);
+        let near = if start {
+            &spreads[..spreads.len().min(2)]
+        } else {
+            &spreads[spreads.len() - 1..]
+        };
+        for &spread in near {
+            if settings.guided {
+                self.learn(spread);
+            }
+            for Placed { page, rect } in self.placed(spread, stage, settings, 1.0, scale) {
+                self.prepare(page, rect, stage, settings, scale);
+            }
+        }
+    }
+
+    /// Paints the next book below the last page of this one, and has the end of the one before
+    /// it ready above the first page.
+    fn join_strips(
+        &mut self,
+        ui: &Ui,
+        painter: &Painter,
+        placed: &[Placed],
+        stage: Rect,
+        settings: &Settings,
+    ) {
+        let scale = ui.pixels_per_point();
+        let (joined, near) = (self.joins(true, settings), self.is_near_end());
+        if joined && near {
+            let top = self.end_of(placed, stage);
+            if let Some(next) = self.ahead.as_deref_mut() {
+                let placed = next.strip_from(0, top, stage, settings, scale);
+                next.fitted = self.fitted;
+                next.paint_all(ui, painter, &placed, stage, settings, Vec2::ZERO, 1.0);
+                self.shown &= next.shown || top >= stage.bottom();
+            }
+        } else if near
+            && settings.carry_on
+            && let Some(next) = self.ahead.as_deref_mut()
+        {
+            next.warm(true, ui, stage, settings);
+        }
+        if self.joins(false, settings) && self.page < NEAR {
+            let first = placed.iter().find(|p| p.page == 0);
+            let bottom = first.map_or(stage.top(), |p| p.rect.top());
+            let bottom = bottom.max(stage.top() - stage.height() / 2.0);
+            if let Some(last) = self.behind.as_deref_mut() {
+                let page = last.book.len() - 1;
+                let height = last.strip_from(page, 0.0, stage, settings, scale)[0]
+                    .rect
+                    .height();
+                let placed = last.strip_from(page, bottom - height, stage, settings, scale);
+                last.fitted = self.fitted;
+                last.paint_all(ui, painter, &placed, stage, settings, Vec2::ZERO, 1.0);
+            }
+        }
+    }
+
+    /// Where the last page ends, or just below the window if that is further down.
+    fn end_of(&self, placed: &[Placed], stage: Rect) -> f32 {
+        let below = stage.bottom() + stage.height() / 2.0;
+        let last = placed.iter().find(|p| p.page + 1 == self.book.len());
+        last.map_or(below, |p| p.rect.bottom().min(below))
     }
 
     /// Sizes of the pages from left to right, and of all of them together.
@@ -233,6 +335,32 @@ impl Reader {
 
     /// The pages of a strip around the window, with some above and below to have them ready.
     fn strip(&self, stage: Rect, settings: &Settings, scale: f32) -> Vec<Placed> {
+        let width = (self.strip_width(stage, settings) * scale).round() / scale;
+        let part = self.part(self.page, settings);
+        let height = ((width * part.y / part.x).max(1.0) * scale).round() / scale;
+        let top = stage.top() - self.within * height;
+        let mut placed = self.strip_from(self.page, top, stage, settings, scale);
+        // A strip shorter than the window sits in its middle, if nothing else belongs there.
+        let alone = self.behind.is_none() && (self.next.is_none() || !settings.carry_on);
+        let bottom = placed.iter().map(|p| p.rect.bottom()).fold(top, f32::max);
+        if alone && self.page == 0 && bottom < stage.bottom() && placed.len() == self.book.len() {
+            let down = ((stage.bottom() - bottom) / 2.0 * scale).round() / scale;
+            for p in &mut placed {
+                p.rect = p.rect.translate(vec2(0.0, down));
+            }
+        }
+        placed
+    }
+
+    /// The same, with the top of page `from` at `top`.
+    fn strip_from(
+        &self,
+        from: usize,
+        top: f32,
+        stage: Rect,
+        settings: &Settings,
+        scale: f32,
+    ) -> Vec<Placed> {
         let whole = |points: f32| (points * scale).round() / scale;
         let width = whole(self.strip_width(stage, settings));
         let left = whole(stage.center().x - width / 2.0);
@@ -245,24 +373,17 @@ impl Reader {
             rect: Rect::from_min_size(pos2(left, top), vec2(width, height(page))),
         };
         let mut placed = Vec::new();
-        let first = whole(stage.top() - self.within * height(self.page));
+        let first = whole(top);
         let mut top = first;
-        for page in self.page..self.book.len() {
+        for page in from..self.book.len() {
             placed.push(at(page, top));
             top += height(page);
             if top > stage.bottom() + stage.height() * 1.5 {
                 break;
             }
         }
-        // A strip shorter than the window sits in its middle.
-        if self.page == 0 && top < stage.bottom() && placed.len() == self.book.len() {
-            let down = whole((stage.bottom() - top) / 2.0);
-            for p in &mut placed {
-                p.rect = p.rect.translate(vec2(0.0, down));
-            }
-        }
         let mut top = first;
-        for page in (0..self.page).rev() {
+        for page in (0..from).rev() {
             if top < stage.top() - stage.height() {
                 break;
             }
@@ -426,6 +547,12 @@ impl Reader {
             };
             self.placed(spread, stage, settings, self.zoom, scale)
         };
+        // What follows in the same strip is enlarged too.
+        let below = (self.joins(true, settings) && self.is_near_end()).then(|| {
+            let top = self.end_of(&placed, stage);
+            let next = self.ahead.as_deref();
+            next.map_or(Vec::new(), |n| n.strip_from(0, top, stage, settings, scale))
+        });
         let painter = ui.ctx().layer_painter(egui::LayerId::new(
             egui::Order::Tooltip,
             theme::id("magnifier"),
@@ -434,7 +561,9 @@ impl Reader {
         let lens = Rect::from_center_size(center, Vec2::splat(LENS * 2.0));
         painter.circle_filled(center, LENS, Color32::from_rgb(17, 18, 22));
         let tint = tint(settings, 1.0);
-        for Placed { page, rect } in placed {
+        let here = placed.into_iter().map(|p| (false, p));
+        let below = below.into_iter().flatten().map(|p| (true, p));
+        for (is_next, Placed { page, rect }) in here.chain(below) {
             // Larger around the pointer, so that what is under it stays under it.
             let larger = Rect::from_min_max(
                 center + (rect.min - center) * LENS_ZOOM,
@@ -443,8 +572,12 @@ impl Reader {
             if !larger.intersects(lens) {
                 continue;
             }
-            self.prepare(page, larger, lens, settings, scale);
-            for (texture, area) in self.ready(page, larger, settings, scale) {
+            let reader = match self.ahead.as_deref_mut() {
+                Some(next) if is_next => next,
+                _ => &mut *self,
+            };
+            reader.prepare(page, larger, lens, settings, scale);
+            for (texture, area) in reader.ready(page, larger, settings, scale) {
                 painter.add(cut(&ring, area, texture, tint));
             }
         }

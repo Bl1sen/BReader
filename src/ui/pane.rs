@@ -31,8 +31,8 @@ const STRIP: f32 = 46.0;
 pub enum Place {
     /// In a new tab, shown at once.
     Here,
-    /// Instead of the book being read.
-    Instead,
+    /// Out of sight, to be read on into from the book before it.
+    Ahead,
     /// In a new tab, for later.
     Behind,
     Window,
@@ -129,12 +129,9 @@ impl Pane {
     }
 
     /// Shows a book that has just been opened.
-    pub fn add(&mut self, mut reader: Reader, place: Place) -> Option<Reader> {
-        match (place, self.active) {
-            (Place::Instead, Some(at)) => {
-                return Some(std::mem::replace(&mut self.tabs[at], reader));
-            }
-            (Place::Behind, _) => {
+    pub fn add(&mut self, mut reader: Reader, place: Place) {
+        match place {
+            Place::Behind => {
                 self.toast
                     .say(format!("“{}” is open in a tab.", reader.book.title));
                 reader.rest();
@@ -145,7 +142,6 @@ impl Pane {
                 self.show_tab(Some(self.tabs.len() - 1));
             }
         }
-        None
     }
 
     pub fn show_tab(&mut self, tab: Option<usize>) {
@@ -460,7 +456,7 @@ impl Pane {
                     ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
                 }
             }
-            reader::Wish::Open(path) => wishes.push(Wish::Open(path, Place::Instead)),
+            reader::Wish::Ahead(path) => wishes.push(Wish::Open(path, Place::Ahead)),
             reader::Wish::Do(action) => {
                 self.general(action, &ctx, wishes);
             }
