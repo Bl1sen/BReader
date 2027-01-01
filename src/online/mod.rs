@@ -7,6 +7,7 @@ mod names;
 pub mod runner;
 pub mod shop;
 
+use crate::home::write_whole;
 use anyhow::{Context, Result, bail};
 pub use names::{chapter_id, cover_id, icon_id, is_online, is_picture, series_id, series_of};
 use runner::Runner;
@@ -15,7 +16,6 @@ use serde_json::{Value, json};
 use shop::{Extension, Shop};
 use std::{
     collections::HashSet,
-    io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -637,13 +637,4 @@ fn load(runner: &dyn Answers, file: &Path, key: &str) -> Result<Vec<Source>> {
         bail!("There is no source in this extension");
     }
     Ok(sources)
-}
-
-/// Never leaves half a file behind.
-fn write_whole(file: &Path, bytes: &[u8]) -> Result<()> {
-    let folder = file.parent().context("A file needs a folder")?;
-    let mut new = tempfile::NamedTempFile::new_in(folder)?;
-    new.write_all(bytes)?;
-    new.persist(file)?;
-    Ok(())
 }

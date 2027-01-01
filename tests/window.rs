@@ -3,8 +3,10 @@
 use eframe::egui::{Key, Modifiers, PointerButton, Vec2, accesskit::Role, pos2, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use manga_reader::{
+    home::Home,
     online::{Answers, Online, catalogue::Reply},
-    ui::{App, Button},
+    store::{Settings, Store},
+    ui::{App, Button, Program},
 };
 use std::{
     path::{Path, PathBuf},
@@ -41,7 +43,7 @@ fn offline(folder: PathBuf) -> Online {
         .asking(Box::new(|_| anyhow::bail!("offline")))
 }
 
-fn until(window: &mut Harness<'_, App>, what: &str, done: impl Fn(&Harness<'_, App>) -> bool) {
+fn until<S>(window: &mut Harness<'_, S>, what: &str, done: impl Fn(&Harness<'_, S>) -> bool) {
     let start = Instant::now();
     loop {
         window.step();
@@ -64,7 +66,7 @@ fn until_page(window: &mut Harness<'_, App>, page: usize) {
     window.run_steps(8);
 }
 
-fn picture(window: &mut Harness<'_, App>, name: &str) -> image::RgbaImage {
+fn picture<S>(window: &mut Harness<'_, S>, name: &str) -> image::RgbaImage {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("screens");
     std::fs::create_dir_all(&folder).unwrap();
     let image = window.render().unwrap();
@@ -1146,4 +1148,98 @@ fn series_are_described_sorted_into_categories_and_checked() {
     window.run_steps(4);
     assert!(!here(&window, "Adventure"));
     picture(&mut window, "details-none");
+}
+
+#[test]
+fn the_first_start_asks_for_a_folder_and_moves_everything_there() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let manga = folder.path().join("My manga");
+    std::fs::create_dir_all(manga.join("Series")).unwrap();
+    book(&manga.join("Series"), "Volume 1", &[PAGE; 3]);
+    let old = folder.path().join("old");
+    {
+        let mut store = Store::open(&old.join("manga-reader.db")).unwrap();
+        store.add_folder(&manga).unwrap();
+        // No titles are sent anywhere by a test.
+        let settings = Settings {
+            look_up: false,
+            ..Default::default()
+        };
+        store.save_settings(&settings).unwrap();
+    }
+    let home = Home::new(old.clone(), folder.path().join("Suggested"));
+    let start = || {
+        let home = home.clone();
+        Harness::builder()
+            .with_size(SIZE)
+            .with_step_dt(0.05)
+            .allow_missing_glyphs()
+            .wgpu()
+            .build_eframe(move |cc| Program::new(cc, home, None))
+    };
+    let press = |window: &mut Harness<'_, Program>, name: &str| {
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(2);
+    };
+    let until_library = |window: &mut Harness<'_, Program>| {
+        until(window, "the library", |w| {
+            w.state().app().is_some_and(|a| !a.is_busy())
+                && w.query_by_role_and_label(Role::Button, "Change save folder")
+                    .is_some()
+        });
+    };
+
+    let mut window = start();
+    window.run_steps(3);
+    assert!(window.state().app().is_none());
+    picture(&mut window, "first-start");
+    let chosen = folder.path().join("Chosen");
+    std::fs::create_dir(&chosen).unwrap();
+    window.state_mut().pick(&chosen);
+    window.run_steps(2);
+    press(&mut window, "Use this folder");
+    until_library(&mut window);
+    assert!(chosen.join("manga-reader.db").is_file());
+    assert!(!old.join("manga-reader.db").exists());
+    picture(&mut window, "save-folder");
+
+    // Later, from the library, while it is in use.
+    press(&mut window, "Change save folder");
+    until(&mut window, "the question", |w| {
+        w.query_by_role_and_label(Role::Button, "Go back").is_some()
+    });
+    picture(&mut window, "change-folder");
+    press(&mut window, "Go back");
+    until_library(&mut window);
+    press(&mut window, "Change save folder");
+    window.run_steps(2);
+    let other = folder.path().join("Other");
+    std::fs::create_dir(&other).unwrap();
+    window.state_mut().pick(&other);
+    window.run_steps(2);
+    press(&mut window, "Use this folder");
+    until_library(&mut window);
+    assert!(other.join("manga-reader.db").is_file());
+    assert!(!chosen.join("manga-reader.db").exists());
+    drop(window);
+
+    // It is not asked again, unless the folder is not there.
+    let mut window = start();
+    until_library(&mut window);
+    drop(window);
+    let away = folder.path().join("Away");
+    let start_time = Instant::now();
+    while std::fs::rename(&other, &away).is_err() {
+        // Windows waits until the last thread has closed its files.
+        assert!(start_time.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut window = start();
+    window.run_steps(3);
+    assert!(window.state().app().is_none());
+    picture(&mut window, "folder-missing");
+    std::fs::rename(&away, &other).unwrap();
+    press(&mut window, "Try again");
+    until_library(&mut window);
 }

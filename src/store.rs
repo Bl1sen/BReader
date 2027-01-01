@@ -824,16 +824,6 @@ impl Store {
     }
 }
 
-/// Where the app keeps its own file.
-pub fn usual_place() -> PathBuf {
-    let from = |name| std::env::var_os(name).map(PathBuf::from);
-    let base = from("LOCALAPPDATA")
-        .or_else(|| from("XDG_DATA_HOME"))
-        .or_else(|| from("HOME").map(|home| home.join(".local/share")))
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("Manga Reader").join("manga-reader.db")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

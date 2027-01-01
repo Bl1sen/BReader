@@ -5,6 +5,7 @@ mod controls;
 mod details;
 mod finder;
 mod graphics;
+mod home;
 mod icons;
 mod library;
 mod online;
@@ -21,6 +22,7 @@ mod theme;
 use crate::{
     book::{self, Book},
     covers::Covers,
+    home::{COVERS, ONLINE},
     library::{Ask, Librarian, Library},
     online::{Online, Series, series_of},
     scout::{self, Job, Scout},
@@ -32,6 +34,7 @@ use eframe::{
     egui::{self, Align2, Context, Rect, Ui, ViewportId, pos2, vec2},
 };
 pub use graphics::options;
+pub use home::Program;
 use library::lower;
 pub use pad::Button;
 use pad::Pad;
@@ -108,6 +111,8 @@ enum Picking {
 type Picked = (ViewportId, Picking, Receiver<Option<PathBuf>>);
 
 pub struct App {
+    /// Another folder is to be chosen, for which everything here has to be closed.
+    leaving: bool,
     store: Store,
     settings: Settings,
     saved_settings: Settings,
@@ -136,9 +141,9 @@ pub struct App {
 
 impl App {
     /// `database` is where progress is kept, and `first` a book to open at once.
-    pub fn new(cc: &CreationContext<'_>, database: &Path, first: Option<PathBuf>) -> Self {
-        let online = Online::new(database.with_file_name("online"));
-        Self::with(cc, database, first, online)
+    fn new(ctx: &Context, database: &Path, first: Option<PathBuf>) -> Self {
+        let online = Online::new(database.with_file_name(ONLINE));
+        Self::begin(ctx, database, first, online)
     }
 
     /// For tests, which have an internet of their own.
@@ -148,8 +153,11 @@ impl App {
         first: Option<PathBuf>,
         online: Online,
     ) -> Self {
+        Self::begin(&cc.egui_ctx, database, first, online)
+    }
+
+    fn begin(ctx: &Context, database: &Path, first: Option<PathBuf>, online: Online) -> Self {
         let online = Arc::new(online);
-        let ctx = &cc.egui_ctx;
         theme::install(ctx);
         std::thread::spawn(book::clear_leftovers);
         let mut toast = Toast::default();
@@ -163,7 +171,7 @@ impl App {
             toast.say(format!("{error:#}, so the usual ones are used."));
             Settings::default()
         });
-        let covers = database.with_file_name("covers.db");
+        let covers = database.with_file_name(COVERS);
         // Here first, so that the threads below find it ready.
         if let Err(error) = Covers::open(&covers) {
             toast.say(format!("Covers cannot be kept: {error:#}"));
@@ -184,6 +192,7 @@ impl App {
         );
         main.toast = toast;
         let mut app = Self {
+            leaving: false,
             // Known at once, or the start page would flash up before the library.
             library: Library::load(&store).unwrap_or_default(),
             librarian,
@@ -607,6 +616,7 @@ impl App {
                 }
                 self.reload();
             }
+            Wish::MoveHome => self.leaving = true,
             Wish::Scan => {
                 self.say(window, "Looking for new books.");
                 self.librarian.ask(Ask::Scan);

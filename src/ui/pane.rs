@@ -62,6 +62,8 @@ pub enum Wish {
     Look(String, Box<Looked>),
     /// Shows a file in its folder.
     Reveal(PathBuf),
+    /// Asks again where everything is saved.
+    MoveHome,
 }
 
 /// What every window shows.
