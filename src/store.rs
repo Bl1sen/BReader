@@ -1,6 +1,7 @@
 //! Settings and reading progress, in one SQLite file.
 
 use crate::{
+    about::About,
     book::Direction,
     online::{self, Chapter},
     pairing::Fixes,
@@ -11,12 +12,12 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     time::Duration,
 };
 
-const VERSION: i32 = 3;
+const VERSION: i32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Layout {
@@ -45,6 +46,17 @@ pub enum Sort {
     LastRead,
     Title,
     Added,
+}
+
+/// A shelf that fills itself with everything that fits its rule.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Category {
+    pub name: String,
+    /// In the language of `search`. An empty one fits nothing.
+    pub rule: String,
+    /// Keys of series put here by hand.
+    pub picked: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -76,6 +88,11 @@ pub struct Settings {
     pub language: String,
     /// Offers extensions for adults too.
     pub adult: bool,
+    /// Looks up details of series by their titles.
+    pub look_up: bool,
+    pub categories: Vec<Category>,
+    /// Gaps and duplicates that are not to be shown again.
+    pub hidden: BTreeSet<String>,
     /// Shortcuts that differ from the usual ones, as action and key names.
     pub keys: BTreeMap<String, String>,
     pub mouse: BTreeMap<String, String>,
@@ -103,6 +120,9 @@ impl Default for Settings {
             sort: Sort::LastRead,
             language: "en".into(),
             adult: false,
+            look_up: true,
+            categories: Vec::new(),
+            hidden: BTreeSet::new(),
             keys: BTreeMap::new(),
             mouse: BTreeMap::new(),
             pad: BTreeMap::new(),
@@ -127,10 +147,30 @@ pub struct Progress {
 }
 
 /// What opening a book tells about it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Details {
     pub pages: usize,
     pub accent: Option<[u8; 3]>,
+    /// In bytes, with everything in it.
+    pub size: u64,
+    pub about: Option<About>,
+}
+
+/// The result of looking up a series.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Looked {
+    /// The title it was looked up by.
+    pub title: String,
+    /// Nothing if no title was close enough, or if nothing is wanted.
+    pub about: Option<About>,
+    /// Chosen by hand, so it is not replaced by something else.
+    pub chosen: bool,
+    /// Whether to show the cover from there. Decided by itself if not set.
+    pub cover: Option<bool>,
+    /// In seconds since 1970.
+    #[serde(skip)]
+    pub at: i64,
 }
 
 /// A book in the library.
@@ -141,6 +181,7 @@ pub struct Volume {
     pub added_at: i64,
     pub pages: Option<usize>,
     pub accent: Option<[u8; 3]>,
+    pub size: Option<u64>,
     /// Why it cannot be opened.
     pub problem: Option<String>,
     pub progress: Option<Progress>,
@@ -152,6 +193,7 @@ pub struct Row {
     pub folder: i64,
     pub series: String,
     pub series_title: String,
+    pub about: Option<About>,
     pub volume: Volume,
 }
 
@@ -277,6 +319,17 @@ impl Store {
                      added_at INTEGER NOT NULL
                  ) WITHOUT ROWID;
                  CREATE INDEX chapters_in_order ON chapters(series, place);",
+            )?;
+        }
+        if version < 4 {
+            change.execute_batch(
+                "ALTER TABLE volumes ADD COLUMN size INTEGER;
+                 ALTER TABLE volumes ADD COLUMN about TEXT;
+                 CREATE TABLE looked(
+                     series TEXT PRIMARY KEY COLLATE NOCASE,
+                     value TEXT NOT NULL,
+                     at INTEGER NOT NULL
+                 ) WITHOUT ROWID;",
             )?;
         }
         change.pragma_update(None, "user_version", VERSION)?;
@@ -423,11 +476,18 @@ impl Store {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for (id, details) in all {
             match details {
-                Ok(Details { pages, accent }) => {
+                Ok(Details {
+                    pages,
+                    accent,
+                    size,
+                    about,
+                }) => {
+                    let about = about.as_ref().map(serde_json::to_string).transpose()?;
                     let accent = accent.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b]));
                     change.execute(
-                        "UPDATE volumes SET pages = ?2, accent = ?3, problem = NULL WHERE id = ?1",
-                        params![id, *pages as i64, accent],
+                        "UPDATE volumes SET pages = ?2, accent = ?3, size = ?4, about = ?5,
+                             problem = NULL WHERE id = ?1",
+                        params![id, *pages as i64, accent, *size as i64, about],
                     )?
                 }
                 Err(why) => change.execute(
@@ -444,16 +504,18 @@ impl Store {
     pub fn volumes(&self) -> Result<Vec<Row>> {
         let mut query = self.db.prepare_cached(
             "SELECT v.id, v.folder, v.series, v.series_title, v.label, v.added_at, v.pages,
-                    v.accent, v.problem, b.progress, coalesce(b.read_at, 0)
+                    v.accent, v.problem, b.progress, coalesce(b.read_at, 0), v.size, v.about
              FROM volumes v LEFT JOIN books b ON b.id = v.id",
         )?;
         let rows = query.query_map([], |r| {
             let accent: Option<u32> = r.get(7)?;
             let progress: Option<String> = r.get(9)?;
+            let about: Option<String> = r.get(12)?;
             Ok(Row {
                 folder: r.get(1)?,
                 series: r.get(2)?,
                 series_title: r.get(3)?,
+                about: about.and_then(|a| serde_json::from_str(&a).ok()),
                 volume: Volume {
                     id: r.get(0)?,
                     label: r.get(4)?,
@@ -463,6 +525,7 @@ impl Store {
                         let [_, r, g, b] = c.to_be_bytes();
                         [r, g, b]
                     }),
+                    size: r.get::<_, Option<i64>>(11)?.map(|n| n as u64),
                     problem: r.get(8)?,
                     progress: progress.and_then(|p| serde_json::from_str(&p).ok()),
                     read_at: r.get(10)?,
@@ -470,6 +533,51 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// What was looked up, by the keys of the series in small letters.
+    pub fn looked(&self) -> Result<HashMap<String, Looked>> {
+        let mut query = self
+            .db
+            .prepare_cached("SELECT series, value, at FROM looked")?;
+        let mut rows = query.query([])?;
+        let mut all = HashMap::new();
+        while let Some(row) = rows.next()? {
+            // A damaged one is looked up again.
+            if let Ok(looked) = serde_json::from_str::<Looked>(&row.get::<_, String>(1)?) {
+                let key = row.get::<_, String>(0)?.to_lowercase();
+                let at = row.get(2)?;
+                all.insert(key, Looked { at, ..looked });
+            }
+        }
+        Ok(all)
+    }
+
+    /// Stores what was looked up for a series. What was chosen by hand is only replaced by hand.
+    pub fn save_looked(&mut self, series: &str, looked: &Looked) -> Result<()> {
+        let change = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let old: Option<String> = change
+            .query_row(
+                "SELECT value FROM looked WHERE series = ?1",
+                [series],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let old: Looked = old
+            .and_then(|o| serde_json::from_str(&o).ok())
+            .unwrap_or_default();
+        // Chosen while it was being looked up.
+        if old.chosen && !looked.chosen {
+            return Ok(());
+        }
+        change.execute(
+            "INSERT OR REPLACE INTO looked VALUES(?1, ?2, unixepoch())",
+            params![series, serde_json::to_string(looked)?],
+        )?;
+        change.commit()?;
+        Ok(())
     }
 
     /// Puts an online series into the library, or stores what is new about it. Returns how many
@@ -795,11 +903,13 @@ mod tests {
         let details = Details {
             pages: 9,
             accent: Some([255, 1, 2]),
+            size: 5_000_000_000,
+            about: None,
         };
         store
             .save_details(&[
-                ("1".into(), Ok(details)),
-                ("2".into(), Ok(details)),
+                ("1".into(), Ok(details.clone())),
+                ("2".into(), Ok(details.clone())),
                 // Not in the library any more.
                 ("3".into(), Ok(details)),
             ])

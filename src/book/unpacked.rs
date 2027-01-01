@@ -2,7 +2,7 @@
 //! A thread unpacks them once, in order, into a temporary folder, and readers wait for their page.
 
 use super::{
-    Files, LARGEST_PAGE,
+    Files, INFO, LARGEST_PAGE,
     names::{is_picture, natural},
 };
 use anyhow::{Context, Result, anyhow, bail};
@@ -23,6 +23,7 @@ use tempfile::TempDir;
 const PREFIX: &str = "manga-reader-pages-";
 /// An archive may not fill the disk.
 const LARGEST_BOOK: u64 = 8 << 30;
+const LARGEST_INFO: u64 = 16 << 20;
 const PASSWORD: &str = "This file is protected by a password";
 const DAMAGED: &str = "This file is damaged or was not copied completely";
 
@@ -222,6 +223,39 @@ pub fn seven_zip(path: &Path) -> Result<Unpacked> {
             .map_err(explain)?;
         trouble.map_or(Ok(()), Err)
     })
+}
+
+/// The text of ComicInfo.xml, if there is one.
+pub fn rar_info(path: &Path) -> Result<Option<String>> {
+    let is_info = |name: &Path| name.file_name().is_some_and(|n| n == INFO);
+    let mut listed = unrar::Archive::new(path).open_for_listing()?;
+    if !listed.any(|e| e.is_ok_and(|e| is_info(&e.filename) && e.unpacked_size < LARGEST_INFO)) {
+        return Ok(None);
+    }
+    let mut archive = unrar::Archive::new(path).open_for_processing()?;
+    while let Some(entry) = archive.read_header()? {
+        if is_info(&entry.entry().filename) {
+            let (bytes, _) = entry.read()?;
+            return Ok(Some(String::from_utf8_lossy(&bytes).into_owned()));
+        }
+        archive = entry.skip()?;
+    }
+    Ok(None)
+}
+
+pub fn seven_zip_info(path: &Path) -> Result<Option<String>> {
+    let mut archive = sevenz_rust2::ArchiveReader::open(path, sevenz_rust2::Password::empty())?;
+    let files = &archive.archive().files;
+    let is_info = |name: &str| name.rsplit(['/', '\\']).next() == Some(INFO);
+    let found = files
+        .iter()
+        .find(|f| is_info(&f.name) && f.size < LARGEST_INFO)
+        .map(|f| f.name.clone());
+    let Some(name) = found else {
+        return Ok(None);
+    };
+    let bytes = archive.read_file(&name)?;
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 /// For the pages of one book. `clear_leftovers` finds it if the app is ended by force.

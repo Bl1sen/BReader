@@ -2,8 +2,10 @@
 
 use super::{
     Picking,
+    categories::{Done, Edit, Filter},
     controls::{Action, hint},
-    icons, online,
+    details::{self, Do, Matcher},
+    finder, icons, online,
     pane::{self, Place},
     pictures::{Pictures, What},
     stats::{self, Span},
@@ -13,7 +15,8 @@ use crate::{
     covers::RATIO,
     library::{Library, ONLINE, Series, State, is_finished, share},
     online::Online,
-    store::{Settings, Sort, Stats, Volume},
+    search::Query,
+    store::{Category, Settings, Sort, Stats, Volume},
 };
 use eframe::egui::{
     self, Align, Align2, Color32, Context, CornerRadius, Id, Key, Layout, Modifiers, Pos2, Rect,
@@ -45,7 +48,7 @@ impl Wish {
         Self::Ask(Box::new(wish))
     }
 
-    fn open(id: &str, place: Place) -> Self {
+    pub fn open(id: &str, place: Place) -> Self {
         Self::ask(pane::Wish::Open(PathBuf::from(id), place))
     }
 }
@@ -55,6 +58,8 @@ enum Shelf {
     All,
     Only(State),
     Folder(i64),
+    /// Its place in the settings.
+    Category(usize),
 }
 
 impl std::hash::Hash for State {
@@ -74,6 +79,15 @@ pub struct Page {
     /// The statistics are open.
     pub stats: Option<Stats>,
     span: Span,
+    /// The page with what is missing or there twice is open.
+    finder: bool,
+    /// A category is being made or changed.
+    edit: Option<Edit>,
+    /// Details are being looked up for the series that is open.
+    matcher: Option<Matcher>,
+    details: details::Shown,
+    /// For looking up details.
+    web: Arc<Online>,
     /// The pages for online sources, over everything else here.
     pub online: online::Page,
     /// Something to show for a moment.
@@ -92,6 +106,8 @@ pub struct Card<'a> {
     pub accent: Option<[u8; 3]>,
     pub problem: Option<&'a str>,
     pub finished: bool,
+    /// The cover to show if the other one is not there.
+    pub spare: Option<&'a str>,
 }
 
 fn color(accent: Option<[u8; 3]>, settings: &Settings) -> Color32 {
@@ -110,6 +126,11 @@ impl Page {
             side: false,
             stats: None,
             span: Span::default(),
+            finder: false,
+            edit: None,
+            matcher: None,
+            details: details::Shown::default(),
+            web: online.clone(),
             online: online::Page::new(online),
             say: None,
             first: None,
@@ -139,13 +160,13 @@ impl Page {
         self.pictures.begin(&ctx);
         if self.series.is_some() && self.opened(library).is_none() {
             // Its folder was removed or renamed.
-            self.series = None;
+            (self.series, self.matcher) = (None, None);
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
             if self.online.is_open() {
                 ctx.memory_mut(|m| m.request_focus(theme::id("online search")));
             } else {
-                (self.series, self.stats) = (None, None);
+                self.home();
                 ctx.memory_mut(|m| m.request_focus(theme::id("search")));
             }
         }
@@ -191,6 +212,30 @@ impl Page {
             } else if let Some(stats) = &self.stats {
                 let top = EDGE + BAR + 18.0;
                 stats::show(ui, stats, library, &mut self.span, width, top);
+            } else if self.finder {
+                let size = (width, EDGE + BAR + 18.0);
+                let pictures = &mut self.pictures;
+                let open = finder::show(ui, library, settings, pictures, size, &mut wish);
+                if let Some(at) = open {
+                    self.enter(&library.series[at]);
+                }
+            } else if let Some(edit) = &mut self.edit {
+                let size = (width, EDGE + BAR + 18.0);
+                match edit.show(ui, library, settings, size) {
+                    Done::Not => {}
+                    Done::Cancelled => self.edit = None,
+                    Done::Saved(at) => {
+                        self.search.clear();
+                        self.choose(Shelf::Category(at));
+                    }
+                    Done::Deleted => self.choose(Shelf::All),
+                }
+            } else if let (Some(matcher), Some(_)) = (&mut self.matcher, series) {
+                let size = (width, EDGE + BAR + 18.0);
+                let pictures = &mut self.pictures;
+                if matcher.show(ui, &self.web, pictures, size, &mut wish) {
+                    self.matcher = None;
+                }
             } else if let Some(series) = series {
                 self.volumes(ui, series, width, settings, &mut wish);
             } else {
@@ -216,11 +261,28 @@ impl Page {
     pub fn back(&mut self, ctx: &Context) {
         if self.side {
             self.side = false;
-        } else if self.online.back() {
-        } else if self.stats.take().is_none() && self.series.take().is_none() {
+        } else if !self.online.back()
+            && !std::mem::take(&mut self.finder)
+            && self.edit.take().is_none()
+            && self.matcher.take().is_none()
+            && self.stats.take().is_none()
+            && self.series.take().is_none()
+        {
             self.search.clear();
             ctx.memory_mut(|m| m.surrender_focus(theme::id("search")));
         }
+    }
+
+    /// Closes everything over the shelves.
+    fn home(&mut self) {
+        (self.series, self.stats, self.edit, self.matcher) = (None, None, None, None);
+        self.finder = false;
+    }
+
+    fn enter(&mut self, series: &Series) {
+        self.home();
+        self.details = details::Shown::default();
+        self.series = Some((series.folder, series.key.clone()));
     }
 
     fn bar(
@@ -252,9 +314,26 @@ impl Page {
             return;
         }
         let opened = self.opened(library).map(|s| s.title.as_str());
-        if let Some(title) = self.stats.as_ref().map(|_| "Reading stats").or(opened) {
-            if theme::button(ui, Some(icons::BACK), "Library", false).clicked() {
-                (self.series, self.stats) = (None, None);
+        let title = if self.stats.is_some() {
+            Some("Reading stats")
+        } else if self.finder {
+            Some("Missing and duplicates")
+        } else if let Some(edit) = &self.edit {
+            Some(if edit.at.is_some() {
+                "Change category"
+            } else {
+                "New category"
+            })
+        } else {
+            opened
+        };
+        if let Some(title) = title {
+            if self.matcher.is_some() {
+                if theme::button(ui, Some(icons::BACK), "Back", false).clicked() {
+                    self.matcher = None;
+                }
+            } else if theme::button(ui, Some(icons::BACK), "Library", false).clicked() {
+                self.home();
             }
             let room = ui.available_width() - 116.0;
             let title = theme::one_line(ui, title, theme::bold(16.0), theme::TEXT, room);
@@ -291,21 +370,30 @@ impl Page {
                     .layout(Layout::left_to_right(Align::Center)),
             );
             field.spacing_mut().interact_size.y = 0.0;
-            field.add(
-                egui::TextEdit::singleline(&mut self.search)
-                    .id(theme::id("search"))
-                    .hint_text(
-                        RichText::new("Search titles")
+            field
+                .add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .id(theme::id("search"))
+                        .hint_text(
+                            RichText::new(if rect.width() > 300.0 {
+                                "Search titles, authors, genres"
+                            } else {
+                                "Search"
+                            })
                             .font(theme::text(16.0))
                             .color(theme::FAINT),
-                    )
-                    .align(Align2::LEFT_CENTER)
-                    .min_size(vec2(0.0, 42.0))
-                    .font(theme::text(16.0))
-                    .text_color(theme::TEXT)
-                    .frame(egui::Frame::NONE)
-                    .desired_width(rect.width()),
-            );
+                        )
+                        .align(Align2::LEFT_CENTER)
+                        .min_size(vec2(0.0, 42.0))
+                        .font(theme::text(16.0))
+                        .text_color(theme::TEXT)
+                        .frame(egui::Frame::NONE)
+                        .desired_width(rect.width()),
+                )
+                .on_hover_text(
+                    "Titles, authors and genres.\nAlso genre:comedy, author:name, year:1990-2005, \
+                 score:>80, is:unread, and -genre:horror to leave something out",
+                );
         });
     }
 
@@ -326,11 +414,14 @@ impl Page {
                 .max_rect(area.shrink2(vec2(10.0, 12.0))),
         );
         let ui = &mut inside;
-        let foot = if busy.is_some() { 94.0 } else { 50.0 };
+        let foot = if busy.is_some() { 136.0 } else { 92.0 };
+        let categories = &settings.categories;
         let count = |shelf: Shelf| {
-            let all = library.series.iter();
-            all.filter(|s| on_shelf(s, shelf)).count()
+            let fits = on_shelf(shelf, categories);
+            library.series.iter().filter(|s| fits(s)).count()
         };
+        let found = finder::count(library, settings);
+        let away = self.stats.is_some() || self.online.is_open() || self.finder;
         ScrollArea::vertical()
             .max_height(ui.available_height() - foot)
             .auto_shrink(false)
@@ -346,7 +437,7 @@ impl Page {
                         ui,
                         name,
                         Some(count(shelf)),
-                        self.stats.is_none() && !self.online.is_open() && self.shelf == shelf,
+                        !away && self.shelf == shelf,
                         true,
                     )
                     .clicked()
@@ -364,7 +455,42 @@ impl Page {
                 if row(ui, "Reading stats", None, on, true).clicked() {
                     self.side = false;
                     self.online.close();
+                    self.home();
                     *wish = Wish::ask(pane::Wish::Stats);
+                }
+                let on = self.finder && !self.online.is_open();
+                let some = (found > 0).then_some(found);
+                if row(ui, "Missing and duplicates", some, on, true).clicked() {
+                    self.side = false;
+                    self.online.close();
+                    self.home();
+                    self.finder = true;
+                }
+                ui.add_space(4.0);
+                let size = vec2(ui.available_width(), 42.0);
+                ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+                    if theme::icon_button(ui, icons::PLUS, "New category", None).clicked() {
+                        self.change(Edit::new(""));
+                    }
+                    caption(ui, "Categories");
+                });
+                let mut change = None;
+                for (at, category) in categories.iter().enumerate() {
+                    let shelf = Shelf::Category(at);
+                    let on = !away && self.shelf == shelf;
+                    let response = row(ui, &category.name, Some(count(shelf)), on, true);
+                    if response.clicked() {
+                        self.choose(shelf);
+                    }
+                    response.context_menu(|ui| {
+                        if ui.button("Change or delete").clicked() {
+                            change = Some(Edit::of(at, category));
+                        }
+                    });
+                    response.on_hover_text("Right-click to change it");
+                }
+                if let Some(edit) = change {
+                    self.change(edit);
                 }
                 ui.add_space(4.0);
                 let size = vec2(ui.available_width(), 42.0);
@@ -376,17 +502,11 @@ impl Page {
                     if theme::icon_button(ui, icons::AGAIN, label, None).clicked() {
                         *wish = Wish::ask(pane::Wish::Scan);
                     }
-                    ui.painter().text(
-                        ui.max_rect().left_center() + vec2(14.0, 0.0),
-                        Align2::LEFT_CENTER,
-                        "Folders",
-                        theme::text(14.0),
-                        theme::FAINT,
-                    );
+                    caption(ui, "Folders");
                 });
                 if library.series.iter().any(|s| s.folder == ONLINE) {
                     let shelf = Shelf::Folder(ONLINE);
-                    let on = self.shelf == shelf && !self.online.is_open();
+                    let on = self.shelf == shelf && !away;
                     if row(ui, "Internet", Some(count(shelf)), on, true).clicked() {
                         self.choose(shelf);
                     }
@@ -404,7 +524,7 @@ impl Page {
                         ui,
                         &name,
                         Some(count(shelf)),
-                        self.shelf == shelf,
+                        self.shelf == shelf && !away,
                         folder.there,
                     );
                     if response.clicked() {
@@ -444,11 +564,22 @@ impl Page {
         let room = ui.available_rect_before_wrap().shrink2(vec2(14.0, 0.0));
         let mut foot = ui.new_child(UiBuilder::new().id_salt("foot").max_rect(room));
         theme::switch(&mut foot, "Colours from covers", &mut settings.follow);
+        theme::switch(&mut foot, "Look up details", &mut settings.look_up).on_hover_text(
+            "Sends the titles of your series to AniList, one by one, and keeps the answers on \
+             this PC",
+        );
+    }
+
+    fn change(&mut self, edit: Edit) {
+        self.home();
+        self.online.close();
+        self.side = false;
+        self.edit = Some(edit);
     }
 
     fn choose(&mut self, shelf: Shelf) {
         self.shelf = shelf;
-        (self.series, self.stats) = (None, None);
+        self.home();
         self.online.close();
         self.side = false;
     }
@@ -458,19 +589,28 @@ impl Page {
         ui: &mut Ui,
         library: &Library,
         width: f32,
-        settings: &Settings,
+        settings: &mut Settings,
         wish: &mut Wish,
     ) {
-        let search = self.search.trim().to_lowercase();
-        let shown = library.sorted(settings.sort, |s| {
-            on_shelf(s, self.shelf) && s.title.to_lowercase().contains(&search)
-        });
+        if matches!(self.shelf, Shelf::Category(at) if at >= settings.categories.len()) {
+            // Deleted in another window.
+            self.shelf = Shelf::All;
+        }
+        let search = Query::parse(&self.search);
+        let fits = on_shelf(self.shelf, &settings.categories);
+        let mut shown = library.sorted(settings.sort, |s| fits(s) && search.fits(s));
+        let mut similar = false;
+        if shown.is_empty() && !search.is_empty() {
+            shown = library.sorted(settings.sort, |s| fits(s) && search.nearly_fits(s));
+            similar = !shown.is_empty();
+        }
+        drop(fits);
         let going = self.shelf == Shelf::All && search.is_empty() && !library.going.is_empty();
         let top = EDGE + BAR + 18.0;
         let grid = Grid::new(width, settings.cover_size, shown.len());
         let before = top + if going { 36.0 + GOING + 24.0 } else { 0.0 } + 36.0;
         ScrollArea::vertical()
-            .id_salt((self.shelf, &search))
+            .id_salt((self.shelf, &self.search))
             .auto_shrink(false)
             .show_viewport(ui, |ui, view| {
                 ui.set_height(before + grid.height() + EDGE);
@@ -484,12 +624,14 @@ impl Page {
                     }
                 }
                 let name = match self.shelf {
-                    _ if !search.is_empty() => "Found".to_owned(),
+                    _ if similar => "Nothing exactly like that. Similar ones".to_owned(),
+                    _ if !search.is_empty() => format!("Found {}", shown.len()),
                     Shelf::All => "All series".to_owned(),
                     Shelf::Only(State::Reading) => "Reading".to_owned(),
                     Shelf::Only(State::Unread) => "Unread".to_owned(),
                     Shelf::Only(State::Finished) => "Finished".to_owned(),
                     Shelf::Folder(ONLINE) => "Internet".to_owned(),
+                    Shelf::Category(at) => settings.categories[at].name.clone(),
                     Shelf::Folder(number) => library
                         .folders
                         .iter()
@@ -497,12 +639,28 @@ impl Page {
                         .map_or(String::new(), |f| f.path.display().to_string()),
                 };
                 heading(ui, origin + vec2(2.0, before - 36.0), &name);
+                if !search.is_empty() && !similar {
+                    let size = vec2(width, 42.0);
+                    let line = Rect::from_min_size(origin + vec2(0.0, before - 46.0), size);
+                    let mut line = ui.new_child(
+                        UiBuilder::new()
+                            .id_salt("save search")
+                            .max_rect(line)
+                            .layout(Layout::right_to_left(Align::Center)),
+                    );
+                    if theme::chip(&mut line, "Save as category", false).clicked() {
+                        let edit = Edit::new(&self.search);
+                        self.change(edit);
+                    }
+                }
                 if shown.is_empty() {
                     let why = if !search.is_empty() {
-                        "No title matches your search."
+                        "Nothing fits your search."
                     } else if library.series.is_empty() {
                         "No books found here yet. Folders of pictures, CBZ, CBR, 7z, PDF and EPUB \
                          all count."
+                    } else if matches!(self.shelf, Shelf::Category(_)) {
+                        "Nothing fits this category yet. Right-click a series to put it in."
                     } else {
                         "Nothing on this shelf."
                     };
@@ -538,6 +696,8 @@ impl Page {
                         accent: series.accent(),
                         problem: series.volumes[0].problem.as_deref(),
                         finished: series.state() == State::Finished,
+                        spare: (series.online.is_none() && id != series.volumes[0].id)
+                            .then_some(&series.volumes[0].id),
                     };
                     let rect = grid
                         .rect(place)
@@ -546,14 +706,36 @@ impl Page {
                     if response.clicked() {
                         match &series.online {
                             Some(online) => self.online.open_series(online, &ui.ctx().clone()),
-                            None => self.series = Some((series.folder, series.key.clone())),
+                            None => self.enter(series),
                         }
                     }
                     let current = &series.volumes[series.current().unwrap_or(0)];
                     if response.middle_clicked() {
                         *wish = Wish::open(&current.id, Place::Behind);
                     }
-                    menu(&response, current, &series.volumes, wish);
+                    menu(&response, current, &series.volumes, wish, |ui| {
+                        ui.separator();
+                        ui.menu_button("Categories", |ui| {
+                            for category in &mut settings.categories {
+                                let by_rule = Filter::new(category).by_rule(series);
+                                let mut on = by_rule || category.picked.contains(&series.key);
+                                let name = category.name.clone();
+                                // What fits the rule is always in.
+                                let line = egui::Checkbox::new(&mut on, name);
+                                if ui.add_enabled(!by_rule, line).changed() {
+                                    if on {
+                                        category.picked.insert(series.key.clone());
+                                    } else {
+                                        category.picked.remove(&series.key);
+                                    }
+                                }
+                            }
+                            if ui.button("New category").clicked() {
+                                self.change(Edit::with(&series.key));
+                                ui.close();
+                            }
+                        });
+                    });
                 }
             });
     }
@@ -654,7 +836,8 @@ impl Page {
         let top = EDGE + BAR + 18.0;
         let big = if width < 760.0 { 140.0 } else { 210.0 };
         let head = big / RATIO;
-        let before = top + head + 28.0 + 36.0;
+        let below = top + head + 20.0;
+        let before = below + self.details.height + 20.0 + 36.0;
         let count = series.volumes.len();
         let grid = Grid::new(width, settings.cover_size, count);
         ScrollArea::vertical()
@@ -666,9 +849,11 @@ impl Page {
                 let rect = Rect::from_min_size(origin + vec2(0.0, top), vec2(big, head));
                 let size = pixels(ui, rect);
                 let first = &series.volumes[0].id;
-                let texture = self
-                    .pictures
-                    .get(first, What::Cover, size, &ui.ctx().clone());
+                let ctx = ui.ctx().clone();
+                let pictures = &mut self.pictures;
+                let texture = pictures
+                    .get(&series.cover(), What::Cover, size, &ctx)
+                    .or_else(|| pictures.get(first, What::Cover, size, &ctx));
                 cover(ui, rect, texture, 6);
 
                 let words = Rect::from_min_max(
@@ -682,6 +867,25 @@ impl Page {
                         .layout(Layout::bottom_up(Align::Min)),
                 );
                 self.head(&mut words, series, wish);
+
+                let size = vec2(width.min(860.0), f32::INFINITY);
+                let area = Rect::from_min_size(origin + vec2(0.0, below), size);
+                let mut under = ui.new_child(UiBuilder::new().id_salt("details").max_rect(area));
+                match details::show(&mut under, series, &mut self.details, wish) {
+                    Do::Nothing => {}
+                    Do::Search(text) => {
+                        self.choose(Shelf::All);
+                        self.search = text;
+                    }
+                    Do::Find => self.matcher = Some(Matcher::new(series, &self.web, &ctx)),
+                }
+                let height = under.min_rect().height();
+                if (height - self.details.height).abs() > 0.5 {
+                    // What is below was drawn in the wrong place.
+                    self.details.height = height;
+                    ctx.request_discard("details have another height");
+                    ctx.request_repaint();
+                }
 
                 let name = if count == 1 {
                     "1 book".to_owned()
@@ -699,6 +903,7 @@ impl Page {
                         accent: volume.accent.or(series.accent()),
                         problem: volume.problem.as_deref(),
                         finished: is_finished(volume),
+                        spare: None,
                     };
                     let rect = grid
                         .rect(place)
@@ -709,7 +914,13 @@ impl Page {
                     } else if response.middle_clicked() {
                         *wish = Wish::open(&volume.id, Place::Behind);
                     }
-                    menu(&response, volume, std::slice::from_ref(volume), wish);
+                    menu(
+                        &response,
+                        volume,
+                        std::slice::from_ref(volume),
+                        wish,
+                        |_| {},
+                    );
                 }
             });
     }
@@ -809,7 +1020,9 @@ pub fn card(
     picture.max.y -= WORDS;
     let size = pixels(ui, picture);
     let ctx = ui.ctx().clone();
-    let texture = pictures.get(card.id, What::Cover, size, &ctx);
+    let texture = pictures
+        .get(card.id, What::Cover, size, &ctx)
+        .or_else(|| pictures.get(card.spare?, What::Cover, size, &ctx));
     cover(ui, picture, texture, 6);
     if texture.is_none() {
         let words = ui.painter().layout(
@@ -856,12 +1069,28 @@ pub fn card(
     }
 }
 
-fn on_shelf(series: &Series, shelf: Shelf) -> bool {
+/// Tells whether a series stands on a shelf.
+fn on_shelf<'a>(shelf: Shelf, categories: &'a [Category]) -> Box<dyn Fn(&Series) -> bool + 'a> {
     match shelf {
-        Shelf::All => true,
-        Shelf::Only(state) => series.state() == state,
-        Shelf::Folder(number) => series.folder == number,
+        Shelf::All => Box::new(|_| true),
+        Shelf::Only(state) => Box::new(move |s| s.state() == state),
+        Shelf::Folder(number) => Box::new(move |s| s.folder == number),
+        Shelf::Category(at) => match categories.get(at).map(Filter::new) {
+            Some(filter) => Box::new(move |s| filter.fits(s)),
+            None => Box::new(|_| false),
+        },
     }
+}
+
+/// The name of a part of the shelves, before the buttons on its line.
+fn caption(ui: &Ui, name: &str) {
+    ui.painter().text(
+        ui.max_rect().left_center() + vec2(14.0, 0.0),
+        Align2::LEFT_CENTER,
+        name,
+        theme::text(14.0),
+        theme::FAINT,
+    );
 }
 
 pub fn one_state(volume: &Volume) -> String {
@@ -889,7 +1118,13 @@ pub fn lower(label: &str) -> String {
 }
 
 /// `volume` is the one to open, and `volumes` all that the card stands for.
-fn menu(response: &egui::Response, volume: &Volume, volumes: &[Volume], wish: &mut Wish) {
+fn menu(
+    response: &egui::Response,
+    volume: &Volume,
+    volumes: &[Volume],
+    wish: &mut Wish,
+    more: impl FnOnce(&mut Ui),
+) {
     response.context_menu(|ui| {
         if ui.button("Open in a new tab").clicked() {
             *wish = Wish::open(&volume.id, Place::Behind);
@@ -904,6 +1139,7 @@ fn menu(response: &egui::Response, volume: &Volume, volumes: &[Volume], wish: &m
         if ui.button("Mark as unread").clicked() {
             *wish = Wish::ask(pane::Wish::Mark(volumes.to_vec(), false));
         }
+        more(ui);
     });
 }
 

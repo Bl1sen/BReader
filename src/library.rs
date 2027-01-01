@@ -1,10 +1,14 @@
 //! The library: series made of volumes, and the thread that keeps them up to date with the disk.
 
 use crate::{
+    about::About,
     book::{self, natural},
     covers::{self, Covers},
-    online, shelf,
-    store::{Details, Progress, Sort, Store, Volume},
+    finder::{self, Findings},
+    online,
+    search::Words,
+    shelf,
+    store::{Details, Looked, Progress, Sort, Store, Volume},
 };
 use anyhow::Result;
 use std::{
@@ -41,6 +45,15 @@ pub struct Series {
     pub volumes: Vec<Volume>,
     /// Where it comes from, if not from a folder. Its chapters are the volumes.
     pub online: Option<Arc<online::Series>>,
+    /// From its files, and then from where it was looked up.
+    pub about: About,
+    pub looked: Option<Looked>,
+    /// The title to look it up by.
+    pub search: String,
+    /// Volumes or chapters are missing.
+    pub gaps: bool,
+    /// What a search looks through.
+    pub words: Words,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +84,8 @@ pub struct Library {
     /// By title.
     pub series: Vec<Series>,
     pub going: Vec<Going>,
+    /// Duplicates, and what is missing.
+    pub findings: Findings,
     /// The progress in online chapters by id, also of series that are not in the library.
     pub online: HashMap<String, (Progress, i64)>,
     /// Places of series and volume by id, in small letters.
@@ -94,6 +109,42 @@ pub fn share(progress: Option<&Progress>) -> f32 {
 }
 
 impl Series {
+    pub fn new(key: String, title: String, folder: i64, volumes: Vec<Volume>) -> Self {
+        Self {
+            key,
+            title,
+            folder,
+            volumes,
+            online: None,
+            about: About::default(),
+            looked: None,
+            search: String::new(),
+            gaps: false,
+            words: Words::default(),
+        }
+    }
+
+    pub fn describe(&mut self, about: About) {
+        self.about = about;
+        self.words = Words::of(self);
+    }
+
+    /// The cover from the internet, if it is the one to show.
+    fn poster(&self) -> Option<&str> {
+        let looked = self.looked.as_ref()?;
+        let cover = &looked.about.as_ref()?.cover;
+        let first = self.volumes.first()?;
+        // The first page of a chapter is rarely a cover.
+        let usual = || first.problem.is_some() || shelf::part(&first.label).chapter.is_some();
+        (!cover.is_empty() && looked.cover.unwrap_or_else(usual)).then_some(cover)
+    }
+
+    /// Whether the cover is the one from the internet, if there is one.
+    pub fn has_poster(&self) -> Option<bool> {
+        let about = self.looked.as_ref()?.about.as_ref()?;
+        (!about.cover.is_empty()).then(|| self.poster().is_some())
+    }
+
     pub fn state(&self) -> State {
         if self.volumes.iter().all(is_finished) {
             State::Finished
@@ -131,7 +182,10 @@ impl Series {
     pub fn cover(&self) -> String {
         match &self.online {
             Some(online) => online.cover_id(),
-            None => self.volumes[0].id.clone(),
+            None => match self.poster() {
+                Some(link) => online::icon_id(link),
+                None => self.volumes[0].id.clone(),
+            },
         }
     }
 
@@ -155,6 +209,7 @@ impl Series {
                     added_at,
                     pages: progress.as_ref().map(|p| p.pages),
                     accent: None,
+                    size: None,
                     problem: None,
                     progress,
                     read_at,
@@ -162,13 +217,11 @@ impl Series {
                 }
             })
             .collect();
-        Self {
-            key: series.id(),
-            title: series.manga.title().to_owned(),
-            folder: ONLINE,
-            volumes,
-            online: Some(Arc::new(series)),
-        }
+        let title = series.manga.title().to_owned();
+        let mut one = Self::new(series.id(), title, ONLINE, volumes);
+        one.describe(About::from_online(&series.manga));
+        one.online = Some(Arc::new(series));
+        one
     }
 
     pub fn accent(&self) -> Option<[u8; 3]> {
@@ -197,23 +250,33 @@ impl Library {
                 path,
             })
             .collect();
-        let mut series: HashMap<(i64, String), Series> = HashMap::new();
+        type Books = Vec<(Volume, Option<About>)>;
+        let mut books: HashMap<(i64, String), (String, Books)> = HashMap::new();
         for row in store.volumes()? {
-            series
-                .entry((row.folder, row.series.clone()))
-                .or_insert_with(|| Series {
-                    key: row.series,
-                    title: row.series_title,
-                    folder: row.folder,
-                    volumes: Vec::new(),
-                    online: None,
-                })
-                .volumes
-                .push(row.volume);
+            books
+                .entry((row.folder, row.series))
+                .or_insert_with(|| (row.series_title, Vec::new()))
+                .1
+                .push((row.volume, row.about));
         }
-        let mut series: Vec<Series> = series.into_values().collect();
-        for one in &mut series {
-            one.volumes.sort_by(|a, b| natural(&a.id, &b.id));
+        let mut looked = store.looked()?;
+        let mut series: Vec<Series> = Vec::with_capacity(books.len());
+        for ((folder, key), (title, mut books)) in books {
+            books.sort_by(|(a, _), (b, _)| natural(&a.id, &b.id));
+            let mut about = About::default();
+            for theirs in books.iter().filter_map(|(_, about)| about.as_ref()) {
+                about.join(theirs);
+            }
+            let volumes = books.into_iter().map(|(volume, _)| volume).collect();
+            let mut one = Series::new(key, title, folder, volumes);
+            one.looked = looked.remove(&one.key.to_lowercase());
+            // Files know better than folders.
+            one.search = about.names.first().unwrap_or(&one.title).clone();
+            if let Some(more) = one.looked.as_ref().and_then(|l| l.about.as_ref()) {
+                about.join(more);
+            }
+            one.describe(about);
+            series.push(one);
         }
         let online = store.online_progress()?;
         for (one, added) in store.online()? {
@@ -233,8 +296,15 @@ impl Library {
             folders,
             series,
             going: Vec::new(),
+            findings: Findings::default(),
             online,
         };
+        library.findings = finder::look(&library);
+        for gap in &library.findings.gaps {
+            for &at in &gap.series {
+                library.series[at].gaps = true;
+            }
+        }
         library.going = library.going(store)?;
         Ok(library)
     }
@@ -344,6 +414,11 @@ impl Librarian {
             }
         });
         Self { asks, news, stop }
+    }
+
+    /// For asking from another thread.
+    pub fn asks(&self) -> Sender<Ask> {
+        self.asks.clone()
     }
 
     pub fn ask(&self, ask: Ask) {
@@ -473,7 +548,10 @@ impl<'a> Work<'a> {
         let mut todo = Vec::new();
         for series in library.series.iter().filter(|s| there.contains(&s.folder)) {
             for (place, volume) in series.volumes.iter().enumerate() {
-                if volume.pages.is_none() || !self.covers.has(&volume.id)? {
+                if volume.pages.is_none()
+                    || volume.size.is_none()
+                    || !self.covers.has(&volume.id)?
+                {
                     todo.push((place.min(1), volume.id.clone()));
                 }
             }
@@ -504,8 +582,13 @@ impl<'a> Work<'a> {
                 .into_iter()
                 .map(|id| {
                     scope.spawn(move || {
-                        let result =
-                            crate::no_panic(|| covers::cover(&book::open(Path::new(&id))?));
+                        let path = Path::new(&id);
+                        let result = crate::no_panic(|| {
+                            let (mut details, jpeg) = covers::cover(&book::open(path)?)?;
+                            details.size = book::size_of(path);
+                            details.about = book::about(path);
+                            Ok((details, jpeg))
+                        });
                         (id, result)
                     })
                 })
@@ -541,6 +624,7 @@ mod tests {
             added_at: 0,
             pages: Some(10),
             accent: None,
+            size: None,
             problem: None,
             progress: finished.map(|finished| Progress {
                 finished,
@@ -553,13 +637,7 @@ mod tests {
     }
 
     fn series(volumes: Vec<Volume>) -> Series {
-        Series {
-            key: "key".into(),
-            title: "Title".into(),
-            folder: 1,
-            volumes,
-            online: None,
-        }
+        Series::new("key".into(), "Title".into(), 1, volumes)
     }
 
     #[test]

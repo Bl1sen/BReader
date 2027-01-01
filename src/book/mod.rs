@@ -8,7 +8,10 @@ mod pdf;
 mod unpacked;
 mod zipped;
 
-use crate::picture::{self, Picture};
+use crate::{
+    about::About,
+    picture::{self, Picture},
+};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -22,6 +25,8 @@ pub use unpacked::{clear_leftovers, temporary_folder};
 
 /// A single page may not be larger than this once unpacked.
 const LARGEST_PAGE: u64 = 512 << 20;
+/// Many programs put this file into comics. It describes them.
+const INFO: &str = "ComicInfo.xml";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Direction {
@@ -158,6 +163,48 @@ fn open_any(path: &Path) -> Result<Book> {
         Kind::SevenZip => finish(path, None, Box::new(unpacked::seven_zip(path)?)),
         Kind::Pdf => finish(path, None, Box::new(pdf::PdfPages::open(path)?)),
     }
+}
+
+/// In bytes. For a folder, that of everything a book in it can hold.
+pub fn size_of(path: &Path) -> u64 {
+    fn inside(path: &Path, depth: usize) -> u64 {
+        let Ok(about) = std::fs::metadata(path) else {
+            return 0;
+        };
+        if !about.is_dir() {
+            return about.len();
+        }
+        let entries = std::fs::read_dir(path).into_iter().flatten().flatten();
+        entries
+            .filter(|_| depth > 0)
+            .map(|e| inside(&e.path(), depth - 1))
+            .sum()
+    }
+    inside(path, 4)
+}
+
+/// What the file says about itself and its series, if anything.
+pub fn about(path: &Path) -> Option<About> {
+    let found = crate::no_panic(|| {
+        if path.is_dir() {
+            let text = std::fs::read(path.join(INFO))?;
+            return Ok(About::from_comic_info(&String::from_utf8_lossy(&text)));
+        }
+        let xml = match kind(path)? {
+            Kind::Zip => {
+                let zip = zipped::Zipped::open(path)?;
+                if zip.is_epub() {
+                    return epub::about(&zip);
+                }
+                zip.comic_info()
+            }
+            Kind::Rar => unpacked::rar_info(path)?,
+            Kind::SevenZip => unpacked::seven_zip_info(path)?,
+            Kind::Pdf => None,
+        };
+        Ok(xml.map_or_else(About::default, |x| About::from_comic_info(&x)))
+    });
+    found.ok().filter(|about| !about.is_empty())
 }
 
 fn finish(path: &Path, direction: Option<Direction>, pages: Box<dyn Pages>) -> Result<Book> {

@@ -211,6 +211,26 @@ pub fn button(ui: &mut Ui, icon: Option<&str>, label: &str, main: bool) -> Respo
     response
 }
 
+/// A small button among others, such as a genre.
+pub fn chip(ui: &mut Ui, label: &str, on: bool) -> Response {
+    let words = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), text(14.0), TEXT);
+    let size = vec2(words.size().x + 24.0, 30.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    describe(&response, Role::Button, label, on.then_some(true));
+    if on {
+        drop(ui.painter(), rect, 15);
+    } else {
+        let strength = if response.hovered() { 0.22 } else { 0.1 };
+        ui.painter().rect_filled(rect, 15, white(strength));
+    }
+    let at = rect.center() - words.size() / 2.0;
+    ui.painter().galley(at, words, TEXT);
+    focus(ui, &response, 15);
+    response
+}
+
 /// How much room a `choice` takes.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Room {

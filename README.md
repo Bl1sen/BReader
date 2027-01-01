@@ -17,6 +17,9 @@ It opens folders of pictures, CBZ, CBR, 7z, PDF and EPUB, and never changes your
 - **Tabs and windows:** right-click a book to open it in a new tab or window, or click it with the middle mouse button. **M** moves a window to your other screen.
 - **Reading stats:** your time and pages by day and month, and what you read most. They stay on your PC.
 - **Online sources:** add the link of an extension store, the same kind that Mihon uses, and install sources from it. Search them, read chapters, and add series to your library. The app comes without any store or source.
+- **Details of each series:** authors, genres, a description and more, read from your files (ComicInfo.xml and EPUB) and looked up at [AniList](https://anilist.co). Only the titles of your series are sent, one every few seconds. "Look up details" in the library turns it off. AniList's cover stands in where the first page is not one.
+- **Search and categories:** `genre:comedy -is:finished year:1990-2005 author:"Some Name"`, with small typing mistakes forgiven. Any search can be saved as a category that fills itself, and a right-click puts a series into one by hand.
+- **Missing and duplicates:** gaps in your volumes and chapters, and books that are there twice. It never deletes anything.
 - **Your own buttons** for keyboard, mouse and Xbox controller. The library works with a controller too.
 
 Press **K** to see and change all shortcuts.
@@ -50,6 +53,9 @@ Your settings, progress and reading time are in `%LOCALAPPDATA%\Manga Reader\man
 | `src/loader.rs` | Background threads that prepare what is on screen |
 | `src/shelf.rs` | Working out series and volumes from folders and names |
 | `src/library.rs` | The library, and the thread that keeps it up to date |
+| `src/about.rs`, `src/online/catalogue.rs`, `src/scout.rs` | Details of a series: what they are, asking AniList, and doing so in the background |
+| `src/search.rs` | The language of searches and categories |
+| `src/finder.rs` | Missing volumes and duplicates |
 | `src/covers.rs` | Making and keeping covers |
 | `src/store.rs` | Settings, progress and what is in the library |
 | `src/ui` | The windows. `pane.rs` is one window with its tabs, `controls.rs` the shortcuts, and `pad.rs` the controller |

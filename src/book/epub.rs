@@ -1,9 +1,29 @@
 //! Manga in EPUB: a list of web pages that each show one picture.
 
 use super::{Direction, names::is_picture, zipped::Zipped};
+use crate::about::About;
 use anyhow::{Context, Result, bail};
 use quick_xml::{Reader, events::Event};
 use std::collections::HashMap;
+
+/// The package file, which also says who made the book.
+fn package(zip: &Zipped) -> Result<(String, String)> {
+    let damaged = "This EPUB is damaged";
+    let container = zip.text(zip.find("META-INF/container.xml").context(damaged)?)?;
+    let mut package = None;
+    each_tag(&container, |tag, get| {
+        if tag == "rootfile" && package.is_none() {
+            package = get("full-path");
+        }
+    });
+    let package = package.context(damaged)?;
+    let text = zip.text(zip.find(&package).context(damaged)?)?;
+    Ok((package, text))
+}
+
+pub fn about(zip: &Zipped) -> Result<About> {
+    Ok(About::from_epub(&package(zip)?.1))
+}
 
 pub fn open(zip: Zipped) -> Result<(Zipped, Option<Direction>)> {
     if let Some(place) = zip.find("META-INF/encryption.xml") {
@@ -16,16 +36,7 @@ pub fn open(zip: Zipped) -> Result<(Zipped, Option<Direction>)> {
             bail!("This EPUB is copy-protected, so only the shop's own app can open it");
         }
     }
-    let damaged = "This EPUB is damaged";
-    let container = zip.text(zip.find("META-INF/container.xml").context(damaged)?)?;
-    let mut package = None;
-    each_tag(&container, |tag, get| {
-        if tag == "rootfile" && package.is_none() {
-            package = get("full-path");
-        }
-    });
-    let package = package.context(damaged)?;
-    let text = zip.text(zip.find(&package).context(damaged)?)?;
+    let (package, text) = package(&zip)?;
 
     let mut items = HashMap::new();
     let mut order = Vec::new();

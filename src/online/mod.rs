@@ -1,6 +1,7 @@
 //! Manga from the internet. The app itself knows no site: extension stores are added by their
 //! links, their extensions are installed from there, and `runner` runs them.
 
+pub mod catalogue;
 mod chapter;
 mod names;
 pub mod runner;
@@ -17,7 +18,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const LARGEST_JAR: u64 = 64 << 20;
@@ -280,6 +281,9 @@ pub struct Online {
     state: Mutex<Arc<State>>,
     running: Mutex<Running>,
     agent: ureq::Agent,
+    /// Asks the catalogue, not before the time beside it.
+    ask: catalogue::Ask,
+    next_question: Mutex<Instant>,
 }
 
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -321,10 +325,18 @@ impl Online {
             start: Box::new(start),
             state: Mutex::new(Arc::new(state)),
             running: Mutex::default(),
+            ask: catalogue::usual(agent.clone()),
+            next_question: Mutex::new(Instant::now()),
             agent,
         };
         online.sweep();
         online
+    }
+
+    /// For tests, which have a catalogue of their own.
+    pub fn asking(mut self, ask: catalogue::Ask) -> Self {
+        self.ask = ask;
+        self
     }
 
     pub fn state(&self) -> Arc<State> {

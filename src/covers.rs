@@ -108,6 +108,7 @@ pub fn cover(book: &Book) -> Result<(Details, Vec<u8>)> {
     let details = Details {
         pages: book.len(),
         accent: picture.accent(),
+        ..Default::default()
     };
     Ok((details, jpeg(&picture, area, COVER)?))
 }
