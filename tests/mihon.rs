@@ -25,6 +25,7 @@ fn category(name: &str, rule: &str, picked: &[&str]) -> Category {
         name: name.into(),
         rule: rule.into(),
         picked: picked.iter().map(|&s| s.into()).collect(),
+        look: None,
     }
 }
 
