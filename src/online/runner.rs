@@ -1,7 +1,10 @@
 //! Talks to the program in `runner/`, which runs the extensions. It is written in Java, as they are.
 //! Each request and each answer is one line of JSON.
 
-use super::browser::Challenge;
+use super::{
+    bridge::{Bridge, Open, Sink},
+    browser::Challenge,
+};
 use anyhow::{Context, Error, Result, anyhow};
 use serde_json::Value;
 use std::{
@@ -32,7 +35,9 @@ enum News {
 type Waiting = Arc<Mutex<Option<HashMap<u64, Sender<News>>>>>;
 
 pub struct Runner {
-    input: Mutex<Box<dyn Write + Send>>,
+    input: Sink,
+    /// The hidden browser of the extensions' web views.
+    bridge: Arc<Bridge>,
     waiting: Waiting,
     next: AtomicU64,
     child: Option<Mutex<Child>>,
@@ -54,7 +59,7 @@ pub fn folder() -> Option<PathBuf> {
 }
 
 impl Runner {
-    pub fn start(folder: &Path, data: &Path) -> Result<Self> {
+    pub fn start(folder: &Path, data: &Path, browser: Open) -> Result<Self> {
         std::fs::create_dir_all(data)?;
         let name = if cfg!(windows) { "java.exe" } else { "java" };
         let own = folder.join("jre/bin").join(name);
@@ -95,20 +100,33 @@ impl Runner {
             .context("The program that runs the extensions could not be started")?;
         let output = child.stdout.take().context(STOPPED)?;
         let input = child.stdin.take().context(STOPPED)?;
-        let mut runner = Self::over(output, input);
+        let mut runner = Self::over(output, input, browser);
         runner.child = Some(Mutex::new(child));
         Ok(runner)
     }
 
-    fn over(output: impl Read + Send + 'static, input: impl Write + Send + 'static) -> Self {
+    fn over(
+        output: impl Read + Send + 'static,
+        input: impl Write + Send + 'static,
+        browser: Open,
+    ) -> Self {
         let waiting: Waiting = Arc::new(Mutex::new(Some(HashMap::new())));
         let answers = waiting.clone();
+        let input: Sink = Arc::new(Mutex::new(Box::new(input)));
+        let bridge = Arc::new(Bridge::new(browser, input.clone()));
+        let relay = bridge.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(output).split(b'\n') {
                 let Ok(line) = line else { break };
-                let Ok(mut line) = serde_json::from_slice::<Value>(&line) else {
+                let Ok(mut parsed) = serde_json::from_slice::<Value>(&line) else {
                     continue;
                 };
+                // For the hidden browser, not an answer.
+                if parsed.get("wv").is_some() {
+                    relay.to_browser(&line);
+                    continue;
+                }
+                let line = &mut parsed;
                 if let Some(id) = line["progress"].as_u64() {
                     let percent = line["pct"].as_u64().unwrap_or(0).min(100) as u8;
                     if let Some(to) = lock(&answers).as_ref().and_then(|all| all.get(&id)) {
@@ -130,11 +148,17 @@ impl Runner {
             *lock(&answers) = None;
         });
         Self {
-            input: Mutex::new(Box::new(input)),
+            input,
+            bridge,
             waiting,
             next: AtomicU64::new(1),
             child: None,
         }
+    }
+
+    /// Closes the hidden browser, for example before its folder is deleted.
+    pub fn stop_browser(&self) {
+        self.bridge.stop();
     }
 
     pub fn is_running(&self) -> bool {
@@ -211,6 +235,7 @@ impl Runner {
 
 impl Drop for Runner {
     fn drop(&mut self) {
+        self.bridge.stop();
         if let Some(child) = &self.child {
             let mut child = lock(child);
             let _ = child.kill();
@@ -273,7 +298,11 @@ mod tests {
                 }
             }
         });
-        Runner::over(output, input)
+        Runner::over(output, input, no_browser())
+    }
+
+    fn no_browser() -> Open {
+        Box::new(|| Err(anyhow!("no browser in this test")))
     }
 
     #[test]
@@ -307,7 +336,7 @@ mod tests {
                 writeln!(answers, "{answer}").unwrap();
             }
         });
-        let runner = Runner::over(output, input);
+        let runner = Runner::over(output, input, no_browser());
         let told = Mutex::new(Vec::new());
         let note = |percent| lock(&told).push(percent);
         let answer = runner.follow("download", json!({}), &|| false, &note);
@@ -315,6 +344,50 @@ mod tests {
         assert_eq!(*lock(&told), [30, 100]);
         let answer = runner.call("download", json!({}), &|| false).unwrap();
         assert_eq!(answer, Value::Null, "nobody wants to know");
+    }
+
+    #[test]
+    fn web_view_lines_go_to_the_browser_and_back() {
+        let (requests, input) = std::io::pipe().unwrap();
+        let (output, mut answers) = std::io::pipe().unwrap();
+        let (to_browser_end, browser_reads) = channel();
+        let browser_reads = Mutex::new(browser_reads);
+        let (browser_out_send, browser_out) = channel();
+        let browser_out_send = Mutex::new(browser_out_send);
+        let open: Open = Box::new(move || {
+            let (reads, writes) = std::io::pipe()?;
+            let (from, to) = std::io::pipe()?;
+            to_browser_end.send(reads).unwrap();
+            browser_out_send.lock().unwrap().send(to).unwrap();
+            let writes: Box<dyn Write + Send> = Box::new(writes);
+            let from: Box<dyn Read + Send> = Box::new(from);
+            Ok((writes, from))
+        });
+        // The runner: says to make a web view, then answers requests, and keeps what it reads.
+        let (events_send, events) = channel();
+        std::thread::spawn(move || {
+            writeln!(answers, r#"{{"wv":"create","view":1,"width":1,"height":1}}"#).unwrap();
+            for line in BufReader::new(requests).lines() {
+                let line = line.unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                if request.get("wvEvent").is_some() {
+                    events_send.send(line).unwrap();
+                    continue;
+                }
+                let answer = json!({"id": request["id"], "result": "fine"});
+                writeln!(answers, "{answer}").unwrap();
+            }
+        });
+        let runner = Runner::over(output, input, open);
+        let reads = browser_reads.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut line = String::new();
+        BufReader::new(reads).read_line(&mut line).unwrap();
+        assert_eq!(line.trim_end(), r#"{"wv":"create","view":1,"width":1,"height":1}"#);
+        let mut to = browser_out.recv_timeout(Duration::from_secs(5)).unwrap();
+        writeln!(to, r#"{{"wvEvent":"gone","view":1,"crashed":false}}"#).unwrap();
+        let event = events.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(event, r#"{"wvEvent":"gone","view":1,"crashed":false}"#);
+        assert_eq!(runner.call("x", json!({}), &|| false).unwrap(), json!("fine"));
     }
 
     #[test]
@@ -345,7 +418,7 @@ mod tests {
         // With letters that Java on Windows cannot read in its arguments.
         let data = tempfile::tempdir().unwrap();
         let data = data.path().join("漫画 é");
-        let runner = Runner::start(&program, &data).unwrap();
+        let runner = Runner::start(&program, &data, no_browser()).unwrap();
         let error = runner.call("nothing", json!({}), &|| false).unwrap_err();
         assert!(error.to_string().contains("unknown op"), "{error}");
         let with = json!({"jar": data.join("本.jar"), "signingKey": "ab"});

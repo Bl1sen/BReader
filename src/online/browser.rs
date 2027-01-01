@@ -18,6 +18,8 @@ use std::{
 
 /// The first argument of the program when it is to be the window.
 pub const FLAG: &str = "--check";
+/// The first argument of the program when it is to be the hidden browser of extensions.
+pub const WEBVIEWS_FLAG: &str = "--webviews";
 const STAY: &str = "stay";
 
 /// What to open.

@@ -1,6 +1,7 @@
 //! Manga from the internet. The app itself knows no site: extension stores are added by their
 //! links, their extensions are installed from there, and `runner` runs them.
 
+mod bridge;
 pub mod browser;
 pub mod catalogue;
 mod chapter;
@@ -309,6 +310,9 @@ pub trait Answers: Send + Sync {
     ) -> Result<Value> {
         self.call(what, with, stop)
     }
+
+    /// Closes the hidden browser of the extensions, if it runs.
+    fn stop_browser(&self) {}
 }
 
 impl Answers for Runner {
@@ -318,6 +322,10 @@ impl Answers for Runner {
 
     fn is_running(&self) -> bool {
         Runner::is_running(self)
+    }
+
+    fn stop_browser(&self) {
+        Runner::stop_browser(self)
     }
 
     fn follow(
@@ -377,7 +385,13 @@ impl Online {
                 "The \"runner\" folder is missing. It belongs next to the app, where the \
                  download has it",
             )?;
-            Ok(Arc::new(Runner::start(&program, data)?))
+            // `data` is the runner's own folder, beside the browser's.
+            let browser = bridge::open_browser(
+                std::env::current_exe()?,
+                data.parent().unwrap_or(data).join(BROWSER),
+                data.join("webviews.log"),
+            );
+            Ok(Arc::new(Runner::start(&program, data, browser)?))
         })
     }
 
@@ -794,6 +808,8 @@ impl Online {
             bail!("Close the browser window first");
         };
         let runner = self.runner(&mut lock(&self.running))?;
+        // It keeps its files open.
+        runner.stop_browser();
         runner.call("forgetSessions", json!({}), &|| false)?;
         let folder = self.folder.join(BROWSER);
         let start = Instant::now();
