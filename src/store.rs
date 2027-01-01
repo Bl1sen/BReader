@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-const VERSION: i32 = 4;
+const VERSION: i32 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Layout {
@@ -46,6 +46,37 @@ pub enum Sort {
     LastRead,
     Title,
     Added,
+    /// The best first, and those without a rating last.
+    Stars,
+}
+
+/// Your own rating of a series, from 0 to 5 stars in halves. Not rated is something else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Stars(u8);
+
+impl Stars {
+    pub const NONE: Self = Self(0);
+    pub const MOST: Self = Self(10);
+
+    pub fn of_halves(halves: u8) -> Self {
+        Self(halves).min(Self::MOST)
+    }
+
+    pub const fn halves(self) -> u8 {
+        self.0
+    }
+
+    /// "4" or "4.5"
+    pub fn number(self) -> String {
+        (f32::from(self.0) / 2.0).to_string()
+    }
+}
+
+impl std::fmt::Display for Stars {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let word = if self.0 == 2 { "star" } else { "stars" };
+        write!(f, "{} {word}", self.number())
+    }
 }
 
 /// A shelf that fills itself with everything that fits its rule.
@@ -231,7 +262,7 @@ pub struct Row {
     pub volume: Volume,
 }
 
-/// The reading of one day or month.
+/// The reading of one day, month or year.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bucket {
     pub label: String,
@@ -244,6 +275,8 @@ pub struct Stats {
     /// The last 30 days and 12 months, oldest first.
     pub days: Vec<Bucket>,
     pub months: Vec<Bucket>,
+    /// From the first sitting to now, by month or, after some years, by year.
+    pub all: Vec<Bucket>,
     pub seconds: u64,
     pub pages: u64,
     /// Days in a row with some reading, up to today or yesterday.
@@ -251,6 +284,9 @@ pub struct Stats {
     /// Id, title and seconds of every book.
     pub books: Vec<(String, String, u64)>,
 }
+
+/// Months in the chart of all time, before it goes by years.
+const MOST_MONTHS: i64 = 60;
 
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -366,6 +402,7 @@ impl Store {
                  ) WITHOUT ROWID;",
             )?;
         }
+        ratings_table(&change)?;
         change.pragma_update(None, "user_version", VERSION)?;
         change.commit()?;
         Ok(Self { db })
@@ -614,6 +651,32 @@ impl Store {
         Ok(())
     }
 
+    /// The series with a rating, by their keys in small letters.
+    pub fn ratings(&self) -> Result<HashMap<String, Stars>> {
+        let mut query = self
+            .db
+            .prepare_cached("SELECT series, half_stars FROM ratings")?;
+        let rows = query.query_map([], |r| {
+            let key = r.get::<_, String>(0)?.to_lowercase();
+            Ok((key, Stars::of_halves(r.get(1)?)))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Rates a series by its key, or takes its rating away. It stays when the series is gone.
+    pub fn rate(&self, series: &str, stars: Option<Stars>) -> Result<()> {
+        match stars {
+            Some(stars) => self.db.execute(
+                "INSERT OR REPLACE INTO ratings VALUES(?1, ?2)",
+                params![series, stars.halves()],
+            )?,
+            None => self
+                .db
+                .execute("DELETE FROM ratings WHERE series = ?1", [series])?,
+        };
+        Ok(())
+    }
+
     /// Puts an online series into the library, or stores what is new about it. Returns how many
     /// chapters are new.
     pub fn save_online(&mut self, series: &online::Series) -> Result<usize> {
@@ -753,7 +816,12 @@ impl Store {
     /// Counts days by the clock of this PC.
     pub fn stats(&self) -> Result<Stats> {
         // `ago` counts back from now, so that days without reading are there too.
-        let buckets = |most: i64, unit: &str, start: &str, form: &str| -> Result<Vec<Bucket>> {
+        let buckets = |most: i64,
+                       unit: &str,
+                       start: &str,
+                       form: &str,
+                       with_year: bool|
+         -> Result<Vec<Bucket>> {
             let mut query = self.db.prepare(&format!(
                 "WITH RECURSIVE n(ago) AS (SELECT {most} UNION ALL SELECT ago - 1 FROM n WHERE ago > 0),
                  times AS (
@@ -777,24 +845,43 @@ impl Store {
             })?;
             rows.map(|row| {
                 let (time, seconds, pages) = row?;
-                let mut parts = time
-                    .split('-')
-                    .skip(1)
-                    .filter_map(|p| p.parse::<usize>().ok());
-                let month = parts.next().map_or("", |m| MONTHS[(m - 1).min(11)]);
                 Ok(Bucket {
-                    label: match parts.next() {
-                        Some(day) => format!("{month} {day}"),
-                        None => month.to_owned(),
-                    },
+                    label: label(&time, with_year),
                     seconds: seconds as u64,
                     pages: pages as u64,
                 })
             })
             .collect()
         };
-        let days = buckets(29, "days", "start of day", "%Y-%m-%d")?;
-        let months = buckets(11, "months", "start of month", "%Y-%m")?;
+        let days = buckets(29, "days", "start of day", "%Y-%m-%d", false)?;
+        let months = buckets(11, "months", "start of month", "%Y-%m", false)?;
+        // Months and years that began since the first sitting.
+        let (past_months, past_years): (i64, i64) = self.db.query_row(
+            "WITH ends AS (
+                 SELECT date('now', 'localtime') AS now,
+                        coalesce(date(min(started_at) / 1000, 'unixepoch', 'localtime'),
+                                 date('now', 'localtime')) AS first
+                 FROM sittings
+             ),
+             years AS (
+                 SELECT strftime('%Y', now) - strftime('%Y', first) AS years,
+                        strftime('%m', now) - strftime('%m', first) AS months FROM ends
+             )
+             SELECT years * 12 + months, years FROM years",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let all = if past_months < MOST_MONTHS {
+            buckets(
+                past_months.max(11),
+                "months",
+                "start of month",
+                "%Y-%m",
+                true,
+            )?
+        } else {
+            buckets(past_years, "years", "start of year", "%Y", false)?
+        };
         let (seconds, pages): (i64, i64) = self.db.query_row(
             "SELECT coalesce(sum(seconds), 0), coalesce(sum(pages), 0) FROM sittings",
             [],
@@ -831,6 +918,7 @@ impl Store {
         Ok(Stats {
             days,
             months,
+            all,
             seconds: seconds as u64,
             pages: pages as u64,
             streak,
@@ -855,6 +943,31 @@ impl Store {
             }
         }
         Ok(found)
+    }
+}
+
+/// Can be repeated, and is at every start: builds with different changes may share one file.
+fn ratings_table(change: &Connection) -> Result<()> {
+    change.execute_batch(
+        "CREATE TABLE IF NOT EXISTS ratings(
+             series TEXT PRIMARY KEY COLLATE NOCASE,
+             half_stars INTEGER NOT NULL CHECK(half_stars BETWEEN 0 AND 10)
+         ) WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
+/// "Jan 5", "Jan" or "2027", from "2027-01-05", "2027-01" or "2027". A month can have its year,
+/// for when the same one comes more than once.
+fn label(time: &str, with_year: bool) -> String {
+    let mut parts = time.split('-');
+    let year = parts.next().unwrap_or_default();
+    let mut parts = parts.filter_map(|p| p.parse::<usize>().ok());
+    match (parts.next().map(|m| MONTHS[(m - 1).min(11)]), parts.next()) {
+        (Some(month), Some(day)) => format!("{month} {day}"),
+        (Some(month), None) if with_year => format!("{month} {year}"),
+        (Some(month), None) => month.to_owned(),
+        (None, _) => year.to_owned(),
     }
 }
 
@@ -1027,6 +1140,84 @@ mod tests {
     }
 
     #[test]
+    fn no_stars_are_not_the_same_as_no_rating() {
+        let store = Store::in_memory();
+        assert!(store.ratings().unwrap().is_empty());
+        store.rate(r"D:\Manga\A", Some(Stars::NONE)).unwrap();
+        store.rate("online:b", Some(Stars::of_halves(9))).unwrap();
+        let all = store.ratings().unwrap();
+        assert_eq!(all[r"d:\manga\a"], Stars::NONE);
+        assert_eq!(all["online:b"].to_string(), "4.5 stars");
+        // The same series again, and then not rated any more.
+        store
+            .rate(r"d:\manga\a", Some(Stars::of_halves(2)))
+            .unwrap();
+        assert_eq!(store.ratings().unwrap()[r"d:\manga\a"].halves(), 2);
+        store.rate(r"D:\manga\a", None).unwrap();
+        assert_eq!(store.ratings().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn stars_are_written_like_people_do() {
+        let words: Vec<String> = [0, 1, 2, 3, 10, 99]
+            .map(|n| Stars::of_halves(n).to_string())
+            .into();
+        let expected = [
+            "0 stars",
+            "0.5 stars",
+            "1 star",
+            "1.5 stars",
+            "5 stars",
+            "5 stars",
+        ];
+        assert_eq!(words, expected);
+    }
+
+    fn months_ago(store: &Store, months: u32) -> i64 {
+        let start = "strftime('%s', 'now', 'localtime', 'start of month', ?1, '+10 days', 'utc')";
+        store
+            .db
+            .query_row(
+                &format!("SELECT CAST({start} AS INTEGER) * 1000"),
+                [format!("-{months} months")],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    fn sit(store: &Store, started_at: i64, seconds: u64) {
+        let sitting = Sitting {
+            started_at,
+            time: Duration::from_secs(seconds),
+            pages: 1,
+        };
+        store.save_sitting("a", &sitting).unwrap();
+    }
+
+    #[test]
+    fn all_time_goes_back_to_the_first_sitting() {
+        let store = Store::in_memory();
+        // A year at least, so that the first days are not one lonely bar.
+        assert_eq!(store.stats().unwrap().all.len(), 12);
+        sit(&store, months_ago(&store, 0), 7);
+        sit(&store, months_ago(&store, 20), 50);
+        let all = store.stats().unwrap().all;
+        assert_eq!(all.len(), 21);
+        assert_eq!((all[0].seconds, all[20].seconds), (50, 7));
+        // With the year, since a month comes more than once.
+        let (month, year) = all[0].label.split_once(' ').unwrap();
+        assert!(MONTHS.contains(&month) && year.parse::<u32>().unwrap() > 2000);
+
+        // Many years are counted by year, and nothing is left out.
+        sit(&store, months_ago(&store, 120), 300);
+        let all = store.stats().unwrap().all;
+        assert_eq!(all.len(), 11);
+        assert_eq!(all[0].seconds, 300);
+        assert!(all.iter().all(|y| y.label.parse::<u32>().is_ok()));
+        assert_eq!(all.iter().map(|y| y.seconds).sum::<u64>(), 357);
+    }
+
+    #[test]
     fn a_file_from_the_first_version_is_upgraded() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("reader.db");
@@ -1044,6 +1235,8 @@ mod tests {
         let store = Store::open(&file).unwrap();
         assert_eq!(store.recent(5).unwrap()[0].1.page, 3);
         assert!(store.folders().unwrap().is_empty());
+        store.rate("a", Some(Stars::NONE)).unwrap();
+        assert_eq!(store.ratings().unwrap().len(), 1);
     }
 
     #[test]

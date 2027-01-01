@@ -13,7 +13,7 @@ use super::{
 use crate::{
     library::Library,
     online::Series,
-    store::{Looked, Settings, Volume},
+    store::{Looked, Settings, Stars, Volume},
     ui::icons,
     update::Now,
 };
@@ -61,6 +61,8 @@ pub enum Wish {
     Stats,
     /// Stores details chosen for a series, by its key.
     Look(String, Box<Looked>),
+    /// Rates a series, by its key, or takes its rating away.
+    Rate(String, Option<Stars>),
     /// Shows a file in its folder.
     Reveal(PathBuf),
     /// Asks again where everything is saved.

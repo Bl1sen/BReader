@@ -49,7 +49,7 @@ fn facts(about: &About) -> String {
         count(about.volumes, "volume"),
         about
             .score
-            .map_or(String::new(), |s| format!("rated {s} %")),
+            .map_or(String::new(), |s| format!("score {s} %")),
     ];
     let all: Vec<String> = all.into_iter().filter(|t| !t.is_empty()).collect();
     all.join(", ")

@@ -16,6 +16,7 @@ mod reader;
 mod screens;
 mod settings;
 mod shortcuts;
+mod stars;
 mod start;
 mod stats;
 mod theme;
@@ -759,6 +760,22 @@ impl App {
                 };
                 if let Err(error) = self.store.save_looked(&series, &looked) {
                     self.say(window, format!("That could not be saved: {error:#}"));
+                }
+                self.reload();
+            }
+            Wish::Rate(series, stars) => {
+                match self.store.rate(&series, stars) {
+                    Ok(()) => {
+                        // Shown at once. A large library takes a moment to be read again.
+                        for one in &mut self.library.series {
+                            if one.key == series {
+                                one.stars = stars;
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        self.say(window, format!("That could not be saved: {error:#}"));
+                    }
                 }
                 self.reload();
             }

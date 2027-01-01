@@ -8,6 +8,7 @@ use super::{
     finder, icons, online,
     pane::{self, Place},
     pictures::{Pictures, What},
+    stars,
     stats::{self, Span},
     theme,
 };
@@ -16,7 +17,7 @@ use crate::{
     library::{Library, ONLINE, Series, State, is_finished, share},
     online::Online,
     search::Query,
-    store::{Category, Settings, Sort, Stats, Volume},
+    store::{Category, Settings, Sort, Stars, Stats, Volume},
 };
 use eframe::egui::{
     self, Align, Align2, Color32, Context, CornerRadius, Id, Key, Layout, Modifiers, Pos2, Rect,
@@ -108,6 +109,8 @@ pub struct Card<'a> {
     pub accent: Option<[u8; 3]>,
     pub problem: Option<&'a str>,
     pub finished: bool,
+    /// Your own rating.
+    pub stars: Option<Stars>,
     /// The cover to show if the other one is not there.
     pub spare: Option<&'a str>,
 }
@@ -402,7 +405,8 @@ impl Page {
                 )
                 .on_hover_text(
                     "Titles, authors and genres.\nAlso genre:comedy, author:name, year:1990-2005, \
-                 score:>80, is:unread, and -genre:horror to leave something out",
+                 score:>80, stars:>3.5, is:unread, \
+                 and -genre:horror to leave something out",
                 );
         });
     }
@@ -706,6 +710,7 @@ impl Page {
                         accent: series.accent(),
                         problem: series.volumes[0].problem.as_deref(),
                         finished: series.state() == State::Finished,
+                        stars: series.stars,
                         spare: (series.online.is_none() && id != series.volumes[0].id)
                             .then_some(&series.volumes[0].id),
                     };
@@ -723,8 +728,10 @@ impl Page {
                     if response.middle_clicked() {
                         *wish = Wish::open(&current.id, Place::Behind);
                     }
+                    let mut rating = Wish::Nothing;
                     menu(&response, current, &series.volumes, wish, |ui| {
                         ui.separator();
+                        stars::menu(ui, series, &mut rating);
                         ui.menu_button("Categories", |ui| {
                             for category in &mut settings.categories {
                                 let by_rule = Filter::new(category).by_rule(series);
@@ -746,6 +753,9 @@ impl Page {
                             }
                         });
                     });
+                    if !matches!(rating, Wish::Nothing) {
+                        *wish = rating;
+                    }
                 }
             });
     }
@@ -913,6 +923,7 @@ impl Page {
                         accent: volume.accent.or(series.accent()),
                         problem: volume.problem.as_deref(),
                         finished: is_finished(volume),
+                        stars: None,
                         spare: None,
                     };
                     let rect = grid
@@ -970,7 +981,12 @@ impl Page {
                 *wish = Wish::ask(pane::Wish::Mark(series.volumes.clone(), read));
             }
         });
-        ui.add_space(12.0);
+        ui.add_space(8.0);
+        let size = vec2(ui.available_width(), 32.0);
+        ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+            stars::rate(ui, series, wish);
+        });
+        ui.add_space(4.0);
         let done = series.volumes.iter().filter(|v| is_finished(v)).count();
         let pages: usize = series.volumes.iter().filter_map(|v| v.pages).sum();
         let known = series.volumes.iter().all(|v| v.pages.is_some());
@@ -1057,15 +1073,18 @@ pub fn card(
         icons::draw(ui.painter(), icons::CHECK, area, theme::TEXT);
     }
     let mut at = pos2(rect.left() + 1.0, picture.bottom() + 9.0);
-    for (words, font, tint) in [
-        (card.title, theme::bold(15.0), theme::TEXT),
-        (card.under.as_str(), theme::text(14.0), theme::FAINT),
-    ] {
-        let words = theme::one_line(ui, words, font, tint, rect.width() - 2.0);
-        let height = words.size().y;
-        ui.painter().galley(at, words, tint);
-        at.y += height + 1.0;
-    }
+    let room = rect.width() - 2.0;
+    let title = theme::one_line(ui, card.title, theme::bold(15.0), theme::TEXT, room);
+    let height = title.size().y;
+    ui.painter().galley(at, title, theme::TEXT);
+    at.y += height + 1.0;
+    let end = card.stars.map_or(rect.right(), |stars| {
+        let right = pos2(rect.right() - 1.0, at.y);
+        stars::small(ui, right, stars, color(card.accent, settings)) - 6.0
+    });
+    let (font, tint) = (theme::text(14.0), theme::FAINT);
+    let under = theme::one_line(ui, &card.under, font, tint, end - at.x);
+    ui.painter().galley(at, under, tint);
     if card.share > 0.0 && !card.finished {
         let line = Rect::from_min_size(
             pos2(rect.left(), rect.bottom() - 6.0),
@@ -1177,6 +1196,7 @@ fn sort_button(ui: &mut Ui, settings: &mut Settings) {
         (Sort::LastRead, "Last read"),
         (Sort::Title, "Title"),
         (Sort::Added, "Newest first"),
+        (Sort::Stars, "Rating"),
     ];
     let now = all
         .iter()

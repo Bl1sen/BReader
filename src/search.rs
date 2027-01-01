@@ -82,6 +82,9 @@ enum Test {
     Status(String),
     Year(u32, u32),
     Score(u32, u32),
+    /// Your own rating, in half stars.
+    Stars(u32, u32),
+    Rated(bool),
     Is(State),
     Online(bool),
     Missing,
@@ -101,7 +104,7 @@ pub struct Query {
     terms: Vec<Term>,
 }
 
-const FIELDS: [(&str, &str); 12] = [
+const FIELDS: [(&str, &str); 13] = [
     ("title", "title"),
     ("by", "by"),
     ("author", "by"),
@@ -112,13 +115,24 @@ const FIELDS: [(&str, &str); 12] = [
     ("year", "year"),
     ("score", "score"),
     ("rating", "score"),
+    ("stars", "stars"),
     ("is", "is"),
     ("has", "is"),
 ];
 
 /// "1990-2005", "1990-", ">1990", "<80" or "1990".
 fn range(text: &str) -> Option<(u32, u32)> {
-    let number = |t: &str| t.trim().parse::<u32>().ok();
+    range_of(text, |t| t.parse().ok())
+}
+
+/// "4.5" stars are 9 halves. There is nothing between two halves.
+fn halves(text: &str) -> Option<u32> {
+    let halves = text.parse::<f32>().ok()? * 2.0;
+    (halves >= 0.0 && halves.fract() == 0.0).then_some(halves as u32)
+}
+
+fn range_of(text: &str, number: impl Fn(&str) -> Option<u32>) -> Option<(u32, u32)> {
+    let number = |t: &str| number(t.trim());
     if let Some(rest) = text.strip_prefix(">=").or(text.strip_suffix(['-', '+'])) {
         return Some((number(rest)?, u32::MAX));
     }
@@ -149,12 +163,15 @@ fn test(field: &str, raw: &str, whole: bool) -> Test {
         "status" => Test::Status(text.text),
         "year" => range(raw).map_or(Test::Never, |(a, b)| Test::Year(a, b)),
         "score" => range(raw).map_or(Test::Never, |(a, b)| Test::Score(a, b)),
+        "stars" => range_of(raw, halves).map_or(Test::Never, |(a, b)| Test::Stars(a, b)),
         "is" => match &text.text[..] {
             "unread" | "new" => Test::Is(State::Unread),
             "reading" | "begun" | "started" => Test::Is(State::Reading),
             "finished" | "read" => Test::Is(State::Finished),
             "online" => Test::Online(true),
             "local" | "file" | "files" => Test::Online(false),
+            "rated" => Test::Rated(true),
+            "unrated" => Test::Rated(false),
             "missing" | "gaps" | "incomplete" => Test::Missing,
             _ => Test::Never,
         },
@@ -277,6 +294,10 @@ impl Test {
                 .about
                 .score
                 .is_some_and(|s| (*from..=*to).contains(&s)),
+            Self::Stars(from, to) => series
+                .stars
+                .is_some_and(|s| (*from..=*to).contains(&s.halves().into())),
+            Self::Rated(rated) => series.stars.is_some() == *rated,
             Self::Is(state) => series.state() == *state,
             Self::Online(online) => (series.folder == ONLINE) == *online,
             Self::Missing => series.gaps,
@@ -339,7 +360,7 @@ pub fn likeness(a: &str, b: &str) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::about::About;
+    use crate::{about::About, store::Stars};
 
     fn series() -> Series {
         let mut series = Series::new("k".into(), "Hunter's Café".into(), 1, Vec::new());
@@ -393,6 +414,33 @@ mod tests {
             assert_eq!(Query::parse(text).fits(&series), expected, "{text}");
         }
         assert!(Query::parse("  genre: ").is_empty());
+    }
+
+    #[test]
+    fn own_stars_can_be_searched() {
+        let rated = |halves: Option<u8>| {
+            let mut series = series();
+            series.stars = halves.map(Stars::of_halves);
+            series
+        };
+        for (text, none, zero, some) in [
+            ("stars:4.5", false, false, true),
+            ("stars:>4", false, false, true),
+            ("stars:>4.5", false, false, false),
+            ("stars:4-5", false, false, true),
+            ("stars:<1", false, true, false),
+            ("stars:0", false, true, false),
+            ("stars:4.3", false, false, false),
+            ("is:rated", false, true, true),
+            ("is:unrated", true, false, false),
+            // What others think stays apart.
+            ("score:82", true, true, true),
+        ] {
+            let query = Query::parse(text);
+            assert_eq!(query.fits(&rated(None)), none, "{text}, not rated");
+            assert_eq!(query.fits(&rated(Some(0))), zero, "{text}, 0 stars");
+            assert_eq!(query.fits(&rated(Some(9))), some, "{text}, 4.5 stars");
+        }
     }
 
     #[test]

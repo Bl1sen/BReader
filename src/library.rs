@@ -8,7 +8,7 @@ use crate::{
     online,
     search::Words,
     shelf,
-    store::{Details, Looked, Progress, Sort, Store, Volume},
+    store::{Details, Looked, Progress, Sort, Stars, Store, Volume},
 };
 use anyhow::Result;
 use std::{
@@ -48,6 +48,8 @@ pub struct Series {
     /// From its files, and then from where it was looked up.
     pub about: About,
     pub looked: Option<Looked>,
+    /// Your own rating, if there is one. It can be 0 stars.
+    pub stars: Option<Stars>,
     /// The title to look it up by.
     pub search: String,
     /// Volumes or chapters are missing.
@@ -118,6 +120,7 @@ impl Series {
             online: None,
             about: About::default(),
             looked: None,
+            stars: None,
             search: String::new(),
             gaps: false,
             words: Words::default(),
@@ -294,6 +297,10 @@ impl Library {
                 series.push(one);
             }
         }
+        let ratings = store.ratings()?;
+        for one in &mut series {
+            one.stars = ratings.get(&one.key.to_lowercase()).copied();
+        }
         series.sort_by(|a, b| natural(&a.title, &b.title).then_with(|| a.key.cmp(&b.key)));
         let mut places = HashMap::new();
         for (s, one) in series.iter().enumerate() {
@@ -381,6 +388,7 @@ impl Library {
             Sort::Added => {
                 places.sort_by_key(|&i| std::cmp::Reverse(self.series[i].added_at()));
             }
+            Sort::Stars => places.sort_by_key(|&i| std::cmp::Reverse(self.series[i].stars)),
         }
         places
     }
@@ -671,5 +679,43 @@ mod tests {
         assert_eq!(between.current(), Some(2));
         let done = series(vec![volume("1", 5, Some(true)), volume("2", 0, Some(true))]);
         assert_eq!((done.state(), done.current()), (State::Finished, None));
+    }
+
+    #[test]
+    fn the_best_rated_come_first_and_unrated_ones_last() {
+        let store = Store::in_memory();
+        let rated = |title: &str, halves: Option<u8>| {
+            let mut one = Series::new(title.into(), title.into(), 1, vec![volume("1", 0, None)]);
+            one.stars = halves.map(Stars::of_halves);
+            one
+        };
+        let mut library = Library::load(&store).unwrap();
+        library.series = vec![
+            rated("a", None),
+            rated("b", Some(0)),
+            rated("c", Some(9)),
+            rated("d", Some(10)),
+        ];
+        assert_eq!(library.sorted(Sort::Stars, |_| true), [3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn a_rating_is_found_again_after_a_scan() {
+        let mut store = Store::in_memory();
+        store.add_folder(Path::new("/manga")).unwrap();
+        let found = [shelf::Found {
+            id: "/manga/A/1.cbz".into(),
+            series: "/manga/A".into(),
+            series_title: "A".into(),
+            label: "1".into(),
+            stamp: 1,
+        }];
+        store.save_found(1, &found).unwrap();
+        store.rate("/Manga/a", Some(Stars::of_halves(7))).unwrap();
+        // Gone for a while, such as on another drive.
+        store.save_found(1, &[]).unwrap();
+        store.save_found(1, &found).unwrap();
+        let library = Library::load(&store).unwrap();
+        assert_eq!(library.series[0].stars, Some(Stars::of_halves(7)));
     }
 }
