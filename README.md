@@ -42,9 +42,9 @@ Keep the `runner` folder next to `BReader.exe`. It runs the extensions. Extensio
 
 ## Getting it
 
-Download `BReader.zip` from [the newest release](https://github.com/Bl1sen/Manga-Reader-Downloads/releases/latest), unzip all of it, and start `BReader.exe`. Keep it in a folder of your own, not in `C:\Program Files`, where the app may not change its own files.
+Download `BReader.zip` from [the newest release](https://github.com/Bl1sen/BReader/releases/latest), unzip all of it, and start `BReader.exe`. Keep it in a folder of your own, not in `C:\Program Files`, where the app may not change its own files.
 
-Every change on `main` becomes a release there, made by `.github/workflows/windows.yml` with the secret `DOWNLOADS_TOKEN`: a fine-grained key that may write the contents of that repository only. Publishing fails once the key has expired, until a new one is stored.
+Every change on `main` becomes a release of this repository, made by `.github/workflows/windows.yml`. It needs no secret: the workflow uses the key GitHub gives each run. The app looks for its new versions in the releases of the repository it was built in.
 
 Each release also has `Manga-Reader.zip`, which is what the app downloads to update itself. It holds the app as `manga-reader.exe`, the name copies from before BReader look for. An update puts it in place of the running app, whatever that is called, so a copy that was once Manga Reader keeps its old file name and its shortcuts.
 
