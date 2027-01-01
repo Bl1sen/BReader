@@ -269,7 +269,7 @@ fn chapters_are_downloaded_into_folders() {
     let library = Library::load(&store).unwrap();
     assert_eq!(library.series.len(), 1);
     assert_eq!(library.series[0].folder, ONLINE);
-    assert_eq!(library.downloads, files);
+    assert_eq!(*library.downloads, files);
     // Until it is taken out, which leaves the files.
     store.remove_online(&series.id()).unwrap();
     let library = Library::load(&store).unwrap();

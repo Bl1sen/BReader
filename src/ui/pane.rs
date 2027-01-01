@@ -12,8 +12,9 @@ use super::{
 };
 use crate::{
     library::Library,
+    mihon::{self, Backup},
     online::Series,
-    store::{Looked, Settings, Stars, Volume},
+    store::{Looked, Settings, Stars, Volume, import::Way},
     ui::icons,
     update::Now,
 };
@@ -22,7 +23,7 @@ use eframe::egui::{
     Sense, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportCommand, ViewportId, WidgetInfo, pos2,
     vec2,
 };
-use std::{collections::BTreeSet, path::PathBuf, time::Instant};
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Instant};
 
 const NAME: &str = "Manga Reader";
 const STRIP: f32 = 46.0;
@@ -71,6 +72,10 @@ pub enum Wish {
     Rate(String, Option<Stars>),
     /// Shows a file in its folder.
     Reveal(PathBuf),
+    /// Brings a backup into the library.
+    Import(Arc<Backup>, Way),
+    /// Goes back to a copy of the library.
+    Restore(PathBuf),
     /// Asks again where everything is saved.
     MoveHome,
     /// Looks for a new version of the app.
@@ -81,7 +86,10 @@ pub enum Wish {
 
 /// What every window shows.
 pub struct Shown<'a> {
+    /// What the open profile has of the library.
     pub library: &'a Library,
+    /// All of it.
+    pub whole: &'a Library,
     pub settings: &'a mut Settings,
     pub recent: &'a [start::Recent],
     /// Covers made and to make.
@@ -192,7 +200,11 @@ impl Pane {
             let files = i.raw.dropped_files.iter();
             files.filter_map(start::dropped_path).collect::<Vec<_>>()
         }) {
-            wishes.push(Wish::Open(path, Place::Here));
+            if mihon::is_backup(&path) {
+                self.card.read_backup(&path, &ctx);
+            } else {
+                wishes.push(Wish::Open(path, Place::Here));
+            }
         }
 
         let asleep = self.card.is_open();
@@ -235,6 +247,8 @@ impl Pane {
             self.read(&mut inside, at, &mut shown, &actions, pads, &mut wishes);
         } else if shown.library.folders.is_empty()
             && shown.library.series.is_empty()
+            // Or there would be no way to another profile.
+            && !shown.settings.has_profiles()
             && !self.page.online.is_open()
         {
             match start::show(&mut inside, shown.recent, shown.settings) {
@@ -255,6 +269,7 @@ impl Pane {
                 library::Wish::Do(action) => {
                     self.general(action, &ctx, &mut wishes);
                 }
+                library::Wish::Profiles => self.card.toggle(Some(Section::Profiles)),
                 library::Wish::Ask(wish) => wishes.push(*wish),
             }
             if let Some(text) = self.page.say.take() {
@@ -274,7 +289,7 @@ impl Pane {
             self.toast.say(text);
         }
         let around = settings::Around {
-            library: shown.library,
+            library: shown.whole,
             settings: shown.settings,
             online: &mut self.page.online,
             saved_in: &self.page.saved_in,
@@ -284,9 +299,12 @@ impl Pane {
         };
         match self.card.show(ui, window, around) {
             settings::Wish::Nothing => {}
-            settings::Wish::Stores => {
+            page @ (settings::Wish::Stores | settings::Wish::Sources) => {
                 self.card.close();
                 self.page.stores();
+                if matches!(page, settings::Wish::Sources) {
+                    self.page.online.open();
+                }
                 if self.active.is_some() {
                     self.show_tab(None);
                     wishes.push(Wish::Home);

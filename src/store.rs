@@ -7,6 +7,7 @@ use crate::{
     online::{self, Chapter},
     pairing::Fixes,
     picture::Scaling,
+    profiles::{Homes, Profile},
     shelf::{self, Found},
 };
 use anyhow::{Context, Result, bail};
@@ -17,6 +18,8 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+
+pub mod import;
 
 /// Changes of version 5 are made by functions that can run again and again, and that run at every
 /// start. So it does not matter in which order versions with only some of them were used.
@@ -132,7 +135,13 @@ pub struct Settings {
     pub look_up: bool,
     /// Gets new versions of the app by itself.
     pub auto_update: bool,
+    /// Those of the open profile. The others keep theirs themselves.
     pub categories: Vec<Category>,
+    /// Never empty.
+    pub profiles: Vec<Profile>,
+    /// The open one, by its id.
+    pub profile: u32,
+    pub homes: Homes,
     /// Whose translations are shown, by the key of the series. All of them if it is not here.
     pub translators: BTreeMap<String, BTreeSet<String>>,
     /// Gaps and duplicates that are put away, but can still be looked at.
@@ -172,6 +181,9 @@ impl Default for Settings {
             look_up: true,
             auto_update: true,
             categories: Vec::new(),
+            profiles: vec![Profile::main()],
+            profile: 1,
+            homes: Homes::default(),
             translators: BTreeMap::new(),
             hidden: BTreeSet::new(),
             ignored: BTreeSet::new(),

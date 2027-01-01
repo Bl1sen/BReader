@@ -9,7 +9,7 @@ use super::{
     finder, icons, online,
     pane::{self, Place},
     pictures::{Pictures, What},
-    stars,
+    profiles, stars,
     stats::{self, Span},
     theme,
 };
@@ -36,11 +36,16 @@ const GAP: f32 = 16.0;
 /// Room under a cover for its title.
 pub const WORDS: f32 = 62.0;
 const GOING: f32 = 250.0;
+const EMPTY: &str = "Nothing is in this profile yet. Folders and online series that you add now go into \
+                     it. You can also open another profile, right-click a series there and choose \
+                     Profiles.";
 
 pub enum Wish {
     Nothing,
     /// Something this window can do.
     Do(Action),
+    /// The settings of the profiles.
+    Profiles,
     /// Something only the app can do.
     Ask(Box<pane::Wish>),
 }
@@ -75,6 +80,8 @@ pub struct Page {
     pub saved_in: PathBuf,
     pub pictures: Pictures,
     shelf: Shelf,
+    /// The profile shown last.
+    profile: Option<u32>,
     search: String,
     /// Folder and key of the series that is open.
     series: Option<(i64, String)>,
@@ -128,6 +135,7 @@ impl Page {
             saved_in: covers.parent().map(PathBuf::from).unwrap_or_default(),
             pictures: Pictures::new(covers, online.clone(), ctx),
             shelf: Shelf::All,
+            profile: None,
             search: String::new(),
             series: None,
             side: false,
@@ -165,6 +173,12 @@ impl Page {
         let window = ui.max_rect();
         let mut wish = Wish::Nothing;
         self.pictures.begin(&ctx);
+        let before = self.profile.replace(settings.profile);
+        if before.is_some_and(|before| before != settings.profile) {
+            // Places among the categories mean others now.
+            self.search.clear();
+            self.choose(Shelf::All);
+        }
         if self.series.is_some() && self.opened(library).is_none() {
             // Its folder was removed or renamed.
             (self.series, self.matcher) = (None, None);
@@ -429,6 +443,10 @@ impl Page {
                 .max_rect(area.shrink2(vec2(10.0, 12.0))),
         );
         let ui = &mut inside;
+        if profiles::button(ui, settings) {
+            *wish = Wish::Profiles;
+        }
+        ui.add_space(2.0);
         let foot = if busy.is_some() { 44.0 } else { 0.0 };
         let categories = &settings.categories;
         let count = |shelf: Shelf| {
@@ -671,6 +689,8 @@ impl Page {
                 if shown.is_empty() {
                     let why = if !search.is_empty() {
                         "Nothing fits your search."
+                    } else if library.series.is_empty() && settings.has_profiles() {
+                        EMPTY
                     } else if library.series.is_empty() {
                         "No books found here yet. Folders of pictures, CBZ, CBR, 7z, PDF and EPUB \
                          all count."
@@ -679,13 +699,13 @@ impl Page {
                     } else {
                         "Nothing on this shelf."
                     };
-                    ui.painter().text(
-                        origin + vec2(2.0, before),
-                        Align2::LEFT_TOP,
-                        why,
-                        theme::text(16.0),
-                        theme::SOFT,
-                    );
+                    let font = theme::text(16.0);
+                    let why = why.to_owned();
+                    let why = ui
+                        .painter()
+                        .layout(why, font, theme::SOFT, width.min(760.0));
+                    ui.painter()
+                        .galley(origin + vec2(2.0, before), why, theme::SOFT);
                 }
                 for place in grid.visible(view, before) {
                     let series = &library.series[shown[place]];
@@ -753,6 +773,7 @@ impl Page {
                                 ui.close();
                             }
                         });
+                        profiles::menu(ui, settings, series);
                     });
                     if !matches!(rating, Wish::Nothing) {
                         *wish = rating;
@@ -839,6 +860,8 @@ impl Page {
                 vec2(inside.width(), 4.0),
             );
             let done = (book.page + usize::from(book.page > 0)) as f32 / book.pages.max(1) as f32;
+            // Not known yet.
+            let done = if book.pages == 0 { done.min(0.5) } else { done };
             progress(ui, line, done, color(book.accent, settings));
             if response.clicked() {
                 *wish = Wish::open(&book.id, place_for(ui));
@@ -1145,9 +1168,10 @@ pub fn one_state(volume: &Volume) -> String {
     match &volume.progress {
         _ if volume.problem.is_some() => "Cannot be opened".to_owned(),
         Some(p) if p.finished => "Read".to_owned(),
-        Some(p) if p.page > 0 || p.within > 0.0 => {
-            format!("Page {} of {}", p.page + 1, pages.unwrap_or(p.pages))
-        }
+        Some(p) if p.page > 0 || p.within > 0.0 => match pages.unwrap_or(p.pages) {
+            0 => format!("Page {}", p.page + 1),
+            pages => format!("Page {} of {pages}", p.page + 1),
+        },
         _ => pages.map_or(String::new(), |n| {
             format!("{n} {}", if n == 1 { "page" } else { "pages" })
         }),

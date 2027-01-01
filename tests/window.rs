@@ -1,5 +1,7 @@
 //! The real window, drawn without opening one. Screenshots go to `target/tmp/screens`.
 
+mod backup;
+
 use eframe::egui::{Key, Modifiers, PointerButton, Vec2, accesskit::Role, pos2, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use manga_reader::{
@@ -2163,6 +2165,7 @@ fn settings_fit_a_small_window() {
         "Reading",
         "Look",
         "Library",
+        "Profiles",
         "Online",
         "Updates",
         "Shortcuts",
@@ -2174,4 +2177,274 @@ fn settings_fit_a_small_window() {
         window.run_steps(6);
         picture(&mut window, &format!("settings small {section}"));
     }
+}
+
+#[test]
+fn profiles_have_their_own_manga_and_categories() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let other = folder.path().join("Other");
+    std::fs::create_dir_all(other.join("Dorohedoro")).unwrap();
+    book(&other.join("Dorohedoro"), "Volume 1", &[PAGE; 4]);
+    let stored = || {
+        let store = Store::open(&folder.path().join("reader.db")).unwrap();
+        store.settings().unwrap()
+    };
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    let press = |window: &mut Harness<'_, App>, name: &str| {
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(6);
+    };
+    let here = |window: &Harness<'_, App>, name: &str| {
+        window.query_by_role_and_label(Role::Button, name).is_some()
+    };
+    let switch = |window: &mut Harness<'_, App>, from: &str, to: &str| {
+        press(window, &format!("Profile {from}"));
+        window.get_by_role_and_label(Role::RadioButton, to).click();
+        window.run_steps(6);
+    };
+    // Something to go on with, which the other profile must not show.
+    press(&mut window, "Berserk");
+    press(&mut window, "Start reading");
+    until_page(&mut window, 0);
+    window.key_press(Key::Space);
+    until_page(&mut window, 1);
+    window.key_press(Key::Escape);
+    window.run_steps(3);
+    window.key_press(Key::Escape);
+    window.run_steps(3);
+    assert!(here(&window, "Continue Berserk"));
+
+    // A new profile, from the shelves.
+    press(&mut window, "Profile Main");
+    picture(&mut window, "profile menu");
+    press(&mut window, "New or change");
+    picture(&mut window, "profile settings one");
+    let fields: Vec<_> = window.get_all_by_role(Role::TextInput).collect();
+    fields.last().unwrap().focus();
+    drop(fields);
+    window.run_steps(2);
+    let fields: Vec<_> = window.get_all_by_role(Role::TextInput).collect();
+    fields.last().unwrap().type_text("Second");
+    drop(fields);
+    window.run_steps(4);
+    press(&mut window, "Add profile");
+    assert_eq!(stored().profiles.len(), 2);
+    picture(&mut window, "profile settings");
+    press(&mut window, "Close settings");
+
+    // One series is in both.
+    window
+        .get_by_role_and_label(Role::Button, "Akira")
+        .click_secondary();
+    window.run_steps(4);
+    window.get_by_label_contains("Profiles").click();
+    window.run_steps(6);
+    picture(&mut window, "profile series menu");
+    window
+        .get_by_role_and_label(Role::CheckBox, "Second")
+        .click();
+    window.run_steps(4);
+    window.key_press(Key::Escape);
+    window.run_steps(4);
+
+    switch(&mut window, "Main", "Second");
+    assert!(here(&window, "Akira"));
+    for name in ["Berserk", "Chobits", "Continue Berserk"] {
+        assert!(!here(&window, name), "{name} is only in the first one");
+    }
+    // A folder goes into the profile that is open.
+    window.state_mut().add_folder(&other);
+    until_covers(&mut window, "Dorohedoro");
+    picture(&mut window, "profile second");
+    press(&mut window, "New category");
+    let name = |w: &Harness<'_, App>| w.get_all_by_role(Role::TextInput).next().unwrap().rect();
+    let at = name(&window).center();
+    click(&mut window, at.x, at.y);
+    window.run_steps(2);
+    window.event(eframe::egui::Event::Text("Mine".into()));
+    window.run_steps(4);
+    press(&mut window, "Save category");
+    assert!(here(&window, "Mine"));
+
+    switch(&mut window, "Second", "Main");
+    assert!(here(&window, "Berserk") && here(&window, "Akira"));
+    assert!(here(&window, "Continue Berserk"));
+    assert!(!here(&window, "Dorohedoro") && !here(&window, "Mine"));
+
+    // A folder around both takes their place, and the series stay where they were.
+    window.state_mut().add_folder(folder.path());
+    until_covers(&mut window, "Chobits");
+    assert!(here(&window, "Berserk") && !here(&window, "Dorohedoro"));
+
+    // Deleting asks again, and loses no manga.
+    press(&mut window, "Profile Main");
+    press(&mut window, "New or change");
+    press(&mut window, "Delete Second");
+    assert_eq!(stored().profiles.len(), 2);
+    press(&mut window, "Really delete Second");
+    assert_eq!(stored().profiles.len(), 1);
+    press(&mut window, "Close settings");
+    assert!(here(&window, "Dorohedoro"));
+}
+
+#[test]
+fn a_backup_replaces_the_library_and_can_be_undone() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let file = folder.path().join("app.mihon.tachibk");
+    std::fs::write(&file, backup::sample()).unwrap();
+    // One of its two sources is installed.
+    let online = folder.path().join("online");
+    std::fs::create_dir(&online).unwrap();
+    let list = serde_json::json!({"installed": [{
+        "package": "a.b", "name": "Site", "version": "1", "code": 1, "key": "ab", "icon": "",
+        "adult": false, "sources": [{"id": "7", "name": "Site", "lang": "en"}],
+    }]});
+    std::fs::write(online.join("online.json"), list.to_string()).unwrap();
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    let wait = |window: &mut Harness<'_, App>, name: &str| {
+        until(window, name, |w| {
+            w.query_by_role_and_label(Role::Button, name).is_some()
+        });
+        window.run_steps(4);
+    };
+    let press = |window: &mut Harness<'_, App>, name: &str| {
+        wait(window, name);
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(4);
+    };
+    let stored = || Store::open(&folder.path().join("reader.db")).unwrap();
+
+    let ctx = window.ctx.clone();
+    window.state_mut().import_backup(&file, &ctx);
+    wait(&mut window, "Combine with my library");
+    assert!(window.query_by_label("Missing sources").is_some());
+    picture(&mut window, "import");
+    window
+        .get_by_role_and_label(Role::RadioButton, "Replace")
+        .click();
+    window.run_steps(4);
+    press(&mut window, "Replace my library");
+    picture(&mut window, "import sure");
+    assert_eq!(stored().folders().unwrap().len(), 1, "nothing happened yet");
+    press(&mut window, "Yes, replace my library");
+    wait(&mut window, "Done");
+    picture(&mut window, "import done");
+    assert!(stored().folders().unwrap().is_empty());
+    assert!(root.join("Akira/Volume 1/0.png").exists());
+    let names = |settings: Settings| -> Vec<String> {
+        settings.categories.into_iter().map(|c| c.name).collect()
+    };
+    assert_eq!(names(stored().settings().unwrap()), ["Best", "Later"]);
+
+    // What is missing can be seen later too.
+    press(&mut window, "Show in Online sources");
+    assert!(window.query_by_label("Missing sources").is_some());
+    wait(&mut window, "Find");
+    picture(&mut window, "missing sources");
+    press(&mut window, "Library");
+    wait(&mut window, "Blue Sea");
+    picture(&mut window, "imported");
+
+    press_keys(&mut window);
+    window.get_by_role_and_label(Role::Tab, "Library").click();
+    window.run_steps(4);
+    picture(&mut window, "import copies");
+    window
+        .get_by_role_and_label(Role::Button, "Go back")
+        .scroll_to_me();
+    window.run_steps(10);
+    picture(&mut window, "import copies");
+    press(&mut window, "Go back");
+    press(&mut window, "Yes, go back");
+    press(&mut window, "Done");
+    assert_eq!(stored().folders().unwrap().len(), 1);
+    assert!(names(stored().settings().unwrap()).is_empty());
+    press_keys(&mut window);
+    until_covers(&mut window, "Chobits");
+    assert!(
+        window
+            .query_by_role_and_label(Role::Button, "Blue Sea")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_backup_goes_into_the_open_profile() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let file = folder.path().join("app.mihon.tachibk");
+    std::fs::write(&file, backup::sample()).unwrap();
+    let stored = || Store::open(&folder.path().join("reader.db")).unwrap();
+    {
+        let mut store = stored();
+        store.add_folder(&root).unwrap();
+        let mut settings = Settings::default();
+        settings.add_profile("Second");
+        settings.open_profile(2);
+        store.save_settings(&settings).unwrap();
+    }
+    let mut window = window(folder.path(), None, SIZE);
+    window.run_steps(4);
+    let press = |window: &mut Harness<'_, App>, name: &str| {
+        until(window, name, |w| {
+            w.query_by_role_and_label(Role::Button, name).is_some()
+        });
+        window.run_steps(4);
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(4);
+    };
+    for replace in [false, true] {
+        let ctx = window.ctx.clone();
+        window.state_mut().import_backup(&file, &ctx);
+        until(&mut window, "the backup", |w| {
+            w.query_by_role_and_label(Role::Button, "Combine with my library")
+                .is_some()
+        });
+        window.run_steps(4);
+        if replace {
+            window
+                .get_by_role_and_label(Role::RadioButton, "Replace")
+                .click();
+            window.run_steps(4);
+            press(&mut window, "Replace my library");
+            picture(&mut window, "import into profile");
+            press(&mut window, "Yes, replace my library");
+        } else {
+            press(&mut window, "Combine with my library");
+        }
+        press(&mut window, "Done");
+        let store = stored();
+        let (mut settings, all) = (store.settings().unwrap(), store.online().unwrap());
+        assert_eq!(
+            store.folders().unwrap().len(),
+            1,
+            "the other profile has it"
+        );
+        assert_eq!(all.len(), 2);
+        for (series, _) in &all {
+            assert!(settings.has_series(&series.id(), 0));
+        }
+        assert_eq!(settings.categories.len(), 2);
+        settings.open_profile(1);
+        for (series, _) in &all {
+            assert!(!settings.has_series(&series.id(), 0));
+        }
+        assert!(settings.categories.is_empty());
+        assert!(settings.has_folder(1));
+    }
+}
+
+/// Opens or closes the settings.
+fn press_keys(window: &mut Harness<'_, App>) {
+    press(window, Modifiers::COMMAND, Key::Comma);
+    window.run_steps(4);
 }

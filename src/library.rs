@@ -8,7 +8,7 @@ use crate::{
     online,
     search::Words,
     shelf,
-    store::{Details, Looked, Progress, Sort, Stars, Store, Volume},
+    store::{Details, Looked, Progress, Settings, Sort, Stars, Store, Volume},
 };
 use anyhow::Result;
 use std::{
@@ -28,6 +28,8 @@ const TELL_EVERY: Duration = Duration::from_millis(700);
 pub const ONLINE: i64 = 0;
 /// Books under "Continue reading".
 const GOING: usize = 3;
+/// Books looked through for those.
+const RECENT: usize = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -90,10 +92,14 @@ pub struct Library {
     pub going: Vec<Going>,
     /// Duplicates, and what is missing.
     pub findings: Findings,
+    /// Online series without any chapters yet, which only happens to those from a backup.
+    pub empty: Vec<Arc<online::Series>>,
     /// The progress in online chapters by id, also of series that are not in the library.
-    pub online: HashMap<String, (Progress, i64)>,
+    pub online: Arc<HashMap<String, (Progress, i64)>>,
     /// The files of downloaded chapters, by the ids of these.
-    pub downloads: HashMap<String, PathBuf>,
+    pub downloads: Arc<HashMap<String, PathBuf>>,
+    /// The books read last, newest first.
+    recent: Arc<Vec<(String, Progress)>>,
     /// Places of series and volume by id, in small letters.
     places: HashMap<String, (usize, usize)>,
 }
@@ -106,6 +112,8 @@ pub fn is_finished(volume: &Volume) -> bool {
 pub fn share(progress: Option<&Progress>) -> f32 {
     match progress {
         Some(p) if p.finished => 1.0,
+        // From a backup, which does not say how many pages there are.
+        Some(p) if p.page > 0 && p.pages == 0 => 0.5,
         // The first page alone is hardly a start.
         Some(p) if p.page > 0 || p.within > 0.0 => {
             ((p.page + 1) as f32 / p.pages.max(1) as f32).min(1.0)
@@ -250,7 +258,7 @@ impl Series {
                 Volume {
                     label: chapter.name(),
                     added_at,
-                    pages: progress.as_ref().map(|p| p.pages),
+                    pages: progress.as_ref().map(|p| p.pages).filter(|n| *n > 0),
                     accent: None,
                     size: None,
                     problem: None,
@@ -278,6 +286,13 @@ impl Series {
         let count = shares.clone().count().max(1);
         shares.sum::<f32>() / count as f32
     }
+}
+
+/// What is the same in every profile.
+struct Same {
+    online: Arc<HashMap<String, (Progress, i64)>>,
+    downloads: Arc<HashMap<String, PathBuf>>,
+    recent: Arc<Vec<(String, Progress)>>,
 }
 
 impl Library {
@@ -332,8 +347,11 @@ impl Library {
             series.push(one);
         }
         let online = store.online_progress()?;
+        let mut empty = Vec::new();
         for (one, added) in followed {
-            if !one.chapters.is_empty() {
+            if one.chapters.is_empty() {
+                empty.push(Arc::new(one));
+            } else {
                 let mut one = Series::from_online(one, &added, &online);
                 // Only for its cover. The source knows the rest.
                 one.looked = looked.remove(&one.key.to_lowercase());
@@ -349,6 +367,29 @@ impl Library {
         for one in &mut series {
             one.chosen = translators.remove(&one.key).unwrap_or_default();
         }
+        let same = Same {
+            online: Arc::new(online),
+            downloads: Arc::new(downloads),
+            recent: Arc::new(store.recent(RECENT)?),
+        };
+        let mut library = Self::of(folders, series, empty, same);
+        library.going = library.going(|_| true);
+        Ok(library)
+    }
+
+    /// `series` are in order already. What to go on with is still to be found, and the series that
+    /// miss something are still to be marked.
+    fn of(
+        folders: Vec<Folder>,
+        series: Vec<Series>,
+        empty: Vec<Arc<online::Series>>,
+        same: Same,
+    ) -> Self {
+        let Same {
+            online,
+            downloads,
+            recent,
+        } = same;
         let mut places = HashMap::new();
         for (s, one) in series.iter().enumerate() {
             for (v, volume) in one.volumes.iter().enumerate() {
@@ -361,22 +402,49 @@ impl Library {
             series,
             going: Vec::new(),
             findings: Findings::default(),
+            empty,
             online,
             downloads,
+            recent,
         };
         library.findings = finder::look(&library);
-        library.going = library.going(store)?;
-        Ok(library)
+        library
     }
 
-    fn going(&self, store: &Store) -> Result<Vec<Going>> {
+    /// What the open profile shows of it, or `None` if there is only one profile.
+    pub fn in_profile(&self, settings: &Settings) -> Option<Self> {
+        if !settings.has_profiles() {
+            return None;
+        }
+        let here = |s: &&Series| settings.has_series(&s.key, s.folder);
+        let series: Vec<Series> = self.series.iter().filter(here).cloned().collect();
+        let used: HashSet<i64> = series.iter().map(|s| s.folder).collect();
+        let shown = |f: &&Folder| used.contains(&f.number) || settings.has_folder(f.number);
+        let folders = self.folders.iter().filter(shown).cloned().collect();
+        let empty = self.empty.iter();
+        let empty = empty.filter(|s| settings.has_series(&s.id(), ONLINE));
+        let empty = empty.cloned().collect();
+        let same = Same {
+            online: self.online.clone(),
+            downloads: self.downloads.clone(),
+            recent: self.recent.clone(),
+        };
+        let mut library = Self::of(folders, series, empty, same);
+        // Books outside the library are in no profile, so the first one has them.
+        let first = settings.profile == settings.first_profile();
+        library.going = library.going(|id| first && self.find(id).is_none());
+        Some(library)
+    }
+
+    /// `outside` tells of a book that is not in here whether to go on with it.
+    fn going(&self, outside: impl Fn(&str) -> bool) -> Vec<Going> {
         let mut going = Vec::new();
         let mut seen = HashSet::new();
-        for (id, progress) in store.recent(60)? {
+        for (id, progress) in self.recent.iter() {
             if going.len() == GOING {
                 break;
             }
-            if let Some((series, _)) = self.find(&id) {
+            if let Some((series, _)) = self.find(id) {
                 if !seen.insert((series.folder, &series.key)) {
                     continue;
                 }
@@ -396,11 +464,11 @@ impl Library {
                     pages: volume.pages.or(place.map(|p| p.pages)).unwrap_or(0),
                     accent: volume.accent.or(series.accent()),
                 });
-            } else if !progress.finished && Path::new(&id).exists() {
+            } else if !progress.finished && outside(id) && Path::new(id).exists() {
                 going.push(Going {
                     cover: id.clone(),
-                    id,
-                    title: progress.title,
+                    id: id.clone(),
+                    title: progress.title.clone(),
                     label: String::new(),
                     page: progress.page,
                     pages: progress.pages,
@@ -408,13 +476,19 @@ impl Library {
                 });
             }
         }
-        Ok(going)
+        going
     }
 
     /// A book by its id, with its series.
     pub fn find(&self, id: &str) -> Option<(&Series, usize)> {
         let &(series, volume) = self.places.get(&id.to_lowercase())?;
         Some((&self.series[series], volume))
+    }
+
+    /// Every series from the internet.
+    pub fn from_online(&self) -> impl Iterator<Item = &Arc<online::Series>> {
+        let shown = self.series.iter().filter_map(|s| s.online.as_ref());
+        shown.chain(&self.empty)
     }
 
     /// Places in `series` of those that `fits`, in the chosen order.
