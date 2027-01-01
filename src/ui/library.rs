@@ -69,6 +69,8 @@ impl std::hash::Hash for State {
 }
 
 pub struct Page {
+    /// Where everything is saved.
+    saved_in: PathBuf,
     pub pictures: Pictures,
     shelf: Shelf,
     search: String,
@@ -119,6 +121,7 @@ fn color(accent: Option<[u8; 3]>, settings: &Settings) -> Color32 {
 impl Page {
     pub fn new(covers: PathBuf, online: Arc<Online>, ctx: &Context) -> Self {
         Self {
+            saved_in: covers.parent().map(PathBuf::from).unwrap_or_default(),
             pictures: Pictures::new(covers, online.clone(), ctx),
             shelf: Shelf::All,
             search: String::new(),
@@ -414,7 +417,7 @@ impl Page {
                 .max_rect(area.shrink2(vec2(10.0, 12.0))),
         );
         let ui = &mut inside;
-        let foot = if busy.is_some() { 136.0 } else { 92.0 };
+        let foot = if busy.is_some() { 182.0 } else { 138.0 };
         let categories = &settings.categories;
         let count = |shelf: Shelf| {
             let fits = on_shelf(shelf, categories);
@@ -568,6 +571,17 @@ impl Page {
             "Sends the titles of your series to AniList, one by one, and keeps the answers on \
              this PC",
         );
+        // Its words line up with those above, as rows are wider than what they say.
+        let rest = foot.available_rect_before_wrap().expand2(vec2(14.0, 0.0));
+        let mut foot = ui.new_child(UiBuilder::new().id_salt("save folder").max_rect(rest));
+        let response = row(&mut foot, "Change save folder", None, false, true);
+        if response.clicked() {
+            *wish = Wish::ask(pane::Wish::MoveHome);
+        }
+        response.on_hover_text(format!(
+            "Everything is saved in {}",
+            self.saved_in.display()
+        ));
     }
 
     fn change(&mut self, edit: Edit) {

@@ -1,0 +1,439 @@
+//! The one folder that holds everything the app saves. The user chooses it at the first start.
+//! Only a small note of where it is stays in the user's profile, or the next start, or the next
+//! version of the app, could not find it.
+
+use anyhow::{Context, Result, bail};
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{ErrorKind, Write},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+/// Settings, progress, and what is in the library.
+pub const DATABASE: &str = "manga-reader.db";
+pub const COVERS: &str = "covers.db";
+/// The extensions and their settings.
+pub const ONLINE: &str = "online";
+/// The name of the folder itself, and the library while it is being copied.
+const NAME: &str = "Manga Reader";
+const PART: &str = "manga-reader.db.part";
+const NOTE: &str = "folder.json";
+/// How long to wait for files that are still in use.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+#[derive(Serialize, Deserialize)]
+struct Note {
+    folder: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+pub struct Home {
+    /// Where everything was before it could be chosen. The note is still there.
+    usual: PathBuf,
+    /// What is suggested at the first start.
+    suggested: PathBuf,
+}
+
+/// What choosing a folder would do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Plan {
+    /// Nothing is there yet, here or there.
+    Begin,
+    /// It is in use already.
+    Stay,
+    /// Everything moves there from the old folder.
+    Move,
+    /// A library is there, which is used as it is. `left` says that the old folder has one too.
+    Join { left: bool },
+}
+
+impl Home {
+    pub fn new(usual: PathBuf, suggested: PathBuf) -> Self {
+        Self { usual, suggested }
+    }
+
+    /// The one of the person at this PC.
+    pub fn of_user() -> Self {
+        let from = |name| std::env::var_os(name).map(PathBuf::from);
+        let home = from("USERPROFILE").or_else(|| from("HOME"));
+        let base = from("LOCALAPPDATA")
+            .or_else(|| from("XDG_DATA_HOME"))
+            .or_else(|| home.as_ref().map(|home| home.join(".local/share")))
+            .unwrap_or_else(std::env::temp_dir);
+        let usual = base.join(NAME);
+        let suggested = home.map_or_else(|| usual.clone(), |home| home.join(NAME));
+        Self { usual, suggested }
+    }
+
+    /// What was chosen. `None` at the first start.
+    pub fn chosen(&self) -> Option<PathBuf> {
+        let text = fs::read(self.usual.join(NOTE)).ok()?;
+        Some(serde_json::from_slice::<Note>(&text).ok()?.folder)
+    }
+
+    /// Where everything is now, if there is anything.
+    pub fn current(&self) -> PathBuf {
+        self.chosen().unwrap_or_else(|| self.usual.clone())
+    }
+
+    /// What to offer first.
+    pub fn suggestion(&self) -> PathBuf {
+        self.chosen().unwrap_or_else(|| {
+            if self.suggested.exists() {
+                inside(&self.suggested)
+            } else {
+                self.suggested.clone()
+            }
+        })
+    }
+
+    pub fn plan(&self, folder: &Path) -> Plan {
+        let old = self.current();
+        let has = |folder: &Path| folder.join(DATABASE).is_file();
+        if has(&old) && same(&old, folder) {
+            Plan::Stay
+        } else if has(folder) {
+            Plan::Join { left: has(&old) }
+        } else if has(&old) {
+            Plan::Move
+        } else {
+            Plan::Begin
+        }
+    }
+
+    /// Makes this the folder, and moves everything there that the old one holds.
+    /// If that fails, the old one is as it was and stays in use.
+    pub fn choose(&self, folder: &Path) -> Result<()> {
+        if !folder.is_absolute() {
+            bail!("This is not a whole path");
+        }
+        let old = self.current();
+        fs::create_dir_all(folder)
+            .and_then(|()| tempfile::tempfile_in(folder).map(drop))
+            .with_context(|| format!("Nothing can be saved in {}", folder.display()))?;
+        // Or it would be cleared away together with what it was copied from.
+        if let (Ok(new), Ok(online)) = (folder.canonicalize(), old.join(ONLINE).canonicalize())
+            && new.starts_with(online)
+        {
+            bail!("This folder belongs to your extensions. Choose another one");
+        }
+        let plan = self.plan(folder);
+        if matches!(plan, Plan::Begin | Plan::Move) {
+            if folder.join(PART).exists() {
+                // Copying was cut short here.
+                clear(folder);
+            }
+            // Something else by these names must not be written over, nor cleared away.
+            for name in [COVERS, ONLINE] {
+                if folder.join(name).exists() && !same(&old, folder) {
+                    bail!("There is something else called \"{name}\" in this folder already");
+                }
+            }
+        }
+        if plan == Plan::Move {
+            settle(&old)?;
+            fs::write(folder.join(PART), b"")?;
+            copy(&old, folder).inspect_err(|_| clear(folder))?;
+        }
+        if let Err(error) = self.note(folder) {
+            if plan == Plan::Move {
+                clear(folder);
+            }
+            return Err(error);
+        }
+        if plan == Plan::Move {
+            clear(&old);
+            // Only goes if nothing else is in it.
+            let _ = fs::remove_dir(&old);
+        }
+        Ok(())
+    }
+
+    fn note(&self, folder: &Path) -> Result<()> {
+        let write = || -> Result<()> {
+            fs::create_dir_all(&self.usual)?;
+            let folder = folder.to_owned();
+            write_whole(
+                &self.usual.join(NOTE),
+                &serde_json::to_vec_pretty(&Note { folder })?,
+            )
+        };
+        write().context("Your choice could not be saved")
+    }
+}
+
+/// The folder to use when this one was picked. Files are not strewn among what is there already.
+pub fn inside(picked: &Path) -> PathBuf {
+    let ours = [DATABASE, PART]
+        .iter()
+        .any(|name| picked.join(name).is_file());
+    let empty = fs::read_dir(picked).is_ok_and(|mut all| all.next().is_none());
+    if ours || empty {
+        picked.to_owned()
+    } else {
+        picked.join(NAME)
+    }
+}
+
+/// Never leaves half a file behind.
+pub fn write_whole(file: &Path, bytes: &[u8]) -> Result<()> {
+    let folder = file.parent().context("A file needs a folder")?;
+    let mut new = tempfile::NamedTempFile::new_in(folder)?;
+    new.write_all(bytes)?;
+    new.persist(file)?;
+    Ok(())
+}
+
+fn same(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// Brings everything in the databases into their main files, so that these can be copied.
+/// SQLite only allows that while nobody else has them open.
+fn settle(folder: &Path) -> Result<()> {
+    for name in [DATABASE, COVERS] {
+        let file = folder.join(name);
+        if !file.is_file() {
+            continue;
+        }
+        let once = || -> rusqlite::Result<()> {
+            let db = Connection::open(&file)?;
+            db.pragma_update_and_check(None, "journal_mode", "DELETE", |_| Ok(()))
+        };
+        // SQLite does not wait here by itself. The threads of the app end soon after its window.
+        let work = || {
+            let start = Instant::now();
+            loop {
+                match once() {
+                    Err(_) if start.elapsed() < PATIENCE => {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    result => return result,
+                }
+            }
+        };
+        work().with_context(|| {
+            format!(
+                "{} is in use. Close other Manga Reader windows and try again",
+                file.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// The library comes last and gets its name at the end, as its name says that all is there.
+fn copy(from: &Path, to: &Path) -> Result<()> {
+    if from.join(ONLINE).is_dir() {
+        copy_folder(&from.join(ONLINE), &to.join(ONLINE))?;
+    }
+    if from.join(COVERS).is_file() {
+        copy_file(&from.join(COVERS), &to.join(COVERS))?;
+    }
+    let part = to.join(PART);
+    copy_file(&from.join(DATABASE), &part)?;
+    let fine: String =
+        Connection::open(&part)?.pragma_query_value(None, "quick_check", |r| r.get(0))?;
+    if fine != "ok" {
+        bail!("Your library could not be copied whole, so it stays where it is");
+    }
+    fs::rename(&part, to.join(DATABASE))?;
+    Ok(())
+}
+
+fn copy_folder(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to).with_context(|| format!("{} could not be created", to.display()))?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let to = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_folder(&entry.path(), &to)?;
+        } else {
+            copy_file(&entry.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_file(from: &Path, to: &Path) -> Result<()> {
+    let copy = || -> std::io::Result<()> {
+        let bytes = fs::copy(from, to)?;
+        // On the disk for sure, as the old one is deleted next.
+        fs::OpenOptions::new().write(true).open(to)?.sync_all()?;
+        if bytes != fs::metadata(from)?.len() {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        Ok(())
+    };
+    copy().with_context(|| format!("{} could not be copied", from.display()))
+}
+
+/// Removes what the app put there, and nothing else.
+fn clear(folder: &Path) {
+    for name in [DATABASE, PART, COVERS] {
+        for end in ["", "-wal", "-shm", "-journal"] {
+            let _ = fs::remove_file(folder.join(format!("{name}{end}")));
+        }
+    }
+    let _ = fs::remove_dir_all(folder.join(ONLINE));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        covers::Covers,
+        store::{Progress, Store},
+    };
+
+    fn home(folder: &Path) -> Home {
+        Home::new(folder.join("usual"), folder.join("new/Manga Reader"))
+    }
+
+    fn fill(folder: &Path, title: &str) -> Store {
+        let store = Store::open(&folder.join(DATABASE)).unwrap();
+        let progress = Progress {
+            title: title.into(),
+            page: 7,
+            ..Default::default()
+        };
+        store.save_progress("a.cbz", &progress).unwrap();
+        Covers::open(&folder.join(COVERS))
+            .unwrap()
+            .save("a.cbz", 0, b"picture")
+            .unwrap();
+        fs::create_dir_all(folder.join("online/extensions")).unwrap();
+        fs::write(folder.join("online/extensions/a.jar"), title).unwrap();
+        store
+    }
+
+    fn title(folder: &Path) -> String {
+        let store = Store::open(&folder.join(DATABASE)).unwrap();
+        store.progress("a.cbz").unwrap().unwrap().title
+    }
+
+    #[test]
+    fn a_first_folder_is_made_and_remembered() {
+        let all = tempfile::tempdir().unwrap();
+        let home = home(all.path());
+        assert_eq!(home.chosen(), None);
+        let new = home.suggestion();
+        assert_eq!(home.plan(&new), Plan::Begin);
+        home.choose(&new).unwrap();
+        assert!(new.is_dir());
+        assert_eq!(home.chosen(), Some(new));
+    }
+
+    #[test]
+    fn everything_moves_and_nothing_is_left() {
+        let all = tempfile::tempdir().unwrap();
+        let home = home(all.path());
+        let old = all.path().join("usual");
+        drop(fill(&old, "mine"));
+        fs::write(old.join("not ours.txt"), "x").unwrap();
+        let new = home.suggestion();
+        assert_eq!(home.plan(&new), Plan::Move);
+        home.choose(&new).unwrap();
+        assert_eq!(title(&new), "mine");
+        assert!(
+            Covers::open(&new.join(COVERS))
+                .unwrap()
+                .has("a.cbz")
+                .unwrap()
+        );
+        let jar = fs::read_to_string(new.join("online/extensions/a.jar")).unwrap();
+        assert_eq!(jar, "mine");
+        let mut left: Vec<_> = fs::read_dir(&old)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(left, [NOTE, "not ours.txt"]);
+        assert!(!new.join(PART).exists());
+
+        // And once more, from there.
+        assert_eq!(home.plan(&new), Plan::Stay);
+        let third = all.path().join("third");
+        home.choose(&third).unwrap();
+        assert_eq!(title(&third), "mine");
+        assert!(!new.exists());
+        assert_eq!(home.chosen(), Some(third));
+    }
+
+    #[test]
+    fn the_old_folder_can_be_kept() {
+        let all = tempfile::tempdir().unwrap();
+        let home = home(all.path());
+        let old = all.path().join("usual");
+        drop(fill(&old, "mine"));
+        assert_eq!(home.plan(&old), Plan::Stay);
+        home.choose(&old).unwrap();
+        assert_eq!(title(&old), "mine");
+        assert_eq!(home.chosen(), Some(old));
+    }
+
+    #[test]
+    fn a_library_that_is_there_is_used_as_it_is() {
+        let all = tempfile::tempdir().unwrap();
+        let home = home(all.path());
+        let (old, new) = (all.path().join("usual"), home.suggestion());
+        drop(fill(&old, "old"));
+        drop(fill(&new, "new"));
+        assert_eq!(home.plan(&new), Plan::Join { left: true });
+        home.choose(&new).unwrap();
+        assert_eq!((title(&old), title(&new)), ("old".into(), "new".into()));
+    }
+
+    #[test]
+    fn nothing_is_lost_when_moving_fails() {
+        let all = tempfile::tempdir().unwrap();
+        let home = home(all.path());
+        let (old, new) = (all.path().join("usual"), home.suggestion());
+        drop(fill(&old, "mine"));
+        fs::create_dir_all(new.join("online")).unwrap();
+        fs::write(new.join("online/manga.cbz"), "theirs").unwrap();
+        home.choose(&new).unwrap_err();
+        home.choose(&old.join("online/extensions")).unwrap_err();
+        home.choose(Path::new("somewhere")).unwrap_err();
+        assert!(new.join("online/manga.cbz").is_file());
+
+        // A copy that was cut short is done again.
+        let cut = all.path().join("cut");
+        fs::create_dir_all(cut.join("online")).unwrap();
+        fs::write(cut.join(PART), "half").unwrap();
+        assert_eq!(title(&old), "mine");
+        assert_eq!(home.chosen(), None);
+        home.choose(&cut).unwrap();
+        assert_eq!(title(&cut), "mine");
+    }
+
+    #[test]
+    fn a_library_in_use_is_not_moved() {
+        let all = tempfile::tempdir().unwrap();
+        let home = home(all.path());
+        let old = all.path().join("usual");
+        let open = fill(&old, "mine");
+        let new = home.suggestion();
+        let error = home.choose(&new).unwrap_err();
+        assert!(format!("{error:#}").contains("in use"), "{error:#}");
+        assert!(!new.join(DATABASE).exists());
+        assert_eq!(home.chosen(), None);
+        assert_eq!(open.progress("a.cbz").unwrap().unwrap().title, "mine");
+    }
+
+    #[test]
+    fn files_are_not_strewn_among_others() {
+        let all = tempfile::tempdir().unwrap();
+        assert_eq!(inside(all.path()), all.path());
+        fs::write(all.path().join("a.txt"), "x").unwrap();
+        assert_eq!(inside(all.path()), all.path().join(NAME));
+        fs::write(all.path().join(DATABASE), "x").unwrap();
+        assert_eq!(inside(all.path()), all.path());
+    }
+}

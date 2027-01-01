@@ -5,6 +5,7 @@ pub mod book;
 pub mod covers;
 pub mod crop;
 pub mod finder;
+pub mod home;
 pub mod library;
 pub mod loader;
 pub mod online;

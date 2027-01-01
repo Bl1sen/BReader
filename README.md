@@ -40,7 +40,19 @@ Online sources also need the program in [runner](runner/README.md), which is bui
 
 This needs the Rust toolchain and Visual Studio's "Desktop development with C++". Tests run with `cargo test`; those in `tests/window.rs` draw the real window and save screenshots to `target/tmp/screens`.
 
-Your settings, progress and reading time are in `%LOCALAPPDATA%\Manga Reader\manga-reader.db`. `covers.db` beside it can be deleted; the covers are then made again.
+## Where things are saved
+
+At the first start, the app asks for one folder and keeps everything there. "Change save folder" in the library moves it later. Your manga stays where it is.
+
+| In your folder | Holds |
+|---|---|
+| `manga-reader.db` | Settings, library, progress and reading time |
+| `covers.db` | Covers. It can be deleted; they are then made again |
+| `online` | Installed extensions and their settings |
+
+Two things are elsewhere. `%LOCALAPPDATA%\Manga Reader\folder.json` only says where your folder is, so that a new version of the app finds it too. Pages of an open CBR, 7z or online chapter are in Windows' temporary folder until you close it.
+
+Older versions kept everything in `%LOCALAPPDATA%\Manga Reader`. It moves when you choose your folder.
 
 ## How it is put together
 
@@ -57,6 +69,7 @@ Your settings, progress and reading time are in `%LOCALAPPDATA%\Manga Reader\man
 | `src/search.rs` | The language of searches and categories |
 | `src/finder.rs` | Missing volumes and duplicates |
 | `src/covers.rs` | Making and keeping covers |
+| `src/home.rs` | The folder everything is saved in, and moving it |
 | `src/store.rs` | Settings, progress and what is in the library |
 | `src/ui` | The windows. `pane.rs` is one window with its tabs, `controls.rs` the shortcuts, and `pad.rs` the controller |
 
