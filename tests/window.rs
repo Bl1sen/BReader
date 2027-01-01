@@ -1239,6 +1239,17 @@ fn chapters_are_downloaded_and_chosen_by_translator() {
     }]});
     std::fs::write(folder.path().join("online.json"), list.to_string()).unwrap();
     let database = folder.path().join("reader.db");
+    // Another profile than the first one is open.
+    let stored = {
+        let database = database.clone();
+        move || Store::open(&database).unwrap().settings().unwrap()
+    };
+    let mut settings = stored();
+    let second = settings.add_profile("Second");
+    settings.open_profile(second);
+    let store = Store::open(&database).unwrap();
+    store.save_settings(&settings).unwrap();
+    drop(store);
     let place = folder.path().to_owned();
     let mut window = Harness::builder()
         .with_size(SIZE)
@@ -1259,7 +1270,7 @@ fn chapters_are_downloaded_and_chosen_by_translator() {
         window.get_by_role_and_label(Role::Button, name).click();
         window.run_steps(4);
     };
-    for name in ["Online", "Some Site", "Manga 5", "All translators"] {
+    for name in ["Online sources", "Some Site", "Manga 5", "All translators"] {
         press(&mut window, name);
     }
     window.get_by_label("Other Group (1)").click();
@@ -1279,6 +1290,8 @@ fn chapters_are_downloaded_and_chosen_by_translator() {
     });
     let series = folder.path().join("Some Site/Manga 5");
     assert!(series.join("Chapter2 [Other Group].cbz").is_file());
+    let homes = stored().homes.series.into_values().next().unwrap();
+    assert!(homes.contains(&second) && homes.len() == 1, "{homes:?}");
 
     press(&mut window, "Other Group");
     window.get_by_label("All translators").click();
