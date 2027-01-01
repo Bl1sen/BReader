@@ -148,6 +148,9 @@ pub struct Settings {
     pub hidden: BTreeSet<String>,
     /// Gaps and duplicates that are never listed again.
     pub ignored: BTreeSet<String>,
+    /// The left menu shows only the names of these parts.
+    pub fold_categories: bool,
+    pub fold_folders: bool,
     /// Shortcuts that differ from the usual ones, as action and key names.
     pub keys: BTreeMap<String, String>,
     pub mouse: BTreeMap<String, String>,
@@ -187,6 +190,8 @@ impl Default for Settings {
             translators: BTreeMap::new(),
             hidden: BTreeSet::new(),
             ignored: BTreeSet::new(),
+            fold_categories: false,
+            fold_folders: false,
             keys: BTreeMap::new(),
             mouse: BTreeMap::new(),
             pad: BTreeMap::new(),

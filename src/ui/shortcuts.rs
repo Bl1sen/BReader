@@ -4,7 +4,7 @@ use super::{
     Toast,
     controls::{self, KINDS, Kind, Row},
     pad::Button,
-    theme,
+    settings, theme,
 };
 use crate::store::Settings;
 use eframe::egui::{
@@ -149,6 +149,7 @@ impl Shortcuts {
     fn row(&mut self, ui: &mut Ui, place: usize, row: &Row, settings: &Settings) {
         let size = vec2(ui.available_width(), 34.0);
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        settings::mark(ui, rect, row.label);
         ui.painter().text(
             rect.left_center(),
             Align2::LEFT_CENTER,

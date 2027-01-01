@@ -1,5 +1,6 @@
 //! The card with all settings. It lies over the library or a book, so nothing has to be closed.
 
+mod find;
 mod import;
 
 use super::{
@@ -24,6 +25,7 @@ use eframe::egui::{
     text::{LayoutJob, TextFormat},
     vec2,
 };
+pub use find::mark;
 use std::{ops::RangeInclusive, path::Path};
 
 /// Narrower cards have the names of the sections above them instead of beside them.
@@ -31,6 +33,8 @@ const ROOMY: f32 = 820.0;
 const SIDE: f32 = 176.0;
 /// Room for the choices at the end of a line.
 const CONTROL: f32 = 300.0;
+/// The name of the search field.
+const SEARCH: &str = "search settings";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Section {
@@ -86,7 +90,9 @@ pub struct Card {
     shortcuts: Shortcuts,
     pub import: import::Import,
     profiles: Profiles,
-    /// The name of the section shown, where moving with keys or a controller begins.
+    /// What is typed into the search. The settings that fit are then shown instead of a section.
+    search: String,
+    /// The name of the section shown, or the first setting found, where moving with keys or a controller begins.
     first: Option<Id>,
     /// The control the keyboard is on.
     focused: Option<Id>,
@@ -120,23 +126,44 @@ impl Card {
         self.open = false;
         self.shortcuts.forget();
         self.import.forget();
+        self.search.clear();
+    }
+
+    /// Ends the search, or closes the card if there is none.
+    pub fn back(&mut self, ctx: &egui::Context) {
+        if self.search.is_empty() {
+            self.close();
+        } else {
+            self.search.clear();
+            ctx.memory_mut(|m| m.surrender_focus(theme::id(SEARCH)));
+        }
+    }
+
+    /// Goes to the search field.
+    pub fn seek(&mut self, ctx: &egui::Context) {
+        self.shortcuts.forget();
+        ctx.memory_mut(|m| m.request_focus(theme::id(SEARCH)));
     }
 
     /// Shows what can be done with a backup.
     pub fn read_backup(&mut self, file: &Path, ctx: &egui::Context) {
         self.open = true;
         self.section = Section::Library;
+        self.search.clear();
         self.shortcuts.forget();
         self.import.read(file, ctx);
     }
 
     /// Opens the section, or whichever was open last. Closes the card if that is shown already.
     pub fn toggle(&mut self, section: Option<Section>) {
-        if self.open && section.is_none_or(|section| section == self.section) {
+        if self.open
+            && section.is_none_or(|section| section == self.section && self.search.is_empty())
+        {
             self.close();
             return;
         }
         self.open = true;
+        self.search.clear();
         self.shortcuts.forget();
         if let Some(section) = section {
             self.section = section;
@@ -202,26 +229,36 @@ impl Card {
             return Wish::Nothing;
         }
         head.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-            ui.label(
+            let title = ui.label(
                 RichText::new("Settings")
                     .font(theme::bold(22.0))
                     .color(theme::TEXT),
             );
+            // In line with the settings themselves, where the names of the sections are beside them.
+            let before = if roomy {
+                SIDE + 24.0 - title.rect.width()
+            } else {
+                18.0
+            };
+            ui.add_space(before - ui.spacing().item_spacing.x);
+            self.field(ui);
         });
-        inside.min.y += 54.0;
+        inside.min.y += 60.0;
         let before = self.section;
+        let searching = !self.search.trim().is_empty();
         if roomy {
             let side = Rect::from_min_size(inside.min, vec2(SIDE, inside.height()));
             let mut ui = ui.new_child(UiBuilder::new().id_salt("sections").max_rect(side));
             ui.spacing_mut().item_spacing.y = 2.0;
             for (section, _, name) in SECTIONS {
-                let on = section == self.section;
+                let on = section == self.section && !searching;
                 let response = tab(&mut ui, name, on);
                 if on {
                     self.first = Some(response.id);
                 }
                 if response.clicked() {
                     self.section = section;
+                    self.search.clear();
                 }
             }
             let version = format!("Version {}", update::version());
@@ -237,7 +274,15 @@ impl Card {
             let row = Rect::from_min_size(inside.min, vec2(inside.width(), 38.0));
             let mut ui = ui.new_child(UiBuilder::new().id_salt("sections").max_rect(row));
             let room = Room::All(row.width());
-            theme::choice(&mut ui, "section", &mut self.section, &SECTIONS, room);
+            let mut section = (!searching).then_some(self.section);
+            let sections = SECTIONS.map(|(section, icon, name)| (Some(section), icon, name));
+            theme::choice(&mut ui, "section", &mut section, &sections, room);
+            if let Some(section) = section {
+                if searching {
+                    self.search.clear();
+                }
+                self.section = section;
+            }
             self.first = None;
             inside.min.y += 50.0;
         }
@@ -246,6 +291,13 @@ impl Card {
         }
 
         let mut wish = Wish::Nothing;
+        if !self.search.trim().is_empty() {
+            self.shortcuts.forget();
+            self.sliding = Sliding::default();
+            let mut ui = ui.new_child(UiBuilder::new().id_salt("found").max_rect(inside));
+            self.found(&mut ui, &around);
+            return wish;
+        }
         // Each section has its own, or one would be scrolled like the one before.
         let salt = ("section", self.section as u8);
         let mut ui = ui.new_child(UiBuilder::new().id_salt(salt).max_rect(inside));
@@ -290,6 +342,115 @@ impl Card {
             }
         });
         wish
+    }
+
+    /// The search field, over the rest of the line.
+    fn field(&mut self, ui: &mut Ui) {
+        let id = theme::id(SEARCH);
+        let width = ui.available_width() - 8.0;
+        let (rect, _) = ui.allocate_exact_size(vec2(width.max(60.0), 42.0), Sense::hover());
+        ui.painter()
+            .rect_filled(rect, 21, Color32::from_black_alpha(110));
+        let edge = if ui.memory(|m| m.has_focus(id)) {
+            theme::white(0.5)
+        } else {
+            theme::white(0.14)
+        };
+        ui.painter().rect_stroke(
+            rect,
+            21,
+            egui::Stroke::new(1.0, edge),
+            egui::StrokeKind::Inside,
+        );
+        let icon = egui::pos2(rect.left() + 24.0, rect.center().y);
+        let icon = Rect::from_center_size(icon, vec2(18.0, 18.0));
+        icons::draw(ui.painter(), icons::SEEK, icon, theme::FAINT);
+        let mut inside = rect;
+        inside.min.x += 42.0;
+        inside.max.x -= if self.search.is_empty() { 16.0 } else { 44.0 };
+        let mut child = ui.new_child(UiBuilder::new().id_salt("search field").max_rect(inside));
+        child.spacing_mut().item_spacing.x = 0.0;
+        let width = inside.width();
+        let typed = online::field(
+            &mut child,
+            SEARCH,
+            &mut self.search,
+            "Search settings",
+            width,
+            false,
+        );
+        typed.on_hover_text("Ctrl+F");
+        if !self.search.is_empty() {
+            let area = Rect::from_center_size(
+                egui::pos2(rect.right() - 24.0, rect.center().y),
+                vec2(30.0, 30.0),
+            );
+            let clear = ui.interact(area, ui.scope_id().with("clear"), Sense::click());
+            clear.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Clear search"));
+            if clear.hovered() {
+                ui.painter().rect_filled(area, 15, theme::white(0.16));
+            }
+            theme::focus(ui, &clear, 15);
+            icons::draw(ui.painter(), icons::CROSS, area.shrink(8.0), theme::SOFT);
+            if clear.clicked() {
+                self.search.clear();
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+        }
+    }
+
+    /// The settings that fit the search. A click leads to where one is set.
+    fn found(&mut self, ui: &mut Ui, around: &Around<'_>) {
+        let found = find::find(find::all(around), &self.search);
+        self.first = None;
+        if found.is_empty() {
+            let text = format!("No setting fits “{}”.", self.search.trim());
+            online::words(ui, &text);
+            ui.add_space(2.0);
+            words(ui, "Try another word, such as direction, folder or key.");
+            return;
+        }
+        let field = theme::id(SEARCH);
+        // The field lets go of the keyboard when Enter is pressed.
+        let (enter, down) =
+            ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::ArrowDown)));
+        let enter = enter
+            && ui
+                .ctx()
+                .read_response(field)
+                .is_some_and(|r| r.lost_focus());
+        let down = down && ui.memory(|m| m.has_focus(field));
+        let mut chosen = enter.then_some(0);
+        ScrollArea::vertical()
+            .id_salt(&self.search)
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width() - 14.0);
+                for (at, entry) in found.iter().enumerate() {
+                    let response = ui
+                        .push_id((entry.section as u8, entry.label), |ui| {
+                            find::result(ui, entry)
+                        })
+                        .inner;
+                    if at == 0 {
+                        self.first = Some(response.id);
+                        if down {
+                            response.request_focus();
+                        }
+                    }
+                    if response.gained_focus() {
+                        response.scroll_to_me(None);
+                    }
+                    if response.clicked() {
+                        chosen = Some(at);
+                    }
+                }
+            });
+        if let Some(entry) = chosen.and_then(|at| found.get(at)) {
+            self.section = entry.section;
+            self.search.clear();
+            find::show(ui.ctx(), entry.label);
+        }
     }
 }
 
@@ -346,7 +507,7 @@ fn reading(ui: &mut Ui, settings: &mut Settings, sliding: &mut Sliding) {
     let speed = &mut settings.scroll_speed;
     range(ui, "Auto-scroll speed", speed, 1.0..=10.0, "", sliding);
     ui.add_space(16.0);
-    if theme::button(ui, None, "Reset reading settings", false).clicked() {
+    if button(ui, None, "Reset reading settings", false).clicked() {
         settings.reset_reading();
     }
 }
@@ -382,7 +543,7 @@ fn look(ui: &mut Ui, settings: &mut Settings, sliding: &mut Sliding) {
     let note = "How pages are made larger or smaller. Pixels keeps hard edges.";
     choose(ui, "Scaling", note, &mut settings.scaling, &ways);
     ui.add_space(16.0);
-    if theme::button(ui, None, "Reset look", false).clicked() {
+    if button(ui, None, "Reset look", false).clicked() {
         settings.reset_look();
     }
 }
@@ -412,10 +573,10 @@ fn library(ui: &mut Ui, around: &mut Around<'_>, import: &mut import::Import, wi
     }
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        if theme::button(ui, Some(icons::PLUS), "Add a manga folder", true).clicked() {
+        if button(ui, Some(icons::PLUS), "Add a manga folder", true).clicked() {
             *wish = Wish::Ask(pane::Wish::Pick(Picking::Library));
         }
-        if theme::button(ui, Some(icons::AGAIN), "Look for new books", false).clicked() {
+        if button(ui, Some(icons::AGAIN), "Look for new books", false).clicked() {
             *wish = Wish::Ask(pane::Wish::Scan);
         }
     });
@@ -444,7 +605,7 @@ fn library(ui: &mut Ui, around: &mut Around<'_>, import: &mut import::Import, wi
     if ignored > 0 {
         let label = format!("Ignored in \"Missing and duplicates\": {ignored}");
         line(ui, &label, "These are never listed.", 130.0, |ui| {
-            if theme::button(ui, None, "List again", false).clicked() {
+            if button(ui, None, "List again", false).clicked() {
                 around.settings.ignored.clear();
             }
         });
@@ -460,14 +621,14 @@ fn library(ui: &mut Ui, around: &mut Around<'_>, import: &mut import::Import, wi
     line(ui, &place, note, 0.0, |_| {});
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        let change = theme::button(ui, None, "Change save folder", false);
+        let change = button(ui, None, "Change save folder", false);
         if change
             .on_hover_text("Asks where to move everything. Open books are closed.")
             .clicked()
         {
             *wish = Wish::Ask(pane::Wish::MoveHome);
         }
-        if theme::button(ui, Some(icons::FOLDER), "Show in Explorer", false).clicked() {
+        if button(ui, Some(icons::FOLDER), "Show in Explorer", false).clicked() {
             *wish = Wish::Ask(pane::Wish::Reveal(around.saved_in.join(DATABASE)));
         }
     });
@@ -483,7 +644,7 @@ fn sources(ui: &mut Ui, around: &mut Around<'_>, wish: &mut Wish) {
     toggle(ui, "Show 18+ extensions", "", &mut around.settings.adult);
     ui.add_space(12.0);
     let label = "Stores and extensions";
-    if theme::button(ui, Some(icons::WORLD), label, false).clicked() {
+    if button(ui, Some(icons::WORLD), label, false).clicked() {
         *wish = Wish::Stores;
     }
     ui.add_space(4.0);
@@ -507,7 +668,11 @@ fn updates(ui: &mut Ui, around: &mut Around<'_>, wish: &mut Wish) {
     let own = format!("Version {}", update::version());
     let Some(now) = around.update else {
         let note = "This one was built for trying out, so it does not update itself.";
+        let top = ui.cursor().top();
         line(ui, &own, note, 0.0, |_| {});
+        let mut rect = ui.min_rect();
+        rect.min.y = top;
+        find::mark(ui, rect, "Version");
         return;
     };
     let note = match now {
@@ -520,6 +685,7 @@ fn updates(ui: &mut Ui, around: &mut Around<'_>, wish: &mut Wish) {
         }
         Now::Failed(why) => format!("{why}."),
     };
+    let top = ui.cursor().top();
     line(ui, &own, &note, 150.0, |ui| match now {
         Now::Looking | Now::Getting(..) => {
             ui.spinner();
@@ -535,6 +701,9 @@ fn updates(ui: &mut Ui, around: &mut Around<'_>, wish: &mut Wish) {
             }
         }
     });
+    let mut rect = ui.min_rect();
+    rect.min.y = top;
+    find::mark(ui, rect, "Version");
     toggle(
         ui,
         "Update by itself",
@@ -570,11 +739,19 @@ fn tab(ui: &mut Ui, name: &str, on: bool) -> Response {
 }
 
 pub fn heading(ui: &mut Ui, text: &str) {
-    ui.label(
+    let response = ui.label(
         RichText::new(text)
             .font(theme::bold(18.0))
             .color(theme::TEXT),
     );
+    find::mark(ui, response.rect, text);
+}
+
+/// A button that the search can lead to.
+pub fn button(ui: &mut Ui, icon: Option<&str>, label: &str, main: bool) -> Response {
+    let response = theme::button(ui, icon, label, main);
+    find::mark(ui, response.rect.expand(4.0), label);
+    response
 }
 
 pub fn words(ui: &mut Ui, text: &str) {
@@ -599,6 +776,7 @@ fn row(ui: &mut Ui, label: &str, note: &str, control: f32, sense: Sense) -> (Rec
     let words = ui.painter().layout_job(job);
     let size = vec2(width, (words.size().y + 18.0).max(54.0));
     let (rect, response) = ui.allocate_exact_size(size, sense);
+    find::mark(ui, rect, label);
     let at = rect.left_center() - vec2(0.0, words.size().y / 2.0);
     ui.painter().galley(at, words, theme::TEXT);
     ui.painter().hline(

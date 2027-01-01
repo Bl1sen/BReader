@@ -29,7 +29,7 @@ It opens folders of pictures, CBZ, CBR, 7z, PDF and EPUB, and never changes your
 - **Backups from Mihon:** "Import a backup" under "Library" in the settings, or drop the `.tachibk` file on the window. It brings in series, chapters, categories and how far you read. Combine it with your library, or replace your library with it. The library is saved first, and "Go back" brings it back. Sources whose extensions are missing are listed under "Online sources".
 - **Your own buttons** for keyboard, mouse and Xbox controller. The library works with a controller too.
 
-The gear at the top right, or **Ctrl+,**, opens all settings: reading, look, library folders, profiles, online sources and shortcuts. **K** goes straight to the shortcuts.
+"Settings" at the bottom of the left menu, or **Ctrl+,**, opens all settings: reading, look, library folders, profiles, online sources and shortcuts. The search at their top, or **Ctrl+F**, finds a setting by its name or a similar word and takes you to it. **K** goes straight to the shortcuts.
 
 AVIF and JPEG XL pages cannot be shown yet. The reader says so on the page.
 
@@ -93,6 +93,6 @@ Older versions kept everything in `%LOCALAPPDATA%\Manga Reader`. It moves when y
 | `src/home.rs` | The folder everything is saved in, and moving it |
 | `src/store.rs` | Settings, progress and what is in the library |
 | `src/update.rs` | Getting new versions, and putting them in place at the next start |
-| `src/ui` | The windows. `pane.rs` is one window with its tabs, `everywhere.rs` the search in many sources, `settings.rs` the settings page, `controls.rs` the shortcuts, and `pad.rs` the controller |
+| `src/ui` | The windows. `pane.rs` is one window with its tabs, `everywhere.rs` the search in many sources, `settings.rs` the settings page, `settings/find.rs` the search in it, `controls.rs` the shortcuts, and `pad.rs` the controller |
 
 RAR files are read with [UnRAR](https://www.rarlab.com/rar_add.htm), whose licence does not allow using its code to make a RAR-compatible archiver.

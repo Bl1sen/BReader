@@ -306,7 +306,7 @@ impl Test {
     }
 }
 
-fn is_near(typed: &str, word: &str) -> bool {
+pub fn is_near(typed: &str, word: &str) -> bool {
     let typed: Vec<char> = typed.chars().collect();
     let word: Vec<char> = word.chars().collect();
     let allowed = match typed.len() {

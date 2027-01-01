@@ -561,14 +561,14 @@ fn the_library_fits_a_small_window() {
         "A series with a rather long title that does not fit",
     );
     picture(&mut window, "library small");
-    for name in ["Shelves", "Open a file", "Last read"] {
+    for name in ["Menu", "Open a file", "Last read"] {
         let rect = window.get_by_label(name).rect();
         assert!(
             rect.left() >= 0.0 && rect.right() <= 720.0,
             "{name}: {rect}"
         );
     }
-    window.get_by_label("Shelves").click();
+    window.get_by_label("Menu").click();
     window.run_steps(4);
     assert!(window.query_by_label("Add a folder").is_some());
     picture(&mut window, "shelves small");
@@ -2190,6 +2190,125 @@ fn settings_fit_a_small_window() {
         window.run_steps(6);
         picture(&mut window, &format!("settings small {section}"));
     }
+}
+
+#[test]
+fn a_setting_is_found_by_a_word() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    window
+        .get_by_role_and_label(Role::Button, "Settings")
+        .click();
+    window.run_steps(4);
+    let here = |window: &Harness<'_, App>, role: Role, name: &str| {
+        window.query_by_role_and_label(role, name).is_some()
+    };
+    let write = |window: &mut Harness<'_, App>, text: &str| {
+        press(window, Modifiers::COMMAND, Key::F);
+        window.event(eframe::egui::Event::Text(text.into()));
+        window.run_steps(6);
+    };
+    // Letters that are shortcuts elsewhere are only written.
+    write(&mut window, "warm");
+    assert!(here(&window, Role::Link, "Warmth, Look"));
+    assert!(!here(&window, Role::Switch, "Crop borders"));
+    press(&mut window, Modifiers::NONE, Key::Enter);
+    window.run_steps(8);
+    assert!(here(&window, Role::Slider, "Warmth"));
+    picture(&mut window, "settings found");
+
+    // With the mouse, to one that has to be scrolled to.
+    write(&mut window, "key");
+    picture(&mut window, "settings search");
+    window
+        .get_by_role_and_label(Role::Button, "Clear search")
+        .click();
+    window.run_steps(4);
+    write(&mut window, "other screen");
+    window
+        .get_by_role_and_label(Role::Link, "Move to the other screen, Shortcuts")
+        .click();
+    window.run_steps(20);
+    let row = window.get_by_label("Move to the other screen, keyboard");
+    assert!(row.rect().bottom() < SIZE.y - 100.0, "{}", row.rect());
+    picture(&mut window, "settings found shortcut");
+
+    write(&mut window, "qqqq");
+    assert!(window.query_by_label_contains("No setting fits").is_some());
+    picture(&mut window, "settings search nothing");
+    // The first time, Esc only ends the search.
+    press(&mut window, Modifiers::NONE, Key::Escape);
+    assert!(window.query_by_label_contains("No setting fits").is_none());
+    assert!(here(&window, Role::Button, "Close settings"));
+    press(&mut window, Modifiers::NONE, Key::Escape);
+    assert!(!here(&window, Role::Button, "Close settings"));
+
+    // With the arrow keys from the field to what was found.
+    press(&mut window, Modifiers::COMMAND, Key::Comma);
+    write(&mut window, "crop");
+    press(&mut window, Modifiers::NONE, Key::ArrowDown);
+    press(&mut window, Modifiers::NONE, Key::ArrowDown);
+    press(&mut window, Modifiers::NONE, Key::Enter);
+    assert!(here(&window, Role::Button, "Crop borders, keyboard"));
+}
+
+#[test]
+fn parts_of_the_left_menu_fold_up() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let other = folder.path().join("Other");
+    std::fs::create_dir_all(other.join("Dorohedoro")).unwrap();
+    book(&other.join("Dorohedoro"), "Volume 1", &[PAGE; 4]);
+    {
+        let store = Store::open(&folder.path().join("reader.db")).unwrap();
+        let mut settings = Settings::default();
+        for name in ["Favourites", "For later"] {
+            settings.categories.push(manga_reader::store::Category {
+                name: name.into(),
+                ..Default::default()
+            });
+        }
+        store.save_settings(&settings).unwrap();
+    }
+    let here = |window: &Harness<'_, App>, name: &str| {
+        window.query_by_role_and_label(Role::Button, name).is_some()
+    };
+    let click = |window: &mut Harness<'_, App>, name: &str| {
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(5);
+    };
+    {
+        let mut window = window(folder.path(), None, SIZE);
+        window.state_mut().add_folder(&root);
+        window.state_mut().add_folder(&other);
+        until_covers(&mut window, "Dorohedoro");
+        picture(&mut window, "menu");
+        click(&mut window, "Favourites");
+        click(&mut window, "Hide categories");
+        // The one that is open stays in sight.
+        assert!(here(&window, "Favourites") && !here(&window, "For later"));
+        click(&mut window, "All series");
+        assert!(!here(&window, "Favourites"));
+        picture(&mut window, "menu folded");
+    }
+    // It stays so.
+    let mut window = window(folder.path(), None, vec2(720.0, 520.0));
+    until_covers(&mut window, "Akira");
+    click(&mut window, "Menu");
+    assert!(here(&window, "Show categories") && here(&window, "Hide folders"));
+    // However long the menu is, the settings are in sight.
+    let settings = window.get_by_role_and_label(Role::Button, "Settings");
+    assert!(settings.rect().bottom() < 520.0);
+    picture(&mut window, "menu small");
+    // A click beside the menu closes it and opens nothing.
+    self::click(&mut window, 600.0, 400.0);
+    window.run_steps(4);
+    assert!(!here(&window, "Settings") && here(&window, "Akira"));
 }
 
 #[test]
