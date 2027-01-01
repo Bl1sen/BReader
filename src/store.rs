@@ -1101,6 +1101,16 @@ impl Store {
         Ok(())
     }
 
+    /// Seconds a page takes you, once you have read enough pages to say.
+    pub fn pace(&self) -> Result<Option<f64>> {
+        let (seconds, pages): (i64, i64) = self.db.query_row(
+            "SELECT coalesce(sum(seconds), 0), coalesce(sum(pages), 0) FROM sittings",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok((pages >= 100).then_some(seconds as f64 / pages as f64))
+    }
+
     /// Stores one sitting with a book. Saving the same one again replaces it.
     pub fn save_sitting(&self, id: &str, sitting: &Sitting) -> Result<()> {
         self.db
@@ -1570,6 +1580,23 @@ mod tests {
         // Read again, it is back.
         read("a", "A, Chapter 1", day + 120_000);
         assert_eq!(ids(&store), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_pace_is_known_after_enough_pages() {
+        let store = Store::in_memory();
+        let sit = |at: i64, seconds: u64, pages: usize| {
+            let sitting = Sitting {
+                started_at: at,
+                time: Duration::from_secs(seconds),
+                pages,
+            };
+            store.save_sitting("a", &sitting).unwrap();
+        };
+        sit(1, 600, 60);
+        assert_eq!(store.pace().unwrap(), None, "60 pages say too little");
+        sit(2, 900, 90);
+        assert_eq!(store.pace().unwrap(), Some(10.0));
     }
 
     #[test]

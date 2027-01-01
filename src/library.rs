@@ -108,6 +108,8 @@ pub struct Library {
     places: HashMap<String, (usize, usize)>,
     /// What the random order is made from.
     pub shuffle: u64,
+    /// Seconds a page takes, once that is known.
+    pub pace: Option<f64>,
 }
 
 /// The shuffle of this start, kept when the library is read again. 0 until one is made.
@@ -133,6 +135,40 @@ fn this_shuffle() -> u64 {
         }
         known => known,
     }
+}
+
+/// Pages not read yet, if it is known how many it has.
+pub fn pages_left(volume: &Volume) -> usize {
+    if is_finished(volume) {
+        return 0;
+    }
+    let known = volume.progress.as_ref().map_or(0, |p| p.pages);
+    let all = volume.pages.unwrap_or(known);
+    let at = volume.progress.as_ref().map_or(0, |p| p.page + 1);
+    if volume
+        .progress
+        .as_ref()
+        .is_some_and(|p| p.page > 0 || p.within > 0.0)
+    {
+        all.saturating_sub(at)
+    } else {
+        all
+    }
+}
+
+/// "about 3 h 20 min", at `pace` seconds a page.
+pub fn time_left(pages: usize, pace: Option<f64>) -> Option<String> {
+    let seconds = pages as f64 * pace?;
+    if pages == 0 {
+        return None;
+    }
+    let minutes = (seconds / 60.0).round() as u64;
+    Some(match (minutes / 60, minutes % 60) {
+        (0, 0) => "under a minute".to_owned(),
+        (0, m) => format!("about {m} min"),
+        (h, 0) => format!("about {h} h"),
+        (h, m) => format!("about {h} h {m} min"),
+    })
 }
 
 pub fn is_finished(volume: &Volume) -> bool {
@@ -238,6 +274,11 @@ impl Series {
         } else {
             State::Unread
         }
+    }
+
+    /// Pages not read yet, of the translators chosen, where it is known.
+    pub fn pages_left(&self) -> usize {
+        self.seen().map(|(_, v)| pages_left(v)).sum()
     }
 
     /// Chapters or volumes not read to their end, of the translators chosen.
@@ -416,6 +457,7 @@ impl Library {
         };
         let mut library = Self::of(folders, series, empty, same);
         library.going = library.going(|_| true);
+        library.pace = store.pace().unwrap_or(None);
         Ok(library)
     }
 
@@ -441,6 +483,7 @@ impl Library {
         let mut library = Self {
             places,
             shuffle: this_shuffle(),
+            pace: None,
             folders,
             series,
             going: Vec::new(),
@@ -473,6 +516,7 @@ impl Library {
             recent: self.recent.clone(),
         };
         let mut library = Self::of(folders, series, empty, same);
+        library.pace = self.pace;
         // Books outside the library are in no profile, so the first one has them.
         let first = settings.profile == settings.first_profile();
         library.going = library.going(|id| first && self.find(id).is_none());
@@ -877,6 +921,31 @@ mod tests {
             rated("d", Some(10)),
         ];
         assert_eq!(library.sorted(Sort::Stars, |_| true), [3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn the_time_left_comes_from_the_pages_left() {
+        // Pages 10 each. One read, one at page 5, one not begun.
+        let one = Series::new(
+            "s".into(),
+            "s".into(),
+            1,
+            vec![
+                volume("a", 1, Some(true)),
+                volume("b", 1, Some(false)),
+                volume("c", 0, None),
+            ],
+        );
+        assert_eq!(one.pages_left(), 5 + 10);
+        assert_eq!(pages_left(&one.volumes[1]), 5);
+        assert_eq!(time_left(15, Some(12.0)).as_deref(), Some("about 3 min"));
+        assert_eq!(
+            time_left(600, Some(20.0)).as_deref(),
+            Some("about 3 h 20 min")
+        );
+        assert_eq!(time_left(2, Some(10.0)).as_deref(), Some("under a minute"));
+        assert_eq!(time_left(0, Some(10.0)), None);
+        assert_eq!(time_left(50, None), None);
     }
 
     #[test]

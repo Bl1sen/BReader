@@ -2156,6 +2156,12 @@ fn the_first_start_asks_for_a_folder_and_moves_everything_there() {
     press(&mut window, "Settings");
     window.get_by_role_and_label(Role::Tab, "Library").click();
     window.run_steps(2);
+    // Lower down than the window reaches.
+    window
+        .get_by_role_and_label(Role::Button, "Change save folder")
+        .scroll_to_me();
+    // Until it has stopped moving.
+    window.run_steps(20);
     press(&mut window, "Change save folder");
     until(&mut window, "the question", |w| {
         w.query_by_role_and_label(Role::Button, "Go back").is_some()
@@ -3336,6 +3342,34 @@ fn the_history_lists_what_was_read() {
     window.run_steps(6);
     until(&mut window, "an empty history", |w| {
         w.query_by_label("Nothing read yet.").is_some()
+    });
+}
+
+/// The page of a series says how long the rest takes, at your own pace.
+#[test]
+fn a_series_says_how_long_the_rest_takes() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let database = folder.path().join("reader.db");
+    {
+        let store = Store::open(&database).unwrap();
+        // 10 seconds a page.
+        let sitting = breader::store::Sitting {
+            started_at: 1,
+            time: std::time::Duration::from_secs(1200),
+            pages: 120,
+        };
+        store.save_sitting("elsewhere", &sitting).unwrap();
+    }
+    let root = small_library(folder.path());
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    window.get_by_role_and_label(Role::Button, "Akira").click();
+    window.run_steps(6);
+    // 8 pages.
+    until(&mut window, "the estimate", |w| {
+        w.query_by_label_contains("about 1 min left").is_some()
     });
 }
 

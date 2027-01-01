@@ -18,7 +18,7 @@ use super::{
 use crate::{
     covers::RATIO,
     downloads,
-    library::{Library, ONLINE, Series, State, is_finished, share},
+    library::{Library, ONLINE, Series, State, is_finished, pages_left, share, time_left},
     online::Online,
     search::{self, Query},
     store::{Category, Settings, Sort, Stars, Stats, Status, Volume},
@@ -442,7 +442,7 @@ impl Page {
                     self.matcher = None;
                 }
             } else if let Some(series) = series {
-                self.volumes(ui, series, width, settings, &mut wish);
+                self.volumes(ui, series, library.pace, width, settings, &mut wish);
             } else {
                 self.all(ui, library, width, settings, &mut wish);
             }
@@ -1209,6 +1209,7 @@ impl Page {
         &mut self,
         ui: &mut Ui,
         series: &Series,
+        pace: Option<f64>,
         width: f32,
         settings: &Settings,
         wish: &mut Wish,
@@ -1257,7 +1258,7 @@ impl Page {
                         .max_rect(words)
                         .layout(Layout::bottom_up(Align::Min)),
                 );
-                self.head(&mut words, series, wish);
+                self.head(&mut words, series, pace, wish);
 
                 let size = vec2(width.min(860.0), f32::INFINITY);
                 let area = Rect::from_min_size(origin + vec2(0.0, below), size);
@@ -1303,6 +1304,19 @@ impl Page {
                         id: &volume.id,
                         title: &volume.label,
                         under: match one_state(volume) {
+                            // Begun, so how long the rest takes is worth saying.
+                            state if state.starts_with("Page ") => {
+                                let left = time_left(pages_left(volume), pace);
+                                let state = match left {
+                                    Some(left) => format!("{state}, {left} left"),
+                                    None => state,
+                                };
+                                if several && !volume.translator.is_empty() {
+                                    format!("{}, {state}", volume.translator)
+                                } else {
+                                    state
+                                }
+                            }
                             state if !several || volume.translator.is_empty() => state,
                             state if state.is_empty() => volume.translator.clone(),
                             state => format!("{}, {state}", volume.translator),
@@ -1376,7 +1390,7 @@ impl Page {
         ui.data_mut(|d| d.insert_temp(id, text));
     }
 
-    fn head(&mut self, ui: &mut Ui, series: &Series, wish: &mut Wish) {
+    fn head(&mut self, ui: &mut Ui, series: &Series, pace: Option<f64>, wish: &mut Wish) {
         let state = series.state();
         let size = vec2(ui.available_width(), 42.0);
         ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
@@ -1432,6 +1446,9 @@ impl Page {
         let mut about = format!("{done} of {} read", series.volumes.len());
         if known {
             about += &format!(", {pages} pages in all");
+        }
+        if let Some(left) = time_left(series.pages_left(), pace) {
+            about += &format!(", {left} left");
         }
         ui.label(
             RichText::new(about)
