@@ -276,6 +276,7 @@ impl Everywhere {
                         accent: None,
                         problem: None,
                         finished: false,
+                        stars: None,
                         spare: None,
                     };
                     let rect = grid.rect(place).translate(area.min.to_vec2());

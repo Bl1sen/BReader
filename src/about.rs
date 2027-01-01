@@ -26,6 +26,9 @@ pub struct About {
     /// Its page, and its number there.
     pub link: String,
     pub number: Option<u64>,
+    /// Who translated this one book. Not the same for the whole series, so it is kept elsewhere.
+    #[serde(skip)]
+    pub translator: String,
 }
 
 fn add(to: &mut Vec<String>, new: impl IntoIterator<Item = String>) {
@@ -81,6 +84,8 @@ impl About {
             "genre" => add(&mut about.genres, list(&text)),
             "tags" => add(&mut about.tags, list(&text)),
             "year" => about.year = year(&text),
+            "translator" => about.translator = text,
+            "scaninformation" if about.translator.is_empty() => about.translator = text,
             "count" => about.volumes = text.parse().ok().filter(|n| *n > 0),
             "communityrating" => {
                 // From 0 to 5.
@@ -207,9 +212,11 @@ mod tests {
              <Count>14</Count><Writer>A. Kui, B</Writer><Penciller>A. Kui</Penciller>
              <Genre>Comedy, Fantasy</Genre><Year>2014</Year>
              <Summary>They &lt;b&gt;eat&lt;/b&gt; it.</Summary>
+             <Translator>Some Group</Translator><ScanInformation>Scan</ScanInformation>
              <CommunityRating>4.5</CommunityRating><Pages><Page Image='0'/></Pages></ComicInfo>",
         );
         assert_eq!(about.names, ["Dungeon & Co"]);
+        assert_eq!(about.translator, "Some Group");
         assert_eq!(about.makers, ["A. Kui", "B"]);
         assert_eq!(about.genres, ["Comedy", "Fantasy"]);
         assert_eq!(about.description, "They eat it.");

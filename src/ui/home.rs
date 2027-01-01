@@ -223,8 +223,8 @@ fn show(ui: &mut Ui, question: &Question, home: &Home) -> Wish {
                 "Everything the app saved is in this folder. If it is on a drive that is not \
                  connected, connect it and try again."
             } else {
-                "Your settings, library, reading progress, covers and extensions are all kept in \
-                 one folder. Your manga stays where it is."
+                "Your settings, library, reading progress, covers, extensions and downloaded \
+                 chapters are all kept in one folder. The manga you have stays where it is."
             },
         );
         ui.add_space(12.0);

@@ -18,6 +18,8 @@ It opens folders of pictures, CBZ, CBR, 7z, PDF and EPUB, and never changes your
 - **Tabs and windows:** right-click a book to open it in a new tab or window, or click it with the middle mouse button. **M** moves a window to your other screen.
 - **Reading stats:** your time and pages by day, by month and of all time, and what you read most. They stay on your PC.
 - **Online sources:** add the link of an extension store, the same kind that Mihon uses, and install sources from it. Search one of them or all at once, read chapters, and add series to your library. Pinned sources come first and can be searched on their own. The app comes without any store or source.
+- **Downloads:** save chapters of online sources as CBZ files in your folder, as `Source/Series/Chapter1.cbz`. They open from there, without the internet, and share one place with the chapter online. If two groups translated the same chapter, the names say who: `Chapter1 [Group].cbz`. Downloads go on after a restart.
+- **Translators:** choose whose translations are shown and read on with, for online series and for your own files. For files it comes from ComicInfo.xml or from names such as `[Group] Title 1.cbz`.
 - **Details of each series:** authors, genres, a description and more, read from your files (ComicInfo.xml and EPUB) and looked up at [AniList](https://anilist.co). Only the titles of your series are sent, one every few seconds. "Look up details" in the settings turns it off. AniList's cover stands in where the first page is not one. Series from online sources use its cover too, and you can change back to the source's on their page.
 - **Search and categories:** `genre:comedy -is:finished year:1990-2005 author:"Some Name"`, with small typing mistakes forgiven. Any search can be saved as a category that fills itself, and a right-click puts a series into one by hand.
 - **Your rating:** up to 5 stars for a series, in halves. 0 stars is a rating too, and not the same as no rating. Sort by it, or search with `stars:>3.5` and `is:unrated`.
@@ -31,7 +33,7 @@ AVIF and JPEG XL pages cannot be shown yet. The reader says so on the page.
 
 Some sites check your browser first (Cloudflare). Then a small window opens, you complete the check there yourself, and the app goes on with that session. "Open its site" on the page of a source opens the same window, for example to sign in. It uses the WebView2 that comes with Windows. The sessions are kept in your folder, and "Forget site sessions" in the settings clears them. Some sites turn the app away even after their check.
 
-Online sources have some limits so far: extensions that run a hidden web view do not work, and there are no search filters or downloads for later.
+Online sources have some limits so far: extensions that run a hidden web view do not work, and there are no search filters.
 
 Keep the `runner` folder next to `manga-reader.exe`. It runs the extensions. Extensions are programs made by other people, so only add stores you trust.
 
@@ -60,6 +62,7 @@ At the first start, the app asks for one folder and keeps everything there. "Cha
 | `manga-reader.db` | Settings, library, progress, ratings and reading time |
 | `covers.db` | Covers. It can be deleted; they are then made again |
 | `online` | Installed extensions and their settings |
+| A folder for each source | Downloaded chapters |
 
 Two things are elsewhere. `%LOCALAPPDATA%\Manga Reader\folder.json` only says where your folder is, so that a new version of the app finds it too. Pages of an open CBR, 7z or online chapter are in Windows' temporary folder until you close it.
 
@@ -76,6 +79,7 @@ Older versions kept everything in `%LOCALAPPDATA%\Manga Reader`. It moves when y
 | `src/loader.rs` | Background threads that prepare what is on screen |
 | `src/shelf.rs` | Working out series and volumes from folders and names |
 | `src/online` | Online sources. `runner.rs` talks to the program that runs extensions, `browser.rs` and `window.rs` are the window for site checks |
+| `src/downloads.rs` | Downloading chapters in the background, and the names of their files |
 | `src/library.rs` | The library, and the thread that keeps it up to date |
 | `src/about.rs`, `src/online/catalogue.rs`, `src/scout.rs` | Details of a series: what they are, asking AniList, and doing so in the background |
 | `src/search.rs` | The language of searches and categories |

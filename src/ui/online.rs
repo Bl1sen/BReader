@@ -2,6 +2,7 @@
 //! and the settings of a source.
 
 use super::{
+    chapters::{self, Loading},
     everywhere::{self, Everywhere},
     icons,
     library::{self, Card, EDGE, Grid, WORDS, heading, one_state, progress},
@@ -158,6 +159,8 @@ pub struct Page {
     /// What went wrong with an extension last.
     problems: HashMap<String, String>,
     problem: Option<String>,
+    /// Chapters that are being downloaded.
+    pub loading: Loading,
 }
 
 /// What the page needs from the rest of the library page.
@@ -266,6 +269,7 @@ impl Page {
             busy: HashMap::new(),
             problems: HashMap::new(),
             problem: None,
+            loading: Loading::new(),
         }
     }
 
@@ -880,7 +884,13 @@ impl Page {
         let id = opened.series.id();
         let in_library = around.library.series.iter().find(|s| s.key == id);
         match take(&mut opened.task) {
-            Some(Ok(new)) => {
+            Some(Ok(mut new)) => {
+                // Downloaded chapters stay, even if the source has lost them.
+                if let Some(old) = in_library.and_then(|s| s.online.as_ref()) {
+                    new.keep(&old.chapters, |id| {
+                        around.library.downloads.contains_key(id)
+                    });
+                }
                 if in_library.is_some() && !new.chapters.is_empty() {
                     *around.wish = library::Wish::ask(pane::Wish::Follow(Box::new(new.clone())));
                 }
@@ -908,14 +918,19 @@ impl Page {
                     problem: None,
                     progress,
                     read_at,
+                    translator: chapter.group().to_owned(),
                     id,
                 }
             })
             .collect();
         let title = series.manga.title().to_owned();
-        let as_library =
+        let mut as_library =
             crate::library::Series::new(id.clone(), title, crate::library::ONLINE, volumes);
-        let volumes = &as_library.volumes;
+        let chosen = around.settings.translators.get(&id);
+        as_library.chosen = chosen.cloned().unwrap_or_default();
+        let (volumes, shown) = (&as_library.volumes, as_library.shown());
+        let loading = &self.loading;
+        let mut wanted = None;
         let read = |id: &str, place| {
             library::Wish::ask(pane::Wish::Read(
                 Box::new(series.clone()),
@@ -1012,24 +1027,46 @@ impl Page {
                 let name = match volumes.len() {
                     0 if opened.task.is_some() => "Loading chapters".to_owned(),
                     1 => "1 chapter".to_owned(),
+                    count if count > shown.len() => {
+                        format!("{} of {count} chapters", shown.len())
+                    }
                     count => format!("{count} chapters"),
                 };
-                heading(ui, pos2(origin.x + 2.0, below), &name);
-                let first = below + 38.0 - origin.y;
+                heading(ui, pos2(origin.x + 2.0, below + 8.0), &name);
+                let line = Rect::from_min_size(pos2(origin.x, below), vec2(width, 42.0));
+                let mut line = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt("chapters")
+                        .max_rect(line)
+                        .layout(Layout::right_to_left(Align::Center)),
+                );
+                if !volumes.is_empty() {
+                    let (line, all) = (&mut line, &series.chapters);
+                    wanted = chapters::several(line, &as_library, all, around.library, loading);
+                    if let Some(chosen) = chapters::translators(line, &as_library) {
+                        let wish = pane::Wish::Translators(id.clone(), chosen);
+                        *around.wish = library::Wish::ask(wish);
+                    }
+                }
+                let first = below + 54.0 - origin.y;
                 let step = ROW + 4.0;
-                ui.set_height(first + volumes.len() as f32 * step + EDGE);
+                ui.set_height(first + shown.len() as f32 * step + EDGE);
                 let place = |y: f32| ((y - first) / step).floor().max(0.0) as usize;
                 let seen = place(view.top()).saturating_sub(1)
-                    ..(place(view.bottom()) + 2).min(volumes.len());
+                    ..(place(view.bottom()) + 2).min(shown.len());
                 for line in seen {
                     // The newest one first, as on the site.
-                    let at = volumes.len() - 1 - line;
+                    let at = shown[shown.len() - 1 - line];
                     let (volume, chapter) = (&volumes[at], &series.chapters[at]);
                     let rect = Rect::from_min_size(
                         origin + vec2(0.0, first + line as f32 * step),
                         vec2(width, ROW),
                     );
-                    let response = chapter_row(ui, rect, volume, chapter.group());
+                    let response = chapter_row(ui, rect, volume, chapter.group(), loading);
+                    let mut end = side(ui, rect);
+                    if let Some(new) = chapters::one(&mut end, volume, around.library, loading) {
+                        wanted = Some(new);
+                    }
                     around.first.get_or_insert(response.id);
                     if response.clicked() {
                         *around.wish = read(&volume.id, library::place_for(ui));
@@ -1060,6 +1097,17 @@ impl Page {
                     });
                 }
             });
+        let wish = match wanted {
+            Some(chapters::Do::Load(some)) => {
+                Some(pane::Wish::Download(Box::new(series.clone()), some))
+            }
+            Some(chapters::Do::Drop(some)) => Some(pane::Wish::DropDownloads(some)),
+            Some(chapters::Do::Show(file)) => Some(pane::Wish::Reveal(file)),
+            None => None,
+        };
+        if let Some(wish) = wish {
+            *around.wish = library::Wish::ask(wish);
+        }
         if again {
             *opened = Opened::new(opened.series.clone(), &self.online, &ctx);
         }
@@ -1372,7 +1420,13 @@ pub fn side(ui: &mut Ui, row: Rect) -> Ui {
     )
 }
 
-fn chapter_row(ui: &mut Ui, rect: Rect, volume: &Volume, group: &str) -> egui::Response {
+fn chapter_row(
+    ui: &mut Ui,
+    rect: Rect,
+    volume: &Volume,
+    group: &str,
+    loading: &Loading,
+) -> egui::Response {
     let response = ui.interact(rect, ui.scope_id().with(&volume.id), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &volume.label));
     if response.gained_focus() {
@@ -1383,11 +1437,13 @@ fn chapter_row(ui: &mut Ui, rect: Rect, volume: &Volume, group: &str) -> egui::R
     theme::focus(ui, &response, 14);
     let done = crate::library::is_finished(volume);
     let tint = if done { theme::FAINT } else { theme::TEXT };
-    let inside = rect.shrink2(vec2(16.0, 0.0));
-    let state = if done || volume.progress.is_some() {
-        one_state(volume)
-    } else {
-        String::new()
+    let mut inside = rect.shrink2(vec2(16.0, 0.0));
+    // Beside the button for its download.
+    inside.max.x -= 46.0;
+    let state = match chapters::state(volume, loading) {
+        Some(state) => state,
+        None if done || volume.progress.is_some() => one_state(volume),
+        None => String::new(),
     };
     let state = theme::one_line(ui, &state, theme::text(14.0), theme::FAINT, 180.0);
     let room = inside.width() - state.size().x - 20.0;

@@ -13,6 +13,7 @@ mod window;
 use crate::home::write_whole;
 use anyhow::{Context, Result, bail};
 use browser::{Challenge, Session, Visit, host};
+pub use chapter::chapter_title;
 pub use names::{
     chapter_id, choices, cover_id, either, icon_id, is_online, is_picture, series_id, series_of,
 };
@@ -166,7 +167,9 @@ impl Chapter {
     }
 
     pub fn number(&self) -> Option<f64> {
-        self.0["chapterNumber"].as_f64().filter(|n| *n >= 0.0)
+        let own = self.0["chapterNumber"].as_f64().filter(|n| *n >= 0.0);
+        // Most sources leave it to the app to read it from the name.
+        own.or_else(|| crate::shelf::chapter_number(self.0["name"].as_str()?))
     }
 
     pub fn name(&self) -> String {
@@ -211,10 +214,26 @@ impl Series {
         chapter_id(&self.id(), chapter.url())
     }
 
+    /// Puts old chapters back that the source does not have any more, if they are to be `kept`.
+    pub fn keep(&mut self, old: &[Chapter], kept: impl Fn(&str) -> bool) {
+        let mut after = 0;
+        for chapter in old {
+            let same = |c: &Chapter| c.url() == chapter.url();
+            if let Some(at) = self.chapters.iter().position(same) {
+                after = at + 1;
+            } else if kept(&self.chapter_id(chapter)) {
+                self.chapters.insert(after, chapter.clone());
+                after += 1;
+            }
+        }
+    }
+
     /// The chapter to read after this one. Another translation of the same chapter is not.
-    pub fn next(&self, place: usize) -> Option<usize> {
+    /// Only those that are `shown` count.
+    pub fn next(&self, place: usize, shown: impl Fn(&Chapter) -> bool) -> Option<usize> {
         let number = self.chapters.get(place)?.number();
         (place + 1..self.chapters.len())
+            .filter(|&at| shown(&self.chapters[at]))
             .find(|&at| number.is_none() || self.chapters[at].number() != number)
     }
 }

@@ -428,7 +428,7 @@ fn library(ui: &mut Ui, around: &mut Around<'_>, wish: &mut Wish) {
     ui.add_space(18.0);
     heading(ui, "Save folder");
     let place = around.saved_in.display().to_string();
-    let note = "Your settings, progress, covers and extensions are kept here.";
+    let note = "Your settings, progress, covers, extensions and downloaded chapters are kept here.";
     line(ui, &place, note, 0.0, |_| {});
     ui.add_space(8.0);
     ui.horizontal(|ui| {
