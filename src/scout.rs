@@ -1,7 +1,7 @@
 //! Looks up the series of the library one by one, on a thread of its own.
 
 use crate::{
-    library::{ONLINE, Series},
+    library::Series,
     online::{
         Online,
         catalogue::{Question, best},
@@ -34,9 +34,6 @@ pub struct Job {
 
 /// What to look up about a series, if it is time to.
 pub fn job(series: &Series) -> Option<Job> {
-    if series.folder == ONLINE {
-        return None;
-    }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
     let due = series.looked.as_ref().is_none_or(|old| {
         let renamed = !old.chosen && old.title != series.search;
@@ -59,7 +56,9 @@ impl Scout {
     /// `found` is called after each series that something was stored about.
     pub fn new(store: PathBuf, online: Arc<Online>, found: impl Fn() + Send + 'static) -> Self {
         let (jobs, todo) = channel();
+        let using = crate::home::using(&store);
         std::thread::spawn(move || {
+            let _using = using;
             // Without a store there is nothing to do. The window has said so already.
             if let Ok(store) = Store::open(&store) {
                 work(store, &online, &todo, &found);

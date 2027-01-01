@@ -134,8 +134,12 @@ impl Series {
         let looked = self.looked.as_ref()?;
         let cover = &looked.about.as_ref()?.cover;
         let first = self.volumes.first()?;
-        // The first page of a chapter is rarely a cover.
-        let usual = || first.problem.is_some() || shelf::part(&first.label).chapter.is_some();
+        // The first page of a chapter is rarely a cover, and sites often cut theirs.
+        let usual = || {
+            self.online.is_some()
+                || first.problem.is_some()
+                || shelf::part(&first.label).chapter.is_some()
+        };
         (!cover.is_empty() && looked.cover.unwrap_or_else(usual)).then_some(cover)
     }
 
@@ -181,7 +185,10 @@ impl Series {
     /// The name of its cover.
     pub fn cover(&self) -> String {
         match &self.online {
-            Some(online) => online.cover_id(),
+            Some(online) => match self.poster() {
+                Some(link) => online::either(&online::icon_id(link), &online.cover_id()),
+                None => online.cover_id(),
+            },
             None => match self.poster() {
                 Some(link) => online::icon_id(link),
                 None => self.volumes[0].id.clone(),
@@ -281,7 +288,10 @@ impl Library {
         let online = store.online_progress()?;
         for (one, added) in store.online()? {
             if !one.chapters.is_empty() {
-                series.push(Series::from_online(one, &added, &online));
+                let mut one = Series::from_online(one, &added, &online);
+                // Only for its cover. The source knows the rest.
+                one.looked = looked.remove(&one.key.to_lowercase());
+                series.push(one);
             }
         }
         series.sort_by(|a, b| natural(&a.title, &b.title).then_with(|| a.key.cmp(&b.key)));
@@ -403,7 +413,9 @@ impl Librarian {
         let (send, news) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
+        let using = crate::home::using(&store);
         std::thread::spawn(move || {
+            let _using = using;
             let tell = |news| {
                 let _ = send.send(news);
                 wake();
@@ -536,8 +548,8 @@ impl<'a> Work<'a> {
         let all = library.series.iter();
         let covers: Vec<String> = all.clone().map(Series::cover).collect();
         let all = all.flat_map(|s| &s.volumes).map(|v| v.id.as_str());
-        self.covers
-            .keep(&all.chain(covers.iter().map(String::as_str)).collect())?;
+        let covers = covers.iter().flat_map(|id| online::choices(id));
+        self.covers.keep(&all.chain(covers).collect())?;
         let there: HashSet<i64> = library
             .folders
             .iter()

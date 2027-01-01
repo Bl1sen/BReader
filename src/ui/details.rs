@@ -110,26 +110,32 @@ pub fn show(ui: &mut Ui, series: &Series, shown: &mut Shown, wish: &mut Wish) ->
         if theme::chip(ui, label, false).clicked() {
             what = Do::Find;
         }
-        if let (Some(looked), Some(poster)) = (looked, series.has_poster()) {
-            let label = if poster {
-                "Use the first page as cover"
-            } else {
-                "Use the cover from AniList"
-            };
-            if theme::chip(ui, label, false).clicked() {
-                let looked = Looked {
-                    cover: Some(!poster),
-                    ..looked.clone()
-                };
-                *wish = Wish::ask(pane::Wish::Look(series.key.clone(), Box::new(looked)));
-            }
-        }
+        cover_chip(ui, series, "Use the first page as cover", wish);
         if about.link.starts_with("https://") && theme::chip(ui, "Open on AniList", false).clicked()
         {
             ui.ctx().open_url(OpenUrl::new_tab(&about.link));
         }
     });
     what
+}
+
+/// Changes between the cover from AniList and its own one, which `own` offers.
+pub fn cover_chip(ui: &mut Ui, series: &Series, own: &str, wish: &mut Wish) {
+    let (Some(looked), Some(poster)) = (series.looked.as_ref(), series.has_poster()) else {
+        return;
+    };
+    let label = if poster {
+        own
+    } else {
+        "Use the cover from AniList"
+    };
+    if theme::chip(ui, label, false).clicked() {
+        let looked = Looked {
+            cover: Some(!poster),
+            ..looked.clone()
+        };
+        *wish = Wish::ask(pane::Wish::Look(series.key.clone(), Box::new(looked)));
+    }
 }
 
 /// Looks a series up by hand.

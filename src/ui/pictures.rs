@@ -7,8 +7,8 @@ use crate::{
     online::{self, Online},
     picture::{Picture, Scaling},
 };
-use anyhow::{Context as _, Result, bail};
-use eframe::egui::{ColorImage, Context, TextureHandle, TextureId, TextureOptions};
+use anyhow::{Context as _, Result, anyhow, bail};
+use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureId, TextureOptions};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -21,6 +21,10 @@ use std::{
 
 /// Pictures out of sight that are kept, for scrolling back.
 const SPARE: usize = 150;
+/// Anything narrower, for its height, is a strip of which only the top is shown.
+const STRIP: f32 = 0.4;
+/// Beside a cover that does not fill its place.
+const AROUND: Color32 = Color32::from_rgb(27, 31, 42);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum What {
@@ -77,7 +81,11 @@ impl Pictures {
         for _ in 0..(cores / 2).clamp(2, 4) {
             let (shared, send, ctx) = (shared.clone(), send.clone(), ctx.clone());
             let (covers, online) = (covers.clone(), online.clone());
-            std::thread::spawn(move || shared.make(&covers, &online, &send, &ctx));
+            let using = crate::home::using(&covers);
+            std::thread::spawn(move || {
+                let _using = using;
+                shared.make(&covers, &online, &send, &ctx);
+            });
         }
         Self {
             shared,
@@ -201,7 +209,7 @@ impl Shared {
 }
 
 fn picture(covers: &Covers, online: &Online, (id, what): &Key, size: Size) -> Result<ColorImage> {
-    let cover = || {
+    let load = |id: &str| {
         if let Some(cover) = covers.get(id, 0)? {
             return Ok(cover);
         }
@@ -213,8 +221,20 @@ fn picture(covers: &Covers, online: &Online, (id, what): &Key, size: Size) -> Re
         covers.save(id, 0, &covers::shrunk(&whole)?)?;
         Ok(whole)
     };
+    let cover = || {
+        let (mut odd, mut problem) = (None, None);
+        for one in online::choices(id) {
+            match load(one) {
+                Ok(cover) if is_cover(&cover) => return Ok(cover),
+                Ok(cover) => odd = odd.or(Some(cover)),
+                Err(error) => problem = problem.or(Some(error)),
+            }
+        }
+        odd.ok_or_else(|| problem.unwrap_or_else(|| anyhow!("There is no cover yet")))
+    };
     match *what {
         What::Backdrop => cover()?.backdrop(),
+        What::Cover if online::is_picture(id) => from_site(&cover()?, size),
         What::Cover => fitted(&cover()?, size, 0.5),
         What::Page(page) => {
             let small = match covers.get(id, page)? {
@@ -235,6 +255,33 @@ fn picture(covers: &Covers, online: &Online, (id, what): &Key, size: Size) -> Re
     }
 }
 
+fn is_cover(picture: &Picture) -> bool {
+    covers::is_shape(picture.width as f32 / picture.height as f32)
+}
+
+/// A cover as a site has it, which can be a banner or a strip.
+fn from_site(picture: &Picture, size: Size) -> Result<ColorImage> {
+    let [width, height] = size;
+    let place = width as f32 / height as f32;
+    let is_strip = (picture.width as f32) < picture.height as f32 * STRIP;
+    // Filling a cover's place with a banner would only show a piece of it, much too large.
+    if is_cover(picture) || !covers::is_shape(place) || is_strip {
+        // Heads and titles are at the top.
+        return fitted(picture, size, 0.0);
+    }
+    let scale = (width as f32 / picture.width as f32).min(height as f32 / picture.height as f32);
+    let part = |all: u32, most: usize| ((all as f32 * scale).round() as usize).clamp(1, most);
+    let (w, h) = (part(picture.width, width), part(picture.height, height));
+    let small = picture.scaled(Area::all(picture), (w, h), 0..h, Scaling::Sharp)?;
+    let (left, top) = ((width - w) / 2, (height - h) / 2);
+    let mut pixels = vec![AROUND; width * height];
+    for (row, line) in small.pixels().chunks_exact(w).enumerate() {
+        let start = (top + row) * width + left;
+        pixels[start..start + w].copy_from_slice(line);
+    }
+    Ok(ColorImage::new(size, pixels))
+}
+
 /// Fills all of `size`. `focus` says which part stays when the picture is too high.
 fn fitted(picture: &Picture, [width, height]: Size, focus: f32) -> Result<ColorImage> {
     let (w, h) = (picture.width as f32, picture.height as f32);
@@ -248,4 +295,110 @@ fn fitted(picture: &Picture, [width, height]: Size, focus: f32) -> Result<ColorI
         height: part_h,
     };
     picture.scaled(area, (width, height), 0..height, Scaling::Sharp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::online::Answers;
+    use serde_json::{Value, json};
+
+    /// Its pictures are as large as their addresses say.
+    struct Site(PathBuf);
+
+    impl Answers for Site {
+        fn call(&self, what: &str, with: Value, _: &dyn Fn() -> bool) -> Result<Value> {
+            if what == "load" {
+                return Ok(json!([{"id": "7", "name": "Site", "lang": "en"}]));
+            }
+            let (width, height) = with["url"]
+                .as_str()
+                .unwrap()
+                .split_once('x')
+                .context("404")?;
+            let (width, height) = (width.parse()?, height.parse()?);
+            let file = self.0.join(format!("{width}x{height}.png"));
+            // Red at the top, and blue for a wide one.
+            image::RgbImage::from_fn(width, height, |_, y| {
+                image::Rgb(match y < height / 3 {
+                    _ if width > height => [0, 0, 255],
+                    true => [255, 0, 0],
+                    false => [0, 255, 0],
+                })
+            })
+            .save(&file)?;
+            Ok(json!(file))
+        }
+
+        fn is_running(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_banner_gives_way_to_a_real_cover() {
+        let folder = tempfile::tempdir().unwrap();
+        let list = json!({"installed": [{
+            "package": "a.b", "name": "Site", "version": "1", "code": 1, "key": "ab", "icon": "",
+            "adult": false, "sources": [{"id": "7", "name": "Site", "lang": "en"}],
+        }]});
+        std::fs::write(folder.path().join("online.json"), list.to_string()).unwrap();
+        let place = folder.path().to_owned();
+        let online = Online::with(place.clone(), move |_| Ok(Arc::new(Site(place.clone()))));
+        let covers = Covers::open(&folder.path().join("covers.db")).unwrap();
+        let top = |id: String| {
+            let image = picture(&covers, &online, &(id, What::Cover), [70, 100]).unwrap();
+            let [r, g, b, _] = image.pixels()[70 * 5 + 35].to_array();
+            [r > 200, g > 200, b > 200]
+        };
+        let one = |link| online::cover_id("7", link);
+        let (red, none) = ([true, false, false], [false; 3]);
+        let (banner, cover) = (one("400x200"), one("70x100"));
+        // The second time, both are kept already.
+        for _ in 0..2 {
+            assert_eq!(top(online::either(&banner, &cover)), red);
+        }
+        assert_eq!(top(online::either(&cover, &banner)), red);
+        assert_eq!(top(online::either(&one("gone"), &cover)), red);
+        assert_eq!(top(online::either(&banner, &one("gone"))), none);
+        assert_eq!(top(one("100x600")), red, "the top of a strip is shown");
+
+        // All of the banner is there, with room above and below.
+        let key = (banner, What::Cover);
+        let image = picture(&covers, &online, &key, [70, 100]).unwrap();
+        let blue: Vec<bool> = image.pixels().iter().map(|c| c.b() > 200).collect();
+        assert_eq!(blue.iter().filter(|b| **b).count(), 70 * 35);
+        assert!(blue[70 * 50] && !blue[0] && !blue[70 * 99]);
+    }
+
+    #[test]
+    fn a_cover_is_shown_whole() {
+        for (w, h) in [
+            (70, 100),
+            (200, 300),
+            (225, 320),
+            (400, 600),
+            (720, 1024),
+            (2000, 3000),
+        ] {
+            // How far right and down each point is.
+            let whole = image::RgbImage::from_fn(w, h, |x, y| {
+                image::Rgb([(x * 255 / (w - 1)) as u8, (y * 255 / (h - 1)) as u8, 0])
+            });
+            let mut png = std::io::Cursor::new(Vec::new());
+            whole.write_to(&mut png, image::ImageFormat::Png).unwrap();
+            let whole = crate::picture::decode(png.get_ref()).unwrap();
+            let kept = crate::picture::decode(&covers::shrunk(&whole).unwrap()).unwrap();
+            for picture in [&whole, &kept] {
+                for size in [[182, 260], [91, 130], [420, 600]] {
+                    let image = from_site(picture, size).unwrap();
+                    let (first, last) = (image.pixels()[0], *image.pixels().last().unwrap());
+                    let seen = [first.r(), first.g(), last.r(), last.g()];
+                    let near = |(seen, all): (u8, u8)| seen.abs_diff(all) < 16;
+                    let whole = seen.into_iter().zip([0, 0, 255, 255]).all(near);
+                    assert!(whole, "{w} × {h} in {size:?}: {seen:?}");
+                }
+            }
+        }
+    }
 }

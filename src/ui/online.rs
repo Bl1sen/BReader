@@ -809,9 +809,9 @@ impl Page {
                 let origin = ui.max_rect().min;
                 let cover = Rect::from_min_size(origin + vec2(0.0, top), vec2(big, big / RATIO));
                 let size = library::pixels(ui, cover);
-                let texture = around
-                    .pictures
-                    .get(&series.cover_id(), What::Cover, size, &ctx);
+                let known = around.library.series.iter().find(|s| s.key == id);
+                let name = known.map_or_else(|| series.cover_id(), |known| known.cover());
+                let texture = around.pictures.get(&name, What::Cover, size, &ctx);
                 library::cover(ui, cover, texture, 6);
                 let beside = Rect::from_min_size(
                     pos2(cover.right() + 30.0, cover.top()),
@@ -864,6 +864,11 @@ impl Page {
                             ui.add(egui::Spinner::new().size(24.0));
                         }
                     });
+                    if let Some(known) = known {
+                        ui.add_space(4.0);
+                        let own = format!("Use the cover from {}", series.site);
+                        super::details::cover_chip(ui, known, &own, around.wish);
+                    }
                     if let Some(problem) = &opened.problem {
                         trouble(ui, problem);
                         again = theme::button(ui, Some(icons::AGAIN), "Try again", false).clicked();
