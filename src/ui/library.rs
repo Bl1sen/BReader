@@ -554,7 +554,7 @@ impl Page {
                     if theme::icon_button(ui, icons::PLUS, "Add a folder", None).clicked() {
                         *wish = Wish::ask(pane::Wish::Pick(Picking::Library));
                     }
-                    let label = "Look for new books";
+                    let label = "Look for new chapters";
                     if theme::icon_button(ui, icons::AGAIN, label, None).clicked() {
                         *wish = Wish::ask(pane::Wish::Scan);
                     }
@@ -725,7 +725,7 @@ impl Page {
                     } else if library.series.is_empty() && settings.has_profiles() {
                         EMPTY
                     } else if library.series.is_empty() {
-                        "No books found here yet. Folders of pictures, CBZ, CBR, 7z, PDF and EPUB \
+                        "No chapters found here yet. Folders of pictures, CBZ, CBR, 7z, PDF and EPUB \
                          all count."
                     } else if matches!(self.shelf, Shelf::Category(_)) {
                         "Nothing fits this category yet. Right-click a series to put it in."
@@ -743,11 +743,6 @@ impl Page {
                 for place in grid.visible(view, before) {
                     let series = &library.series[shown[place]];
                     let count = series.volumes.len();
-                    let books = if series.online.is_some() {
-                        "chapters"
-                    } else {
-                        "books"
-                    };
                     let id = series.cover();
                     let card = Card {
                         id: &id,
@@ -758,7 +753,7 @@ impl Page {
                                 format!("{} of {count}", series.volumes[at].label)
                             }
                             (State::Finished, _) => format!("All {count} read"),
-                            _ => format!("{count} {books}"),
+                            _ => format!("{count} chapters"),
                         },
                         share: series.share(),
                         accent: series.accent(),
@@ -967,9 +962,9 @@ impl Page {
                 }
 
                 let name = match series.volumes.len() {
-                    all if all > count => format!("{count} of {all} books"),
-                    1 => "1 book".to_owned(),
-                    _ => format!("{count} books"),
+                    all if all > count => format!("{count} of {all} chapters"),
+                    1 => "1 chapter".to_owned(),
+                    _ => format!("{count} chapters"),
                 };
                 heading(ui, origin + vec2(2.0, before - 36.0), &name);
                 let line =

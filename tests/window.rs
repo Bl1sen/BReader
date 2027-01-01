@@ -212,7 +212,7 @@ fn the_place_is_remembered_and_the_next_volume_follows() {
     window.run_steps(4);
     picture(&mut window, "end");
     assert!(window.query_by_label("Read the next one").is_none());
-    assert!(window.query_by_label("Close book").is_some());
+    assert!(window.query_by_label("Close chapter").is_some());
 }
 
 #[test]
@@ -337,7 +337,7 @@ fn a_webtoon_opens_as_a_strip_and_stops_at_its_end() {
     assert_eq!(page_at(&image, 600, 700), Some(2));
     window.key_press(Key::Space);
     window.run_steps(4);
-    assert!(window.query_by_label("Close book").is_some());
+    assert!(window.query_by_label("Close chapter").is_some());
 }
 
 #[test]

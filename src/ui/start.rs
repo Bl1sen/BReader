@@ -66,7 +66,7 @@ pub fn show(ui: &mut Ui, recent: &[Recent], settings: &Settings) -> Wish {
             egui::RichText::new(
                 "Choose the folder that holds your manga, and every series in it appears here with \
                  its cover. Folders of pictures, CBZ, CBR, 7z, PDF and EPUB all work. You can also \
-                 open one book, or drop it on this window. Your files are never changed.",
+                 open one chapter, or drop it on this window. Your files are never changed.",
             )
             .font(theme::text(15.0))
             .color(theme::SOFT),

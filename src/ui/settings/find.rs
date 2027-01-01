@@ -41,7 +41,7 @@ pub fn all(around: &Around<'_>) -> Vec<Entry> {
     };
     add(
         Reading,
-        "Books",
+        "Chapters",
         &[
             (
                 "Direction",
@@ -103,8 +103,11 @@ pub fn all(around: &Around<'_>) -> Vec<Entry> {
         Library,
         "Manga folders",
         &[
-            ("Add a manga folder", "directory, path, books, location"),
-            ("Look for new books", "scan, refresh, rescan, update"),
+            ("Add a manga folder", "directory, path, location"),
+            (
+                "Look for new chapters",
+                "books, scan, refresh, rescan, update",
+            ),
         ],
     );
     add(
