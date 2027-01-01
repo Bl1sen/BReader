@@ -19,6 +19,7 @@ pub const KEYS: &str = "M2 5h16v10h-16zM5 8h1M9.5 8h1M14 8h1M6 12h8";
 pub const PAUSE: &str = "M7 4v12M13 4v12";
 pub const DOWN: &str = "M10 3v13M5 11l5 5 5-5";
 
+pub const WORLD: &str = "M17 10l-2 5-5 2-5-2-2-5 2-5 5-2 5 2zM3 10h14M10 3l-3 7 3 7 3-7z";
 pub const MENU: &str = "M3 5h14M3 10h14M3 15h14";
 pub const CROSS: &str = "M4 4l12 12M16 4l-12 12";
 pub const PANELS: &str = "M3 3h14v14h-14zM3 9h14M11 9v8";

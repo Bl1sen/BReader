@@ -1,5 +1,5 @@
-//! Opening books. A `Book` is a list of pages from any `Pages`: today files on disk, later
-//! perhaps a server or an online source, so nothing outside this module may assume a file.
+//! Opening books. A `Book` is a list of pages from any `Pages`: files on disk, or a chapter from an
+//! online source, so nothing outside this module may assume a file.
 
 mod epub;
 mod folder;
@@ -18,7 +18,7 @@ use std::{
 };
 
 pub use names::{is_book, is_picture, natural, title};
-pub use unpacked::clear_leftovers;
+pub use unpacked::{clear_leftovers, temporary_folder};
 
 /// A single page may not be larger than this once unpacked.
 const LARGEST_PAGE: u64 = 512 << 20;
@@ -44,7 +44,7 @@ pub trait Pages: Send + Sync {
 }
 
 /// Pages that are picture files, which is all of them except PDF.
-trait Files: Send + Sync {
+pub trait Files: Send + Sync {
     fn count(&self) -> usize;
     fn read(&self, page: usize) -> Result<Vec<u8>>;
 

@@ -437,26 +437,24 @@ impl Reader {
         );
         let ui = &mut inside;
         let mut wish = None;
-        let next = self.next.as_deref().map(|path| {
-            path.file_stem()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        });
+        let online = self.book.path.is_none();
         let title = format!("{} finished", self.book.title);
         let title = theme::one_line(ui, &title, theme::bold(20.0), theme::TEXT, 428.0);
         ui.label(title);
-        let words = match &next {
-            Some(next) => format!("{next} is next in this folder."),
+        let words = match &self.next {
+            Some(next) if online => format!("{} is next.", next.name),
+            Some(next) => format!("{} is next in this folder.", next.name),
+            None if online => "That was the newest chapter.".to_owned(),
             None => "That was the last one in this folder.".to_owned(),
         };
         let words = theme::one_line(ui, &words, theme::text(15.0), theme::SOFT, 428.0);
         ui.label(words);
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            if let Some(path) = &self.next
+            if let Some(next) = &self.next
                 && theme::button(ui, None, "Read the next one", true).clicked()
             {
-                wish = Some(Wish::Open(path.clone()));
+                wish = Some(Wish::Open(next.path.clone()));
             }
             if theme::button(ui, None, "Close book", false).clicked() {
                 wish = Some(Wish::Close);

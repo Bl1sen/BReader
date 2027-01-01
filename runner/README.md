@@ -1,0 +1,17 @@
+# Extension runner
+
+Runs Mihon extensions for the app, as a separate Java program. The app writes one JSON request per line to its input and reads one JSON reply per line from its output.
+
+This folder is a changed copy of the `host` folder of [NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) at commit `33bc0e9`, under the [Mozilla Public License 2.0](LICENSE). Anyone who gets the program must be able to get the source of this folder too. `src/main/kotlin/dev/mihon/injekt` comes from [mihonapp/injekt](https://github.com/mihonapp/injekt) at `91edab2`, under the [MIT licence](LICENSE-injekt).
+
+What was changed here:
+
+- Everything for passing Cloudflare checks is gone. A site that wants one is reported to the app as `challenge`.
+- There is no web view. An extension that needs one gets the error `NEEDS_BROWSER` at once.
+- Injekt is built from source, because it is only published on JitPack.
+
+```powershell
+./gradlew test installDist
+```
+
+This needs JDK 17 or newer. The app finds the result in `runner/build/install/manga-runner` when it is started with `cargo run`.

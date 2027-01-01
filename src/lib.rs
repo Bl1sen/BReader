@@ -5,6 +5,7 @@ pub mod covers;
 pub mod crop;
 pub mod library;
 pub mod loader;
+pub mod online;
 pub mod pairing;
 pub mod panels;
 pub mod picture;

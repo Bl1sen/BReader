@@ -1,16 +1,22 @@
 //! Settings and reading progress, in one SQLite file.
 
-use crate::{book::Direction, pairing::Fixes, picture::Scaling, shelf::Found};
+use crate::{
+    book::Direction,
+    online::{self, Chapter},
+    pairing::Fixes,
+    picture::Scaling,
+    shelf::Found,
+};
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     time::Duration,
 };
 
-const VERSION: i32 = 2;
+const VERSION: i32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Layout {
@@ -66,6 +72,10 @@ pub struct Settings {
     /// Points from the left to the right of a cover in the library.
     pub cover_size: f32,
     pub sort: Sort,
+    /// Online sources in this language are offered, or all of them if it is empty.
+    pub language: String,
+    /// Offers extensions for adults too.
+    pub adult: bool,
     /// Shortcuts that differ from the usual ones, as action and key names.
     pub keys: BTreeMap<String, String>,
     pub mouse: BTreeMap<String, String>,
@@ -91,6 +101,8 @@ impl Default for Settings {
             follow: true,
             cover_size: 180.0,
             sort: Sort::LastRead,
+            language: "en".into(),
+            adult: false,
             keys: BTreeMap::new(),
             mouse: BTreeMap::new(),
             pad: BTreeMap::new(),
@@ -248,6 +260,23 @@ impl Store {
                      pages INTEGER NOT NULL,
                      PRIMARY KEY(started_at, id)
                  ) WITHOUT ROWID;",
+            )?;
+        }
+        if version < 3 {
+            change.execute_batch(
+                "CREATE TABLE online(
+                     id TEXT PRIMARY KEY,
+                     value TEXT NOT NULL,
+                     added_at INTEGER NOT NULL
+                 ) WITHOUT ROWID;
+                 CREATE TABLE chapters(
+                     id TEXT PRIMARY KEY,
+                     series TEXT NOT NULL REFERENCES online(id) ON DELETE CASCADE,
+                     place INTEGER NOT NULL,
+                     value TEXT NOT NULL,
+                     added_at INTEGER NOT NULL
+                 ) WITHOUT ROWID;
+                 CREATE INDEX chapters_in_order ON chapters(series, place);",
             )?;
         }
         change.pragma_update(None, "user_version", VERSION)?;
@@ -441,6 +470,90 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Puts an online series into the library, or stores what is new about it. Returns how many
+    /// chapters are new.
+    pub fn save_online(&mut self, series: &online::Series) -> Result<usize> {
+        let change = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let id = series.id();
+        change.execute(
+            "INSERT INTO online VALUES(?1, ?2, unixepoch())
+             ON CONFLICT(id) DO UPDATE SET value = excluded.value",
+            params![id, serde_json::to_string(series)?],
+        )?;
+        let known: HashMap<String, i64> = change
+            .prepare("SELECT id, added_at FROM chapters WHERE series = ?1")?
+            .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        change.execute("DELETE FROM chapters WHERE series = ?1", [&id])?;
+        let mut new = 0;
+        {
+            let mut save = change.prepare(
+                "INSERT INTO chapters VALUES(?1, ?2, ?3, ?4, coalesce(?5, unixepoch()))",
+            )?;
+            for (place, chapter) in series.chapters.iter().enumerate() {
+                let one = series.chapter_id(chapter);
+                let added_at = known.get(&one);
+                new += usize::from(added_at.is_none());
+                let value = serde_json::to_string(chapter)?;
+                save.execute(params![one, id, place as i64, value, added_at])?;
+            }
+        }
+        change.commit()?;
+        Ok(new)
+    }
+
+    /// Takes an online series out of the library. Reading progress stays.
+    pub fn remove_online(&self, id: &str) -> Result<()> {
+        self.db.execute("DELETE FROM online WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// The online series in the library, and when each of their chapters was added.
+    pub fn online(&self) -> Result<Vec<(online::Series, Vec<i64>)>> {
+        let mut chapters: HashMap<String, (Vec<Chapter>, Vec<i64>)> = HashMap::new();
+        let mut query = self.db.prepare_cached(
+            "SELECT series, value, added_at FROM chapters ORDER BY series, place",
+        )?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let (all, times) = chapters.entry(row.get(0)?).or_default();
+            all.push(serde_json::from_str(&row.get::<_, String>(1)?)?);
+            times.push(row.get(2)?);
+        }
+        let mut query = self.db.prepare_cached("SELECT id, value FROM online")?;
+        let mut rows = query.query([])?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next()? {
+            let mut series: online::Series = serde_json::from_str(&row.get::<_, String>(1)?)?;
+            let (all, times) = chapters
+                .remove(&row.get::<_, String>(0)?)
+                .unwrap_or_default();
+            series.chapters = all;
+            found.push((series, times));
+        }
+        Ok(found)
+    }
+
+    /// The progress in every online chapter, with when it was read.
+    pub fn online_progress(&self) -> Result<HashMap<String, (Progress, i64)>> {
+        let mut query = self
+            .db
+            .prepare_cached("SELECT id, progress, read_at FROM books WHERE id LIKE 'online:%'")?;
+        let rows = query.query_map([], |r| {
+            Ok((r.get(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+        })?;
+        let mut all = HashMap::new();
+        for row in rows {
+            let (id, text, read_at) = row?;
+            if let Ok(progress) = serde_json::from_str(&text) {
+                all.insert(id, (progress, read_at));
+            }
+        }
+        Ok(all)
     }
 
     /// Marks books as read or unread. What was chosen for them, such as the layout, stays.

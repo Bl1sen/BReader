@@ -3,7 +3,7 @@
 use super::{
     Picking,
     controls::{Action, hint},
-    icons,
+    icons, online,
     pane::{self, Place},
     pictures::{Pictures, What},
     stats::{self, Span},
@@ -11,7 +11,8 @@ use super::{
 };
 use crate::{
     covers::RATIO,
-    library::{Library, Series, State, is_finished, share},
+    library::{Library, ONLINE, Series, State, is_finished, share},
+    online::Online,
     store::{Settings, Sort, Stats, Volume},
 };
 use eframe::egui::{
@@ -19,16 +20,16 @@ use eframe::egui::{
     RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo,
     epaint::RectShape, pos2, vec2,
 };
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
-const EDGE: f32 = 18.0;
+pub const EDGE: f32 = 18.0;
 const BAR: f32 = 56.0;
 const SIDE: f32 = 250.0;
 /// Narrower windows show the shelves only when asked to.
 const ROOMY: f32 = 980.0;
 const GAP: f32 = 16.0;
 /// Room under a cover for its title.
-const WORDS: f32 = 62.0;
+pub const WORDS: f32 = 62.0;
 const GOING: f32 = 250.0;
 
 pub enum Wish {
@@ -40,7 +41,7 @@ pub enum Wish {
 }
 
 impl Wish {
-    fn ask(wish: pane::Wish) -> Self {
+    pub fn ask(wish: pane::Wish) -> Self {
         Self::Ask(Box::new(wish))
     }
 
@@ -73,19 +74,24 @@ pub struct Page {
     /// The statistics are open.
     pub stats: Option<Stats>,
     span: Span,
+    /// The pages for online sources, over everything else here.
+    pub online: online::Page,
+    /// Something to show for a moment.
+    pub say: Option<String>,
     /// The first card on screen, where moving with keys or a controller begins.
     first: Option<Id>,
 }
 
 /// A cover with words under it.
-struct Card<'a> {
-    id: &'a str,
-    title: &'a str,
-    under: String,
-    share: f32,
-    accent: Option<[u8; 3]>,
-    problem: Option<&'a str>,
-    finished: bool,
+pub struct Card<'a> {
+    /// The name of its cover.
+    pub id: &'a str,
+    pub title: &'a str,
+    pub under: String,
+    pub share: f32,
+    pub accent: Option<[u8; 3]>,
+    pub problem: Option<&'a str>,
+    pub finished: bool,
 }
 
 fn color(accent: Option<[u8; 3]>, settings: &Settings) -> Color32 {
@@ -95,15 +101,17 @@ fn color(accent: Option<[u8; 3]>, settings: &Settings) -> Color32 {
 }
 
 impl Page {
-    pub fn new(covers: PathBuf, ctx: &Context) -> Self {
+    pub fn new(covers: PathBuf, online: Arc<Online>, ctx: &Context) -> Self {
         Self {
-            pictures: Pictures::new(covers, ctx),
+            pictures: Pictures::new(covers, online.clone(), ctx),
             shelf: Shelf::All,
             search: String::new(),
             series: None,
             side: false,
             stats: None,
             span: Span::default(),
+            online: online::Page::new(online),
+            say: None,
             first: None,
         }
     }
@@ -134,22 +142,26 @@ impl Page {
             self.series = None;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
-            (self.series, self.stats) = (None, None);
-            ctx.memory_mut(|m| m.request_focus(theme::id("search")));
+            if self.online.is_open() {
+                ctx.memory_mut(|m| m.request_focus(theme::id("online search")));
+            } else {
+                (self.series, self.stats) = (None, None);
+                ctx.memory_mut(|m| m.request_focus(theme::id("search")));
+            }
         }
         self.first = None;
 
         let series = self.opened(library);
         let (id, accent) = match (series, library.going.first(), library.series.first()) {
-            (Some(series), _, _) => (Some(&series.volumes[0].id), series.accent()),
-            (_, Some(going), _) => (Some(&going.id), going.accent),
-            (_, _, Some(series)) => (Some(&series.volumes[0].id), series.accent()),
+            (Some(series), _, _) => (Some(series.cover()), series.accent()),
+            (_, Some(going), _) => (Some(going.cover.clone()), going.accent),
+            (_, _, Some(series)) => (Some(series.cover()), series.accent()),
             _ => (None, None),
         };
         theme::set_accent(&ctx, color(accent, settings));
         if settings.follow
             && let Some(id) = id
-            && let Some(texture) = self.pictures.get(id, What::Backdrop, [48, 30], &ctx)
+            && let Some(texture) = self.pictures.get(&id, What::Backdrop, [48, 30], &ctx)
         {
             ui.painter()
                 .add(theme::picture(texture, window, Color32::WHITE));
@@ -163,7 +175,20 @@ impl Page {
         );
         let width = window.right() - EDGE - content.left();
         ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
-            if let Some(stats) = &self.stats {
+            if self.online.is_open() {
+                let around = online::Around {
+                    pictures: &mut self.pictures,
+                    library,
+                    settings,
+                    width,
+                    top: EDGE + BAR + 18.0,
+                    wish: &mut wish,
+                    first: &mut self.first,
+                };
+                if let Some(text) = self.online.show(ui, around) {
+                    self.say = Some(text);
+                }
+            } else if let Some(stats) = &self.stats {
                 let top = EDGE + BAR + 18.0;
                 stats::show(ui, stats, library, &mut self.span, width, top);
             } else if let Some(series) = series {
@@ -191,6 +216,7 @@ impl Page {
     pub fn back(&mut self, ctx: &Context) {
         if self.side {
             self.side = false;
+        } else if self.online.back() {
         } else if self.stats.take().is_none() && self.series.take().is_none() {
             self.search.clear();
             ctx.memory_mut(|m| m.surrender_focus(theme::id("search")));
@@ -217,6 +243,13 @@ impl Page {
         let ui = &mut ui;
         if !roomy && theme::icon_button(ui, icons::MENU, "Shelves", Some(self.side)).clicked() {
             self.side = !self.side;
+        }
+        if self.online.is_open() {
+            self.online.bar(ui);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                end_buttons(ui, settings, wish);
+            });
+            return;
         }
         let opened = self.opened(library).map(|s| s.title.as_str());
         if let Some(title) = self.stats.as_ref().map(|_| "Reading stats").or(opened) {
@@ -313,7 +346,7 @@ impl Page {
                         ui,
                         name,
                         Some(count(shelf)),
-                        self.stats.is_none() && self.shelf == shelf,
+                        self.stats.is_none() && !self.online.is_open() && self.shelf == shelf,
                         true,
                     )
                     .clicked()
@@ -322,8 +355,15 @@ impl Page {
                     }
                 }
                 ui.add_space(6.0);
-                if row(ui, "Reading stats", None, self.stats.is_some(), true).clicked() {
+                let on = self.online.is_open();
+                if row(ui, "Online sources", None, on, true).clicked() {
                     self.side = false;
+                    self.online.open();
+                }
+                let on = self.stats.is_some() && !on;
+                if row(ui, "Reading stats", None, on, true).clicked() {
+                    self.side = false;
+                    self.online.close();
                     *wish = Wish::ask(pane::Wish::Stats);
                 }
                 ui.add_space(4.0);
@@ -344,6 +384,13 @@ impl Page {
                         theme::FAINT,
                     );
                 });
+                if library.series.iter().any(|s| s.folder == ONLINE) {
+                    let shelf = Shelf::Folder(ONLINE);
+                    let on = self.shelf == shelf && !self.online.is_open();
+                    if row(ui, "Internet", Some(count(shelf)), on, true).clicked() {
+                        self.choose(shelf);
+                    }
+                }
                 for folder in &library.folders {
                     let shelf = Shelf::Folder(folder.number);
                     let path = folder.path.display().to_string();
@@ -402,6 +449,7 @@ impl Page {
     fn choose(&mut self, shelf: Shelf) {
         self.shelf = shelf;
         (self.series, self.stats) = (None, None);
+        self.online.close();
         self.side = false;
     }
 
@@ -441,6 +489,7 @@ impl Page {
                     Shelf::Only(State::Reading) => "Reading".to_owned(),
                     Shelf::Only(State::Unread) => "Unread".to_owned(),
                     Shelf::Only(State::Finished) => "Finished".to_owned(),
+                    Shelf::Folder(ONLINE) => "Internet".to_owned(),
                     Shelf::Folder(number) => library
                         .folders
                         .iter()
@@ -468,8 +517,14 @@ impl Page {
                 for place in grid.visible(view, before) {
                     let series = &library.series[shown[place]];
                     let count = series.volumes.len();
+                    let books = if series.online.is_some() {
+                        "chapters"
+                    } else {
+                        "books"
+                    };
+                    let id = series.cover();
                     let card = Card {
-                        id: &series.volumes[0].id,
+                        id: &id,
                         title: &series.title,
                         under: match (series.state(), series.current()) {
                             _ if count == 1 => one_state(&series.volumes[0]),
@@ -477,7 +532,7 @@ impl Page {
                                 format!("{} of {count}", series.volumes[at].label)
                             }
                             (State::Finished, _) => format!("All {count} read"),
-                            _ => format!("{count} books"),
+                            _ => format!("{count} {books}"),
                         },
                         share: series.share(),
                         accent: series.accent(),
@@ -489,7 +544,10 @@ impl Page {
                         .translate(origin.to_vec2() + vec2(0.0, before));
                     let response = self.card(ui, rect, &card, settings);
                     if response.clicked() {
-                        self.series = Some((series.folder, series.key.clone()));
+                        match &series.online {
+                            Some(online) => self.online.open_series(online, &ui.ctx().clone()),
+                            None => self.series = Some((series.folder, series.key.clone())),
+                        }
                     }
                     let current = &series.volumes[series.current().unwrap_or(0)];
                     if response.middle_clicked() {
@@ -537,7 +595,7 @@ impl Page {
             let texture = self
                 .pictures
                 .get(&book.id, What::Page(book.page), size, &ctx)
-                .or_else(|| self.pictures.get(&book.id, What::Cover, size, &ctx));
+                .or_else(|| self.pictures.get(&book.cover, What::Cover, size, &ctx));
             cover(ui, rect, texture, 20);
             let edge = if response.hovered() { 0.6 } else { 0.24 };
             outline(ui, rect, 20, edge, &response);
@@ -726,64 +784,75 @@ impl Page {
         card: &Card<'_>,
         settings: &Settings,
     ) -> egui::Response {
-        let response = ui.interact(rect, ui.scope_id().with(card.id), Sense::click());
-        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, card.title));
-        if response.gained_focus() {
-            // Clear of the bar above and the edge below.
-            ui.scroll_to_rect(rect.expand2(vec2(0.0, EDGE + BAR + 10.0)), None);
-        }
+        let response = self::card(ui, &mut self.pictures, rect, card, settings);
         if self.first.is_none() && rect.top() >= ui.clip_rect().top() {
             self.first = Some(response.id);
         }
-        let mut picture = rect;
-        picture.max.y -= WORDS;
-        let size = pixels(ui, picture);
-        let ctx = ui.ctx().clone();
-        let texture = self.pictures.get(card.id, What::Cover, size, &ctx);
-        cover(ui, picture, texture, 6);
-        if texture.is_none() {
-            let words = ui.painter().layout(
-                card.problem.unwrap_or(card.title).to_owned(),
-                theme::text(14.0),
-                theme::SOFT,
-                picture.width() - 24.0,
-            );
-            let painter = ui
-                .painter()
-                .with_clip_rect(picture.shrink(4.0).intersect(ui.clip_rect()));
-            let at = Align2::CENTER_CENTER.anchor_size(picture.center(), words.size());
-            painter.galley(at.min, words, theme::SOFT);
-        }
-        let edge = if response.hovered() { 0.6 } else { 0.16 };
-        outline(ui, picture, 6, edge, &response);
-        if card.finished {
-            let middle = picture.right_top() + vec2(-18.0, 18.0);
-            ui.painter()
-                .circle_filled(middle, 12.0, Color32::from_black_alpha(190));
-            let area = Rect::from_center_size(middle, vec2(15.0, 15.0));
-            icons::draw(ui.painter(), icons::CHECK, area, theme::TEXT);
-        }
-        let mut at = pos2(rect.left() + 1.0, picture.bottom() + 9.0);
-        for (words, font, tint) in [
-            (card.title, theme::bold(15.0), theme::TEXT),
-            (card.under.as_str(), theme::text(14.0), theme::FAINT),
-        ] {
-            let words = theme::one_line(ui, words, font, tint, rect.width() - 2.0);
-            let height = words.size().y;
-            ui.painter().galley(at, words, tint);
-            at.y += height + 1.0;
-        }
-        if card.share > 0.0 && !card.finished {
-            let line = Rect::from_min_size(
-                pos2(rect.left(), rect.bottom() - 6.0),
-                vec2(rect.width(), 3.0),
-            );
-            progress(ui, line, card.share, color(card.accent, settings));
-        }
-        match card.problem {
-            Some(why) => response.on_hover_text(why),
-            None => response,
-        }
+        response
+    }
+}
+
+pub fn card(
+    ui: &mut Ui,
+    pictures: &mut Pictures,
+    rect: Rect,
+    card: &Card<'_>,
+    settings: &Settings,
+) -> egui::Response {
+    let response = ui.interact(rect, ui.scope_id().with(card.id), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, card.title));
+    if response.gained_focus() {
+        // Clear of the bar above and the edge below.
+        ui.scroll_to_rect(rect.expand2(vec2(0.0, EDGE + BAR + 10.0)), None);
+    }
+    let mut picture = rect;
+    picture.max.y -= WORDS;
+    let size = pixels(ui, picture);
+    let ctx = ui.ctx().clone();
+    let texture = pictures.get(card.id, What::Cover, size, &ctx);
+    cover(ui, picture, texture, 6);
+    if texture.is_none() {
+        let words = ui.painter().layout(
+            card.problem.unwrap_or(card.title).to_owned(),
+            theme::text(14.0),
+            theme::SOFT,
+            picture.width() - 24.0,
+        );
+        let painter = ui
+            .painter()
+            .with_clip_rect(picture.shrink(4.0).intersect(ui.clip_rect()));
+        let at = Align2::CENTER_CENTER.anchor_size(picture.center(), words.size());
+        painter.galley(at.min, words, theme::SOFT);
+    }
+    let edge = if response.hovered() { 0.6 } else { 0.16 };
+    outline(ui, picture, 6, edge, &response);
+    if card.finished {
+        let middle = picture.right_top() + vec2(-18.0, 18.0);
+        ui.painter()
+            .circle_filled(middle, 12.0, Color32::from_black_alpha(190));
+        let area = Rect::from_center_size(middle, vec2(15.0, 15.0));
+        icons::draw(ui.painter(), icons::CHECK, area, theme::TEXT);
+    }
+    let mut at = pos2(rect.left() + 1.0, picture.bottom() + 9.0);
+    for (words, font, tint) in [
+        (card.title, theme::bold(15.0), theme::TEXT),
+        (card.under.as_str(), theme::text(14.0), theme::FAINT),
+    ] {
+        let words = theme::one_line(ui, words, font, tint, rect.width() - 2.0);
+        let height = words.size().y;
+        ui.painter().galley(at, words, tint);
+        at.y += height + 1.0;
+    }
+    if card.share > 0.0 && !card.finished {
+        let line = Rect::from_min_size(
+            pos2(rect.left(), rect.bottom() - 6.0),
+            vec2(rect.width(), 3.0),
+        );
+        progress(ui, line, card.share, color(card.accent, settings));
+    }
+    match card.problem {
+        Some(why) => response.on_hover_text(why),
+        None => response,
     }
 }
 
@@ -795,7 +864,7 @@ fn on_shelf(series: &Series, shelf: Shelf) -> bool {
     }
 }
 
-fn one_state(volume: &Volume) -> String {
+pub fn one_state(volume: &Volume) -> String {
     let pages = volume.pages;
     match &volume.progress {
         _ if volume.problem.is_some() => "Cannot be opened".to_owned(),
@@ -839,7 +908,7 @@ fn menu(response: &egui::Response, volume: &Volume, volumes: &[Volume], wish: &m
 }
 
 /// With Ctrl held down, a book opens in a tab behind the library.
-fn place_for(ui: &Ui) -> Place {
+pub fn place_for(ui: &Ui) -> Place {
     if ui.ctx().input(|i| i.modifiers.command) {
         Place::Behind
     } else {
@@ -875,7 +944,7 @@ fn sort_button(ui: &mut Ui, settings: &mut Settings) {
     });
 }
 
-fn heading(ui: &Ui, at: Pos2, words: &str) {
+pub fn heading(ui: &Ui, at: Pos2, words: &str) {
     let words = theme::one_line(
         ui,
         words,
@@ -918,7 +987,7 @@ fn row(ui: &mut Ui, name: &str, count: Option<usize>, on: bool, there: bool) -> 
     response
 }
 
-fn progress(ui: &Ui, line: Rect, share: f32, color: Color32) {
+pub fn progress(ui: &Ui, line: Rect, share: f32, color: Color32) {
     let round = (line.height() / 2.0) as u8;
     ui.painter().rect_filled(line, round, theme::white(0.2));
     let mut full = line;
@@ -927,12 +996,12 @@ fn progress(ui: &Ui, line: Rect, share: f32, color: Color32) {
 }
 
 /// The size of a picture that fills `rect` exactly.
-fn pixels(ui: &Ui, rect: Rect) -> [usize; 2] {
+pub fn pixels(ui: &Ui, rect: Rect) -> [usize; 2] {
     let scale = ui.pixels_per_point();
     [rect.width(), rect.height()].map(|n| (n * scale).round() as usize)
 }
 
-fn cover(ui: &Ui, rect: Rect, texture: Option<egui::TextureId>, radius: u8) {
+pub fn cover(ui: &Ui, rect: Rect, texture: Option<egui::TextureId>, radius: u8) {
     let round = CornerRadius::same(radius);
     let shadow = RectShape::filled(
         rect.translate(vec2(0.0, 6.0)),
@@ -973,14 +1042,14 @@ fn outline(ui: &Ui, rect: Rect, radius: u8, strength: f32, response: &egui::Resp
 }
 
 /// Where each card goes. Only those in view are ever drawn.
-struct Grid {
+pub struct Grid {
     columns: usize,
     size: egui::Vec2,
     count: usize,
 }
 
 impl Grid {
-    fn new(width: f32, cover: f32, count: usize) -> Self {
+    pub fn new(width: f32, cover: f32, count: usize) -> Self {
         let columns = (((width + GAP) / (cover + GAP)).round() as usize).max(2);
         let width = (width - GAP * (columns - 1) as f32) / columns as f32;
         Self {
@@ -994,11 +1063,11 @@ impl Grid {
         self.size.y + GAP
     }
 
-    fn height(&self) -> f32 {
+    pub fn height(&self) -> f32 {
         self.count.div_ceil(self.columns) as f32 * self.row()
     }
 
-    fn rect(&self, place: usize) -> Rect {
+    pub fn rect(&self, place: usize) -> Rect {
         let column = (place % self.columns) as f32;
         let row = (place / self.columns) as f32;
         let at = pos2(column * (self.size.x + GAP), row * self.row());
@@ -1006,7 +1075,7 @@ impl Grid {
     }
 
     /// The cards in `view`, and one row more on each side for the keyboard and for scrolling.
-    fn visible(&self, view: Rect, before: f32) -> std::ops::Range<usize> {
+    pub fn visible(&self, view: Rect, before: f32) -> std::ops::Range<usize> {
         let row = |y: f32| ((y - before) / self.row()).floor() as isize;
         let from = (row(view.top()) - 1).max(0) as usize;
         let to = (row(view.bottom()) + 2).max(0) as usize;

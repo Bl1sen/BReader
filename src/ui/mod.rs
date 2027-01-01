@@ -4,6 +4,7 @@ mod controls;
 mod graphics;
 mod icons;
 mod library;
+mod online;
 mod pad;
 mod pane;
 mod pictures;
@@ -18,9 +19,10 @@ use crate::{
     book::{self, Book},
     covers::Covers,
     library::{Ask, Librarian, Library},
+    online::{Online, Series, series_of},
     store::{Settings, Store},
 };
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use eframe::{
     CreationContext, Frame,
     egui::{self, Align2, Context, Rect, Ui, ViewportId, pos2, vec2},
@@ -30,10 +32,14 @@ use library::lower;
 pub use pad::Button;
 use pad::Pad;
 use pane::{Pads, Pane, Place, Shown, Wish};
-use reader::Reader;
+use reader::{Next, Reader};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
-    sync::mpsc::{Receiver, TryRecvError, channel},
+    sync::{
+        Arc,
+        mpsc::{Receiver, TryRecvError, channel},
+    },
     time::{Duration, Instant},
 };
 
@@ -78,7 +84,7 @@ impl Toast {
 /// A book with what was remembered about it, read on another thread.
 struct Opened {
     book: Book,
-    next: Option<PathBuf>,
+    next: Option<Next>,
 }
 
 struct Opening {
@@ -111,6 +117,11 @@ pub struct App {
     librarian: Librarian,
     library: Library,
     covers: PathBuf,
+    online: Arc<Online>,
+    /// Online series that a chapter was opened from, by id.
+    reading: HashMap<String, Arc<Series>>,
+    /// Looks for new chapters. Says what it found, and how many sources failed.
+    updates: Option<Receiver<(Vec<Series>, usize)>>,
     /// Covers made and to make.
     busy: Option<(usize, usize)>,
     pad: Pad,
@@ -119,6 +130,18 @@ pub struct App {
 impl App {
     /// `database` is where progress is kept, and `first` a book to open at once.
     pub fn new(cc: &CreationContext<'_>, database: &Path, first: Option<PathBuf>) -> Self {
+        let online = Online::new(database.with_file_name("online"));
+        Self::with(cc, database, first, online)
+    }
+
+    /// For tests, which have an internet of their own.
+    pub fn with(
+        cc: &CreationContext<'_>,
+        database: &Path,
+        first: Option<PathBuf>,
+        online: Online,
+    ) -> Self {
+        let online = Arc::new(online);
         let ctx = &cc.egui_ctx;
         theme::install(ctx);
         std::thread::spawn(book::clear_leftovers);
@@ -146,7 +169,7 @@ impl App {
         let mut main = Pane::new(
             ViewportId::ROOT,
             graphics::window(),
-            library::Page::new(covers.clone(), ctx),
+            library::Page::new(covers.clone(), online.clone(), ctx),
         );
         main.toast = toast;
         let mut app = Self {
@@ -163,6 +186,9 @@ impl App {
             opening: Vec::new(),
             picking: None,
             covers,
+            online,
+            reading: HashMap::new(),
+            updates: None,
             pad: Pad::new(ctx),
         };
         if let Some(path) = first {
@@ -230,11 +256,25 @@ impl App {
     fn open(&mut self, path: PathBuf, place: Place, window: ViewportId, ctx: &Context) {
         let (send, result) = channel();
         let ctx = ctx.clone();
+        let id = path.to_string_lossy().into_owned();
+        let series = series_of(&id).map(|series| {
+            // The library knows about new chapters.
+            let found = self.library.find(&id).and_then(|(s, _)| s.online.clone());
+            found.or_else(|| self.reading.get(series).cloned())
+        });
+        let online = self.online.clone();
         std::thread::spawn(move || {
-            let opened = book::open(&path).map(|book| Opened {
-                next: book.path.as_deref().and_then(|p| book::neighbour(p, true)),
-                book,
-            });
+            let opened = match series {
+                Some(series) => crate::no_panic(|| open_online(&online, series.as_deref(), &id)),
+                None => book::open(&path).map(|book| Opened {
+                    next: book
+                        .path
+                        .as_deref()
+                        .and_then(|p| book::neighbour(p, true))
+                        .map(Next::file),
+                    book,
+                }),
+            };
             let _ = send.send(opened);
             ctx.request_repaint();
         });
@@ -294,6 +334,14 @@ impl App {
             Some((_, _, Err(TryRecvError::Disconnected))) => self.picking = None,
             _ => {}
         }
+        match self.updates.as_ref().map(Receiver::try_recv) {
+            Some(Ok((found, failed))) => {
+                self.updates = None;
+                self.save_updates(&found, failed);
+            }
+            Some(Err(TryRecvError::Disconnected)) => self.updates = None,
+            _ => {}
+        }
         match self.librarian.news() {
             Some(Ok(news)) => {
                 self.library = news.library;
@@ -333,6 +381,63 @@ impl App {
         }
     }
 
+    fn save_updates(&mut self, found: &[Series], failed: usize) {
+        let mut new = 0;
+        for series in found {
+            // It may have been taken out of the library meanwhile.
+            if !self.library.series.iter().any(|s| s.key == series.id()) {
+                continue;
+            }
+            match self.store.save_online(series) {
+                Ok(count) => new += count,
+                Err(error) => {
+                    self.say(
+                        ViewportId::ROOT,
+                        format!("New chapters could not be saved: {error:#}"),
+                    );
+                    return;
+                }
+            }
+        }
+        let mut text = match new {
+            0 => "No new chapters online.".to_owned(),
+            1 => "1 new chapter online.".to_owned(),
+            new => format!("{new} new chapters online."),
+        };
+        if failed > 0 {
+            text += &format!(" {failed} series could not be checked.");
+        }
+        self.say(ViewportId::ROOT, text);
+        self.reload();
+    }
+
+    /// Asks the sources of all online series for new chapters, one after another.
+    fn update_online(&mut self, ctx: &Context) {
+        let all: Vec<_> = self
+            .library
+            .series
+            .iter()
+            .filter_map(|s| s.online.clone())
+            .collect();
+        if all.is_empty() || self.updates.is_some() {
+            return;
+        }
+        let (send, updates) = channel();
+        let (online, ctx) = (self.online.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let found: Vec<Series> = all
+                .iter()
+                .filter_map(|series| crate::no_panic(|| online.update(series)).ok())
+                // A site that shows no chapters at all is more likely broken than empty.
+                .filter(|series| !series.chapters.is_empty())
+                .collect();
+            let failed = all.len() - found.len();
+            let _ = send.send((found, failed));
+            ctx.request_repaint();
+        });
+        self.updates = Some(updates);
+    }
+
     fn start(&mut self, mut opened: Opened, place: Place, window: ViewportId, ctx: &Context) {
         if let Some((series, at)) = self.library.find(&opened.book.id) {
             let label = &series.volumes[at].label;
@@ -340,7 +445,10 @@ impl App {
                 opened.book.title = format!("{}, {}", series.title, lower(label));
             }
             // The library knows the order across folders too.
-            opened.next = series.volumes.get(at + 1).map(|v| PathBuf::from(&v.id));
+            if series.online.is_none() {
+                let next = series.volumes.get(at + 1);
+                opened.next = next.map(|v| Next::file(PathBuf::from(&v.id)));
+            }
         }
         // It may be open already, further on than what was stored.
         self.save_all(true);
@@ -387,7 +495,7 @@ impl App {
                 builder = builder.with_position((at.to_vec2() / scale).to_pos2());
             }
         }
-        let page = library::Page::new(self.covers.clone(), ctx);
+        let page = library::Page::new(self.covers.clone(), self.online.clone(), ctx);
         self.panes.push(Pane::new(id, builder, page));
         self.panes.len() - 1
     }
@@ -470,6 +578,31 @@ impl App {
             Wish::Scan => {
                 self.say(window, "Looking for new books.");
                 self.librarian.ask(Ask::Scan);
+                self.update_online(ctx);
+            }
+            Wish::Follow(series) => {
+                let known = self.library.series.iter().any(|s| s.key == series.id());
+                match self.store.save_online(&series) {
+                    Ok(_) if known => {}
+                    Ok(_) => self.say(window, "Added to your library."),
+                    Err(error) => {
+                        self.say(window, format!("It could not be added: {error:#}"));
+                    }
+                }
+                self.reload();
+            }
+            Wish::Unfollow(id) => {
+                match self.store.remove_online(&id) {
+                    Ok(()) => self.say(window, "Removed from the library. Your place is kept."),
+                    Err(error) => {
+                        self.say(window, format!("It could not be removed: {error:#}"));
+                    }
+                }
+                self.reload();
+            }
+            Wish::Read(series, path, place) => {
+                self.reading.insert(series.id(), Arc::new(*series));
+                self.open(path, place, window, ctx);
             }
             Wish::Mark(volumes, read) => {
                 if let Err(error) = self.store.mark(&volumes, read) {
@@ -508,6 +641,20 @@ impl App {
         };
         self.panes[at].show(ui, shown, pads)
     }
+}
+
+/// `series` is the one of the chapter, if it is known.
+fn open_online(online: &Arc<Online>, series: Option<&Series>, id: &str) -> Result<Opened> {
+    let series = series.context("Open this chapter from the page of its series")?;
+    let all = &series.chapters;
+    let place = all.iter().position(|c| series.chapter_id(c) == id);
+    let place = place.context("This chapter is not there any more")?;
+    let next = series.next(place).map(|at| Next {
+        path: PathBuf::from(series.chapter_id(&all[at])),
+        name: all[at].name(),
+    });
+    let book = online.open(series, place)?;
+    Ok(Opened { book, next })
 }
 
 impl eframe::App for App {

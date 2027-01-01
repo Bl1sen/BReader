@@ -12,6 +12,7 @@ use super::{
 };
 use crate::{
     library::Library,
+    online::Series,
     store::{Settings, Volume},
     ui::icons,
 };
@@ -50,6 +51,12 @@ pub enum Wish {
     RemoveFolder(i64),
     Scan,
     Mark(Vec<Volume>, bool),
+    /// Puts an online series into the library, or stores what is new about it.
+    Follow(Box<Series>),
+    /// Takes one out, by its id.
+    Unfollow(String),
+    /// Opens a chapter of a series that may not be in the library.
+    Read(Box<Series>, PathBuf, Place),
     Stats,
 }
 
@@ -205,11 +212,15 @@ impl Pane {
         inside.set_clip_rect(content.intersect(ui.clip_rect()));
         if let Some(at) = self.active {
             self.read(&mut inside, at, &mut shown, &actions, pads, &mut wishes);
-        } else if shown.library.folders.is_empty() {
+        } else if shown.library.folders.is_empty()
+            && shown.library.series.is_empty()
+            && !self.page.online.is_open()
+        {
             match start::show(&mut inside, shown.recent) {
                 start::Wish::Nothing => {}
                 start::Wish::File => wishes.push(Wish::Pick(Picking::File)),
                 start::Wish::Folder => wishes.push(Wish::Pick(Picking::Folder)),
+                start::Wish::Online => self.page.online.open(),
                 start::Wish::Library => wishes.push(Wish::Pick(Picking::Library)),
                 start::Wish::Open(path) => wishes.push(Wish::Open(path, Place::Here)),
             }
@@ -223,6 +234,9 @@ impl Pane {
                     self.general(action, &ctx, &mut wishes);
                 }
                 library::Wish::Ask(wish) => wishes.push(*wish),
+            }
+            if let Some(text) = self.page.say.take() {
+                self.toast.say(text);
             }
         }
 
@@ -567,7 +581,8 @@ mod tests {
     fn a_held_stick_moves_step_by_step() {
         let ctx = Context::default();
         let folder = tempfile::tempdir().unwrap();
-        let page = library::Page::new(folder.path().join("covers.db"), &ctx);
+        let online = std::sync::Arc::new(crate::online::Online::new(folder.path().into()));
+        let page = library::Page::new(folder.path().join("covers.db"), online, &ctx);
         let mut pane = Pane::new(ViewportId::ROOT, ViewportBuilder::default(), page);
         let start = Instant::now();
         let mut at = |x, y, ms| pane.pointed(vec2(x, y), start + Duration::from_millis(ms), &ctx);

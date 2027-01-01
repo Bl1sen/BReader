@@ -122,6 +122,11 @@ pub fn page(book: &Book, page: usize) -> Result<Vec<u8>> {
     jpeg(&picture, area, PAGE)
 }
 
+/// A cover from the internet, as it is kept.
+pub fn shrunk(picture: &Picture) -> Result<Vec<u8>> {
+    jpeg(picture, Area::all(picture), COVER)
+}
+
 /// The front of an unfolded jacket, or the top of a strip.
 fn front(picture: &Picture, direction: Option<Direction>) -> Area {
     let mut area = Area::all(picture);
