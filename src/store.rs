@@ -95,8 +95,10 @@ pub struct Settings {
     /// Gets new versions of the app by itself.
     pub auto_update: bool,
     pub categories: Vec<Category>,
-    /// Gaps and duplicates that are ignored.
+    /// Gaps and duplicates that are put away, but can still be looked at.
     pub hidden: BTreeSet<String>,
+    /// Gaps and duplicates that are never listed again.
+    pub ignored: BTreeSet<String>,
     /// Shortcuts that differ from the usual ones, as action and key names.
     pub keys: BTreeMap<String, String>,
     pub mouse: BTreeMap<String, String>,
@@ -129,6 +131,7 @@ impl Default for Settings {
             auto_update: true,
             categories: Vec::new(),
             hidden: BTreeSet::new(),
+            ignored: BTreeSet::new(),
             keys: BTreeMap::new(),
             mouse: BTreeMap::new(),
             pad: BTreeMap::new(),

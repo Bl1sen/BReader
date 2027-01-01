@@ -1365,23 +1365,37 @@ fn series_are_described_sorted_into_categories_and_checked() {
     assert!(window.query_by_label_contains("There twice (1)").is_some());
     assert!(window.query_by_label_contains("Missing (1)").is_some());
 
-    // Ignored for good, until it is asked for again.
-    for _ in 0..2 {
-        let ignore = window.get_all_by_role_and_label(Role::Button, "Ignore");
-        ignore.into_iter().next().unwrap().click();
+    // Put away, and back.
+    let first = |window: &mut Harness<'_, App>, name: &str| {
+        let all = window.get_all_by_role_and_label(Role::Button, name);
+        all.into_iter().next().unwrap().click();
         window.run_steps(4);
-    }
-    assert!(window.query_by_label_contains("Missing (0)").is_some());
-    assert!(window.query_by_label_contains("There twice (0)").is_some());
-    press(&mut window, "Show ignored (2)");
-    picture(&mut window, "finder-ignored");
-    for _ in 0..2 {
-        let again = window.get_all_by_role_and_label(Role::Button, "Stop ignoring");
-        again.into_iter().next().unwrap().click();
-        window.run_steps(4);
-    }
-    assert!(!here(&window, "Hide ignored (1)"));
-    assert!(window.query_by_label_contains("Missing (1)").is_some());
+    };
+    let listed =
+        |window: &Harness<'_, App>, name: &str| window.query_by_label_contains(name).is_some();
+    first(&mut window, "Hide");
+    first(&mut window, "Hide");
+    assert!(listed(&window, "Missing (0)") && listed(&window, "There twice (0)"));
+    press(&mut window, "Show hidden (2)");
+    picture(&mut window, "finder-hidden");
+    first(&mut window, "Show again");
+    first(&mut window, "Show again");
+    assert!(listed(&window, "Missing (1)") && listed(&window, "There twice (1)"));
+    assert!(!listed(&window, "hidden ("));
+    // Gone from the page altogether.
+    first(&mut window, "Ignore");
+    assert!(listed(&window, "Missing (0)") && listed(&window, "There twice (1)"));
+    assert!(!listed(&window, "hidden ("));
+    assert!(!here(&window, "Blue Sea"));
+    press(&mut window, "Settings");
+    let tab = window.get_by_role_and_label(Role::Tab, "Library");
+    tab.click();
+    window.run_steps(6);
+    picture(&mut window, "settings-ignored");
+    press(&mut window, "List again");
+    window.key_press(Key::Escape);
+    window.run_steps(6);
+    assert!(listed(&window, "Missing (1)"));
     press(&mut window, "Blue Sea");
 
     // The wrong one is replaced.

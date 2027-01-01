@@ -15,9 +15,9 @@ use crate::{
 use eframe::egui::{Rect, Ui, vec2};
 use std::path::{Path, PathBuf};
 
-/// How many are not ignored.
+/// How many are neither hidden nor ignored.
 pub fn count(library: &Library, settings: &Settings) -> usize {
-    library.findings.only(&settings.hidden, false).count()
+    library.findings.only(settings, false).count()
 }
 
 fn missing(gap: &Gap) -> String {
@@ -57,8 +57,8 @@ pub fn show(
     area: (f32, f32),
     wish: &mut Wish,
 ) -> Option<usize> {
-    let found = library.findings.only(&settings.hidden, false);
-    let ignored = library.findings.only(&settings.hidden, true);
+    let found = library.findings.only(settings, false);
+    let hidden = library.findings.only(settings, true);
     let mut open = None;
     page(ui, "finder", area, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
@@ -73,11 +73,12 @@ pub fn show(
             );
         }
         for gap in &found.gaps {
-            let (line, ignore) = gap_row(ui, library, gap, pictures, IGNORE);
-            if ignore {
-                gap.ignore(&mut settings.hidden);
-            } else if line {
-                open = Some(gap.series[0]);
+            let (line, choice) = gap_row(ui, library, gap, pictures, false);
+            match choice {
+                Some(Choice::Hide) => gap.hide(&mut settings.hidden),
+                Some(Choice::Ignore) => _ = settings.ignored.insert(gap.key.clone()),
+                _ if line => open = Some(gap.series[0]),
+                _ => {}
             }
         }
         ui.add_space(20.0);
@@ -91,18 +92,21 @@ pub fn show(
             );
         }
         for copies in &found.copies {
-            if copies_rows(ui, library, copies, pictures, IGNORE, wish) {
-                settings.hidden.insert(copies.key.clone());
+            let key = copies.key.clone();
+            match copies_rows(ui, library, copies, pictures, false, wish) {
+                Some(Choice::Hide) => _ = settings.hidden.insert(key),
+                Some(Choice::Ignore) => _ = settings.ignored.insert(key),
+                _ => {}
             }
         }
-        if ignored.count() == 0 {
+        if hidden.count() == 0 {
             return;
         }
         ui.add_space(20.0);
-        let id = ui.scope_id().with("ignored");
+        let id = ui.scope_id().with("hidden");
         let mut shown = ui.data(|d| d.get_temp(id).unwrap_or(false));
-        let verb = if shown { "Hide" } else { "Show" };
-        let label = format!("{verb} ignored ({})", ignored.count());
+        let verb = if shown { "Close" } else { "Show" };
+        let label = format!("{verb} hidden ({})", hidden.count());
         if theme::button(ui, None, &label, false).clicked() {
             shown = !shown;
             ui.data_mut(|d| d.insert_temp(id, shown));
@@ -110,55 +114,57 @@ pub fn show(
         if !shown {
             return;
         }
-        for gap in &ignored.gaps {
-            let (line, again) = gap_row(ui, library, gap, pictures, AGAIN);
-            if again {
-                gap.show_again(&mut settings.hidden);
-            } else if line {
-                open = Some(gap.series[0]);
+        for gap in &hidden.gaps {
+            let (line, choice) = gap_row(ui, library, gap, pictures, true);
+            match choice {
+                Some(Choice::ShowAgain) => gap.show_again(&mut settings.hidden),
+                Some(Choice::Ignore) => _ = settings.ignored.insert(gap.key.clone()),
+                _ if line => open = Some(gap.series[0]),
+                _ => {}
             }
         }
-        for copies in &ignored.copies {
-            if copies_rows(ui, library, copies, pictures, AGAIN, wish) {
-                settings.hidden.remove(&copies.key);
+        for copies in &hidden.copies {
+            let key = copies.key.clone();
+            match copies_rows(ui, library, copies, pictures, true, wish) {
+                Some(Choice::ShowAgain) => _ = settings.hidden.remove(&key),
+                Some(Choice::Ignore) => _ = settings.ignored.insert(key),
+                _ => {}
             }
         }
     });
     open
 }
 
-/// The words on a button, and what they mean.
-type Words = (&'static str, &'static str);
+#[derive(Clone, Copy)]
+enum Choice {
+    Hide,
+    ShowAgain,
+    Ignore,
+}
 
-const IGNORE: Words = (
-    "Ignore",
-    "This is fine, so do not list it again. You can undo this at the end of the page",
-);
-const AGAIN: Words = ("Stop ignoring", "List this again");
-
-/// Whether the series was clicked, and whether the button was.
+/// Whether the series was clicked, and which button was.
 fn gap_row(
     ui: &mut Ui,
     library: &Library,
     gap: &Gap,
     pictures: &mut Pictures,
-    button: Words,
-) -> (bool, bool) {
+    hidden: bool,
+) -> (bool, Option<Choice>) {
     let series = &library.series[gap.series[0]];
     let (name, cover) = (&series.title, series.cover());
     let line = row(ui, name, &missing(gap), &cover, pictures, true);
-    (line.clicked(), decide(ui, line.rect, button))
+    (line.clicked(), decide(ui, line.rect, hidden))
 }
 
-/// Returns whether the button was clicked.
+/// Returns which button was clicked.
 fn copies_rows(
     ui: &mut Ui,
     library: &Library,
     copies: &Copies,
     pictures: &mut Pictures,
-    button: Words,
+    hidden: bool,
     wish: &mut Wish,
-) -> bool {
+) -> Option<Choice> {
     let (s, v) = copies.books[0];
     let first = &library.series[s];
     let label = &first.volumes[v].label;
@@ -173,7 +179,7 @@ fn copies_rows(
         "Named alike. They may be different editions"
     };
     let line = row(ui, &name, why, &first.cover(), pictures, false);
-    let clicked = decide(ui, line.rect, button);
+    let choice = decide(ui, line.rect, hidden);
     for &(s, v) in &copies.books {
         let volume = &library.series[s].volumes[v];
         let mut about = Vec::new();
@@ -196,17 +202,46 @@ fn copies_rows(
         });
     }
     ui.add_space(8.0);
-    clicked
+    choice
 }
 
-/// The button at the end of a row. Returns whether it was clicked.
-fn decide(ui: &mut Ui, line: Rect, (label, hint): Words) -> bool {
+/// The buttons at the end of a row. Returns which one was clicked.
+fn decide(ui: &mut Ui, line: Rect, hidden: bool) -> Option<Choice> {
     if !ui.is_rect_visible(line) {
-        return false;
+        return None;
     }
-    let end = Rect::from_min_max(line.right_top() - vec2(150.0, 0.0), line.max);
-    let button = theme::chip(&mut side(ui, end), label, false);
-    button.on_hover_text(hint).clicked()
+    let end = Rect::from_min_max(line.right_top() - vec2(220.0, 0.0), line.max);
+    let ui = &mut side(ui, end);
+    ui.spacing_mut().item_spacing.x = 8.0;
+    let (choice, label, hint) = if hidden {
+        (
+            Choice::ShowAgain,
+            "Show again",
+            "Puts this back on the list",
+        )
+    } else {
+        (
+            Choice::Hide,
+            "Hide",
+            "Puts this away. You find it at the end of the page",
+        )
+    };
+    let mut chosen = None;
+    // From right to left.
+    for (choice, label, hint) in [
+        (
+            Choice::Ignore,
+            "Ignore",
+            "Removes this from the list for good. Your files stay as they are",
+        ),
+        (choice, label, hint),
+    ] {
+        let button = theme::chip(ui, label, false).on_hover_text(hint);
+        if button.clicked() {
+            chosen = Some(choice);
+        }
+    }
+    chosen
 }
 
 /// Opens the folder of a file, with the file marked.

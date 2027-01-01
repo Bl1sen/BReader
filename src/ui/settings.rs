@@ -414,6 +414,15 @@ fn library(ui: &mut Ui, around: &mut Around<'_>, wish: &mut Wish) {
         "Sends the titles of your series to AniList, one by one, and keeps the answers on this PC.",
         &mut around.settings.look_up,
     );
+    let ignored = around.settings.ignored.len();
+    if ignored > 0 {
+        let label = format!("Ignored in \"Missing and duplicates\": {ignored}");
+        line(ui, &label, "These are never listed.", 130.0, |ui| {
+            if theme::button(ui, None, "List again", false).clicked() {
+                around.settings.ignored.clear();
+            }
+        });
+    }
 
     ui.add_space(18.0);
     heading(ui, "Save folder");

@@ -303,7 +303,7 @@ impl App {
         match Library::load(&self.store) {
             Ok(library) => {
                 self.library = library;
-                crate::finder::mark(&mut self.library, &self.settings.hidden);
+                crate::finder::mark(&mut self.library, &self.settings);
             }
             Err(error) => self.say(
                 ViewportId::ROOT,
@@ -423,7 +423,7 @@ impl App {
         match self.librarian.news() {
             Some(Ok(news)) => {
                 self.library = news.library;
-                crate::finder::mark(&mut self.library, &self.settings.hidden);
+                crate::finder::mark(&mut self.library, &self.settings);
                 self.busy = news.busy;
                 self.send_scout();
                 for pane in &mut self.panes {
@@ -677,8 +677,10 @@ impl App {
             );
         }
         let changed = self.settings.look_up != self.saved_settings.look_up;
-        if self.settings.hidden != self.saved_settings.hidden {
-            crate::finder::mark(&mut self.library, &self.settings.hidden);
+        if self.settings.hidden != self.saved_settings.hidden
+            || self.settings.ignored != self.saved_settings.ignored
+        {
+            crate::finder::mark(&mut self.library, &self.settings);
         }
         self.saved_settings = self.settings.clone();
         if changed {

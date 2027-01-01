@@ -4,6 +4,7 @@ use crate::{
     library::{Library, ONLINE, Series},
     search::fold,
     shelf::{Part, part},
+    store::Settings,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -20,7 +21,7 @@ pub enum Unit {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gap {
-    /// Names it among those that are ignored, together with the missing numbers.
+    /// Names it among those that are hidden, together with the missing numbers.
     pub key: String,
     /// Places in the library. Several if the same series lies in several folders.
     pub series: Vec<usize>,
@@ -33,8 +34,8 @@ pub struct Gap {
 }
 
 impl Gap {
-    /// What was ignored of this. What goes missing later is not.
-    fn ignored(&self, hidden: &BTreeSet<String>) -> BTreeSet<u32> {
+    /// What was hidden of this. What goes missing later is not.
+    fn hidden(&self, hidden: &BTreeSet<String>) -> BTreeSet<u32> {
         hidden
             .range(self.key.clone()..)
             .map_while(|key| key.strip_prefix(&self.key))
@@ -42,18 +43,18 @@ impl Gap {
             .collect()
     }
 
-    /// The missing ones, or else only those of them that are ignored.
-    fn part(&self, hidden: &BTreeSet<String>, ignored: bool) -> Option<Self> {
-        let known = self.ignored(hidden);
+    /// The missing ones, or else only those of them that are hidden.
+    fn part(&self, hidden: &BTreeSet<String>, put_away: bool) -> Option<Self> {
+        let known = self.hidden(hidden);
         let all = self.missing.iter().flat_map(|&(from, to)| from..=to);
-        let missing = joined(all.filter(|n| known.contains(n) == ignored));
+        let missing = joined(all.filter(|n| known.contains(n) == put_away));
         (!missing.is_empty()).then(|| Self {
             missing,
             ..self.clone()
         })
     }
 
-    pub fn ignore(&self, hidden: &mut BTreeSet<String>) {
+    pub fn hide(&self, hidden: &mut BTreeSet<String>) {
         hidden.insert(format!("{}{}", self.key, ranges(&self.missing)));
     }
 
@@ -77,18 +78,28 @@ pub struct Findings {
     pub copies: Vec<Copies>,
 }
 
+impl Copies {
+    /// Also if some of the books that were ignored together are gone by now.
+    fn is_ignored(&self, ignored: &BTreeSet<String>) -> bool {
+        let books = |key: &str| key.split('|').map(str::to_owned).collect::<BTreeSet<_>>();
+        ignored.contains(&self.key) || {
+            let mine = books(&self.key);
+            let mut known = ignored.iter().filter(|key| key.starts_with("copies|"));
+            known.any(|key| mine.is_subset(&books(key)))
+        }
+    }
+}
+
 impl Findings {
-    /// Those that are ignored, or else those that are not.
-    pub fn only(&self, hidden: &BTreeSet<String>, ignored: bool) -> Self {
-        let copies = self.copies.iter();
+    /// Those that are hidden, or else those that are not. Never what is ignored.
+    pub fn only(&self, settings: &Settings, put_away: bool) -> Self {
+        let (hidden, ignored) = (&settings.hidden, &settings.ignored);
+        let gaps = self.gaps.iter().filter(|gap| !ignored.contains(&gap.key));
+        let copies = self.copies.iter().filter(|c| !c.is_ignored(ignored));
         Self {
-            gaps: self
-                .gaps
-                .iter()
-                .filter_map(|gap| gap.part(hidden, ignored))
-                .collect(),
+            gaps: gaps.filter_map(|gap| gap.part(hidden, put_away)).collect(),
             copies: copies
-                .filter(|c| hidden.contains(&c.key) == ignored)
+                .filter(|c| hidden.contains(&c.key) == put_away)
                 .cloned()
                 .collect(),
         }
@@ -99,12 +110,12 @@ impl Findings {
     }
 }
 
-/// Marks the series that miss something which is not ignored.
-pub fn mark(library: &mut Library, hidden: &BTreeSet<String>) {
+/// Marks the series that miss something which is neither hidden nor ignored.
+pub fn mark(library: &mut Library, settings: &Settings) {
     for series in &mut library.series {
         series.gaps = false;
     }
-    for gap in library.findings.only(hidden, false).gaps {
+    for gap in library.findings.only(settings, false).gaps {
         for at in gap.series {
             library.series[at].gaps = true;
         }
@@ -427,37 +438,62 @@ mod tests {
         assert!(missing(vec![first, second]).is_empty());
     }
 
+    fn with(labels: &[&str]) -> Library {
+        let books: Vec<_> = (1..).zip(labels).map(|(n, l)| (*l, n)).collect();
+        let mut library = library(vec![series("A", 1, &books)]);
+        library.findings = look(&library);
+        library
+    }
+
+    fn shown(library: &Library, settings: &Settings, put_away: bool) -> Vec<String> {
+        let found = library.findings.only(settings, put_away);
+        found.gaps.iter().map(|g| ranges(&g.missing)).collect()
+    }
+
     #[test]
-    fn what_is_ignored_stays_away_until_more_is_missing() {
-        let with = |labels: &[&str]| {
-            let books: Vec<_> = (1..).zip(labels).map(|(n, l)| (*l, n)).collect();
-            let mut library = library(vec![series("A", 1, &books)]);
-            library.findings = look(&library);
-            library
-        };
-        let shown = |library: &Library, hidden: &BTreeSet<String>, ignored| {
-            let found = library.findings.only(hidden, ignored);
-            let texts = found.gaps.iter().map(|g| ranges(&g.missing));
-            texts.collect::<Vec<_>>()
-        };
-        let mut hidden = BTreeSet::new();
+    fn what_is_hidden_stays_away_until_more_is_missing() {
+        let mut settings = Settings::default();
         let mut first = with(&["Volume 1", "Volume 3", "Volume 6"]);
-        mark(&mut first, &hidden);
+        mark(&mut first, &settings);
         assert!(first.series[0].gaps);
-        first.findings.only(&hidden, false).gaps[0].ignore(&mut hidden);
-        mark(&mut first, &hidden);
+        first.findings.only(&settings, false).gaps[0].hide(&mut settings.hidden);
+        mark(&mut first, &settings);
         assert!(!first.series[0].gaps);
-        assert!(shown(&first, &hidden, false).is_empty());
-        assert_eq!(shown(&first, &hidden, true), ["2, 4, 5"]);
+        assert!(shown(&first, &settings, false).is_empty());
+        assert_eq!(shown(&first, &settings, true), ["2, 4, 5"]);
 
         // One was found, and another one went missing.
         let later = with(&["Volume 1", "Volume 2", "Volume 3", "Volume 6", "Volume 8"]);
-        assert_eq!(shown(&later, &hidden, false), ["7"]);
-        later.findings.only(&hidden, false).gaps[0].ignore(&mut hidden);
-        assert!(shown(&later, &hidden, false).is_empty());
-        later.findings.gaps[0].show_again(&mut hidden);
-        assert!(hidden.is_empty());
-        assert_eq!(shown(&later, &hidden, false), ["4, 5, 7"]);
+        assert_eq!(shown(&later, &settings, false), ["7"]);
+        later.findings.only(&settings, false).gaps[0].hide(&mut settings.hidden);
+        assert!(shown(&later, &settings, false).is_empty());
+        later.findings.gaps[0].show_again(&mut settings.hidden);
+        assert!(settings.hidden.is_empty());
+        assert_eq!(shown(&later, &settings, false), ["4, 5, 7"]);
+    }
+
+    #[test]
+    fn what_is_ignored_is_gone_for_good() {
+        let mut settings = Settings::default();
+        let first = with(&["Volume 1", "Volume 3"]);
+        settings.ignored.insert(first.findings.gaps[0].key.clone());
+        let later = with(&["Volume 1", "Volume 3", "Volume 8"]);
+        for library in [first, later] {
+            for put_away in [false, true] {
+                assert!(shown(&library, &settings, put_away).is_empty());
+            }
+        }
+
+        let copies = |sizes: &[u64]| {
+            let books: Vec<_> = sizes.iter().map(|size| ("Volume 1", *size)).collect();
+            look(&library(vec![series("A", 1, &books)]))
+        };
+        settings
+            .ignored
+            .insert(copies(&[1, 2, 3]).copies[0].key.clone());
+        assert_eq!(copies(&[1, 2, 3]).only(&settings, false).count(), 0);
+        assert_eq!(copies(&[1, 3]).only(&settings, false).count(), 0);
+        assert_eq!(copies(&[1, 4]).only(&settings, false).count(), 1);
     }
 
     #[test]
