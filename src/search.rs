@@ -212,6 +212,35 @@ fn split(text: &str) -> Vec<Vec<(String, bool)>> {
     words
 }
 
+/// The words of a search that a site can look for.
+/// Filters are left out, as are words that must not be there, and quotes.
+pub fn words(text: &str) -> String {
+    let mut all = Vec::new();
+    for mut parts in split(text) {
+        let not =
+            !parts[0].1 && parts[0].0.starts_with('-') && (parts[0].0.len() > 1 || parts.len() > 1);
+        if not {
+            continue;
+        }
+        let first = &mut parts[0];
+        if !first.1
+            && let Some((name, rest)) = first.0.split_once(':')
+            && let Some(known) = FIELDS.iter().find(|f| f.0.eq_ignore_ascii_case(name))
+        {
+            if known.1 != "title" {
+                continue;
+            }
+            first.0 = rest.to_owned();
+        }
+        let word: Vec<&str> = parts.iter().map(|(part, _)| part.trim()).collect();
+        let word = word.join(" ");
+        if !word.trim().is_empty() {
+            all.push(word.trim().to_owned());
+        }
+    }
+    all.join(" ")
+}
+
 impl Query {
     pub fn parse(text: &str) -> Self {
         let terms = split(text).into_iter().filter_map(|mut parts| {
@@ -360,6 +389,18 @@ pub fn likeness(a: &str, b: &str) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_words_go_to_sources() {
+        assert_eq!(words("Solo Leveling"), "Solo Leveling");
+        assert_eq!(words("genre:action is:finished"), "");
+        assert_eq!(
+            words("\"One Piece\" -is:read title:Naruto -x"),
+            "One Piece Naruto"
+        );
+        assert_eq!(words("Ore no: Kanojo"), "Ore no: Kanojo");
+        assert_eq!(words("進撃の巨人"), "進撃の巨人");
+    }
     use crate::{about::About, store::Stars};
 
     fn series() -> Series {
