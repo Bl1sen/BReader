@@ -46,8 +46,6 @@ Download `BReader.zip` from [the newest release](https://github.com/Bl1sen/BRead
 
 Every change on `main` becomes a release of this repository, made by `.github/workflows/windows.yml`. It needs no secret: the workflow uses the key GitHub gives each run. The app looks for its new versions in the releases of the repository it was built in.
 
-Each release also has `Manga-Reader.zip`, which is what the app downloads to update itself. It holds the app as `manga-reader.exe`, the name copies from before BReader look for. An update puts it in place of the running app, whatever that is called, so a copy that was once Manga Reader keeps its old file name and its shortcuts.
-
 ## Building
 
 ```powershell

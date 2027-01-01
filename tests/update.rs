@@ -66,15 +66,15 @@ fn only_the_app_is_replaced() {
     assert!(!folder.join(WORKSHOP).join(NOTE).exists());
 }
 
-/// Copies from before the new name look for this very file in a download, and never update
-/// without it. So every download keeps it, and whatever the app is called now takes its place.
+/// A download holds the app by its name. Whatever the file of the running app is called, the new
+/// one takes its place.
 #[test]
-fn an_app_by_the_new_name_takes_the_download_of_the_old() {
-    assert_eq!(APP, "manga-reader.exe");
+fn the_app_is_replaced_whatever_its_file_is_called() {
+    assert_eq!((APP, WORKSHOP), ("BReader.exe", "breader-update"));
     let folder = tempfile::tempdir().unwrap();
     let folder = folder.path();
     installed(folder);
-    let exe = folder.join("BReader.exe");
+    let exe = folder.join("renamed.exe");
     fs::rename(folder.join(APP), &exe).unwrap();
     put_in_place(&exe, folder, Duration::ZERO).unwrap();
     assert_eq!(read(exe), "new app");

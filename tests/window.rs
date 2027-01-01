@@ -2218,7 +2218,7 @@ fn release(build: u64) -> (serde_json::Value, Vec<u8>) {
     use sha2::{Digest, Sha256};
     use std::io::Write;
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    for name in ["manga-reader.exe", "runner/lib/new.jar"] {
+    for name in ["BReader.exe", "runner/lib/new.jar"] {
         zip.start_file(name, zip::write::SimpleFileOptions::default())
             .unwrap();
         zip.write_all(name.as_bytes()).unwrap();
@@ -2230,7 +2230,7 @@ fn release(build: u64) -> (serde_json::Value, Vec<u8>) {
         .collect();
     let version = format!("0.1.{build}");
     let note = serde_json::json!({
-        "build": build, "version": version, "file": "Manga.Reader.zip", "sha256": sum,
+        "build": build, "version": version, "file": "BReader.zip", "sha256": sum,
     });
     (note, zip)
 }
@@ -2251,7 +2251,7 @@ fn a_new_version_is_fetched_by_itself() {
                 "https://github.com/a/b/releases/latest/download/latest.json" => {
                     note.to_string().into_bytes()
                 }
-                "https://github.com/a/b/releases/download/v0.1.8/Manga.Reader.zip" => zip.clone(),
+                "https://github.com/a/b/releases/download/v0.1.8/BReader.zip" => zip.clone(),
                 _ => anyhow::bail!("unexpected: {address}"),
             };
             let size = bytes.len() as u64;
@@ -2276,7 +2276,7 @@ fn a_new_version_is_fetched_by_itself() {
     });
     window.run_steps(4);
     picture(&mut window, "settings updates");
-    assert!(program.join("manga-reader-update/ready.json").exists());
+    assert!(program.join("breader-update/ready.json").exists());
     window
         .get_by_role_and_label(Role::Switch, "Update by itself")
         .click();

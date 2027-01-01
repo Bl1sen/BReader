@@ -96,15 +96,11 @@ jobs:
             echo "Version $VERSION is published already."
             exit 0
           fi
-          # For people: the app by its name.
-          (cd dist && 7z a -tzip -mx=7 ../BReader.zip . > /dev/null)
-          # For updates: copies from before BReader take no download without manga-reader.exe in it.
-          mv dist/BReader.exe dist/manga-reader.exe
-          file=Manga-Reader.zip
+          file=BReader.zip
           (cd dist && 7z a -tzip -mx=7 "../$file" . > /dev/null)
           sum=$(sha256sum "$file" | cut -d ' ' -f 1)
           printf '{"build":%s,"version":"%s","file":"%s","sha256":"%s"}\n' \
             "$MANGA_BUILD" "$VERSION" "$file" "$sum" | tee latest.json
-          notes="Download BReader.zip, unzip all of it, and start BReader.exe. Later versions arrive by themselves. $file is for updates."
-          gh release create "v$VERSION" BReader.zip "$file" latest.json -R "$DOWNLOADS" --target "$GITHUB_SHA" \
+          notes="Download $file, unzip all of it, and start BReader.exe. Later versions arrive by themselves."
+          gh release create "v$VERSION" "$file" latest.json -R "$DOWNLOADS" --target "$GITHUB_SHA" \
             --title "BReader $VERSION" --notes "$notes" --latest

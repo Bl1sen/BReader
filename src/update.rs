@@ -25,14 +25,12 @@ const PLACE: Option<&str> = option_env!("MANGA_DOWNLOADS");
 /// Each release has a higher one than those before it.
 const NUMBER: Option<&str> = option_env!("MANGA_BUILD");
 
-/// How the app and the program for extensions are called in a download. The app keeps the name it
-/// had before it was BReader: copies from then look for this file, and take no download without it.
-/// Whatever the app is called now, the file takes its place.
-pub const APP: &str = "manga-reader.exe";
+/// How the app and the program for extensions are called in a download. Whatever the file of the
+/// running app is called, the app takes its place.
+pub const APP: &str = "BReader.exe";
 pub const RUNNER: &str = "runner";
-/// Beside the app. Holds what is needed for an update, and nothing of the user. Old copies write
-/// here too, so it keeps the old name, as `SIGN` does.
-pub const WORKSHOP: &str = "manga-reader-update";
+/// Beside the app. Holds what is needed for an update, and nothing of the user.
+pub const WORKSHOP: &str = "breader-update";
 /// Inside of it: the next version, and the note that says it is whole.
 pub const NEW: &str = "new";
 pub const NOTE: &str = "ready.json";
@@ -44,7 +42,7 @@ const LARGEST_NOTE: u64 = 64 << 10;
 const LARGEST: u64 = 1 << 30;
 
 /// Tells the next start what came before it.
-const SIGN: &str = "MANGA_READER_UPDATE";
+const SIGN: &str = "BREADER_UPDATE";
 const RESTARTED: &str = "restarted";
 const UPDATED: &str = "updated";
 
