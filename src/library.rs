@@ -62,6 +62,8 @@ pub struct Series {
     pub chosen: BTreeSet<String>,
     /// Each chapter number is shown once, though several translated it.
     pub one_each: bool,
+    /// Ids of its chapters that are downloaded, which are shown before other copies.
+    pub saved: HashSet<String>,
     /// Volumes or chapters are missing.
     pub gaps: bool,
     /// What a search looks through.
@@ -232,6 +234,7 @@ impl Series {
             search: String::new(),
             chosen: BTreeSet::new(),
             one_each: false,
+            saved: HashSet::new(),
             gaps: false,
             words: Words::default(),
         }
@@ -287,12 +290,15 @@ impl Series {
             .collect();
         if self.one_each {
             let number = |at: usize| crate::shelf::chapter_number(&self.volumes[at].label);
+            let worth = |at: usize| {
+                let v = &self.volumes[at];
+                (v.progress.is_some(), self.saved.contains(&v.id))
+            };
             let mut kept: HashMap<u64, usize> = HashMap::new();
             for &at in &places {
                 if let Some(n) = number(at) {
                     let first = *kept.entry(n.to_bits()).or_insert(at);
-                    let begun = |at: usize| self.volumes[at].progress.is_some();
-                    if begun(at) && !begun(first) {
+                    if worth(at) > worth(first) {
                         kept.insert(n.to_bits(), at);
                     }
                 }
@@ -497,6 +503,8 @@ impl Library {
         for one in &mut series {
             one.chosen = translators.remove(&one.key).unwrap_or_default();
             one.one_each = settings.one_each && one.folder == ONLINE;
+            let saved = one.volumes.iter().filter(|v| downloads.contains_key(&v.id));
+            one.saved = saved.map(|v| v.id.clone()).collect();
         }
         let same = Same {
             online: Arc::new(online),
@@ -668,6 +676,20 @@ impl Library {
             .filter(|(_, v)| keep(v))
             .map(|(at, _)| at)
             .collect()
+    }
+
+    /// Downloaded chapters read to their end and not bookmarked, in order.
+    pub fn spent(&self) -> Vec<String> {
+        let read = |id: &String| self.online.get(id).is_some_and(|(p, _)| p.finished);
+        let kept = |id: &String| self.bookmarks.contains_key(&id.to_lowercase());
+        let mut spent: Vec<String> = self
+            .downloads
+            .keys()
+            .filter(|id| read(id) && !kept(id))
+            .cloned()
+            .collect();
+        spent.sort();
+        spent
     }
 
     pub fn downloaded(&self, series: &Series) -> usize {
@@ -1041,6 +1063,12 @@ mod tests {
         // Chosen translators come first.
         one.chosen = ["B".to_owned()].into();
         assert_eq!(one.shown(), [1, 3, 4]);
+        // Then the one begun, then one downloaded.
+        one.chosen.clear();
+        one.saved = ["b2".to_owned()].into();
+        assert_eq!(one.shown(), [1, 3, 4]);
+        one.saved = ["a1".to_owned()].into();
+        assert_eq!(one.shown(), [1, 2, 4]);
     }
 
     #[test]
@@ -1063,6 +1091,30 @@ mod tests {
         assert_eq!(library.only(&one, Only::Unread), [1, 2]);
         assert_eq!(library.only(&one, Only::Downloaded), [2]);
         assert_eq!(library.only(&one, Only::Bookmarked), [1]);
+    }
+
+    #[test]
+    fn read_downloads_are_spent_unless_bookmarked() {
+        let store = Store::in_memory();
+        let mut library = Library::load(&store).unwrap();
+        let progress = |finished| {
+            let progress = Progress {
+                finished,
+                ..Default::default()
+            };
+            (progress, 1)
+        };
+        library.online = Arc::new(HashMap::from([
+            ("online:s|a".to_owned(), progress(true)),
+            ("online:s|b".to_owned(), progress(false)),
+            ("online:s|c".to_owned(), progress(true)),
+        ]));
+        let file = |id: &str| (id.to_owned(), PathBuf::from(format!("{id}.cbz")));
+        library.downloads = Arc::new(HashMap::from(
+            ["online:s|a", "online:s|b", "online:s|c", "online:s|d"].map(file),
+        ));
+        library.bookmarks = Arc::new(HashMap::from([("online:s|c".to_owned(), String::new())]));
+        assert_eq!(library.spent(), ["online:s|a"]);
     }
 
     #[test]

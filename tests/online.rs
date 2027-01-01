@@ -284,6 +284,10 @@ fn only_chosen_translators_are_read() {
     let folder = tempfile::tempdir().unwrap();
     let mut store = Store::open(&folder.path().join("reader.db")).unwrap();
     let (series, _) = several(&mut store);
+    // Every copy of a chapter, which is what translators are chosen among.
+    let mut settings = store.settings().unwrap();
+    settings.one_each = false;
+    store.save_settings(&settings).unwrap();
     let load = |store: &Store| Library::load(store).unwrap().series.remove(0);
     let all = load(&store);
     assert_eq!(all.translators(), [("Ash".into(), 2), ("Birch".into(), 1)]);

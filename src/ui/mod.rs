@@ -270,6 +270,10 @@ impl App {
             updater: Updater::of_this_build(),
             downloader,
         };
+        // Those read last time, when they were open.
+        if app.settings.delete_read && app.drop_spent() {
+            app.reload();
+        }
         if let Some(path) = first {
             app.open(path, Place::Here, ViewportId::ROOT, ctx);
         }
@@ -379,6 +383,9 @@ impl App {
         match Library::load(&self.store) {
             Ok(library) => {
                 self.library = library;
+                if self.settings.delete_read && self.drop_spent() {
+                    return self.reload();
+                }
                 self.show_profile();
             }
             Err(error) => self.say(
@@ -388,6 +395,32 @@ impl App {
         }
         // Its next answer may have been on its way already.
         self.librarian.ask(Ask::Refresh);
+    }
+
+    /// Deletes downloaded chapters that were read to their end, except those open. Returns whether
+    /// it deleted any.
+    fn drop_spent(&mut self) -> bool {
+        let open: std::collections::HashSet<String> = self
+            .panes
+            .iter()
+            .flat_map(|p| &p.tabs)
+            .map(|reader| reader.book.id.to_lowercase())
+            .collect();
+        let mut dropped = false;
+        for chapter in self.library.spent() {
+            let Some(file) = self.library.downloads.get(&chapter) else {
+                continue;
+            };
+            let name = file.to_string_lossy().to_lowercase();
+            if open.contains(&chapter.to_lowercase()) || open.contains(&name) {
+                continue;
+            }
+            // A file that is in use goes next time.
+            if downloads::delete(file).is_ok() && self.store.forget_download(&chapter).is_ok() {
+                dropped = true;
+            }
+        }
+        dropped
     }
 
     fn open(&mut self, path: PathBuf, place: Place, window: ViewportId, ctx: &Context) {
@@ -770,6 +803,8 @@ impl App {
             );
         }
         let changed = self.settings.look_up != self.saved_settings.look_up;
+        let reread = self.settings.one_each != self.saved_settings.one_each
+            || self.settings.delete_read && !self.saved_settings.delete_read;
         let (new, old) = (&self.settings, &self.saved_settings);
         let moved = new.profile != old.profile
             || new.homes != old.homes
@@ -780,6 +815,9 @@ impl App {
         self.saved_settings = self.settings.clone();
         if changed {
             self.send_scout();
+        }
+        if reread {
+            self.reload();
         }
     }
 
@@ -873,8 +911,8 @@ impl App {
             }
             Wish::OneEach(on) => {
                 self.settings.one_each = on;
+                // Which reads the library again.
                 self.save_settings();
-                self.reload();
             }
             Wish::Translators(series, chosen) => {
                 if chosen.is_empty() {

@@ -655,6 +655,18 @@ fn sources(ui: &mut Ui, around: &mut Around<'_>, wish: &mut Wish) {
         online::language_button(ui, around.settings);
     });
     toggle(ui, "Show 18+ extensions", "", &mut around.settings.adult);
+    toggle(
+        ui,
+        "One chapter per number",
+        "When several groups translated a chapter, shows the one you began, or else the first.",
+        &mut around.settings.one_each,
+    );
+    toggle(
+        ui,
+        "Delete chapters once read",
+        "Deletes a downloaded chapter when you have read it to its end, unless it is bookmarked.",
+        &mut around.settings.delete_read,
+    );
     ui.add_space(12.0);
     let label = "Stores and extensions";
     if button(ui, Some(icons::WORLD), label, false).clicked() {

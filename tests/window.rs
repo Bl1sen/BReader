@@ -3495,6 +3495,56 @@ fn chapters_are_filtered_and_shown_once_each() {
     shows(&mut window, "3 chapters");
 }
 
+/// With the setting on, a downloaded chapter read to its end is deleted, unless bookmarked.
+#[test]
+fn read_downloads_are_deleted_when_chosen() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let database = folder.path().join("reader.db");
+    let files = ["downloads/s/1.cbz", "downloads/s/2.cbz"].map(|f| folder.path().join(f));
+    {
+        let mut store = Store::open(&database).unwrap();
+        let chapter = |url: &str, name: &str| {
+            serde_json::from_value(serde_json::json!({"url": url, "name": name})).unwrap()
+        };
+        let series = breader::online::Series {
+            source: "9".into(),
+            site: "Gone Site".into(),
+            manga: breader::online::Manga(serde_json::json!({"url": "/m/1", "title": "Done"})),
+            chapters: vec![chapter("/c/1", "Chapter 1"), chapter("/c/2", "Chapter 2")],
+        };
+        store.save_online(&series).unwrap();
+        std::fs::create_dir_all(files[0].parent().unwrap()).unwrap();
+        for (at, chapter) in series.chapters.iter().enumerate() {
+            let id = series.chapter_id(chapter);
+            std::fs::write(&files[at], b"pages").unwrap();
+            let path = format!("downloads/s/{}.cbz", at + 1);
+            store.save_download(&series.id(), &id, &path).unwrap();
+            let read = breader::store::Progress {
+                finished: true,
+                ..Default::default()
+            };
+            store.save_progress(&id, &read).unwrap();
+        }
+        let kept = series.chapter_id(&series.chapters[1]);
+        store.bookmark(&kept, Some("")).unwrap();
+        let settings = Settings {
+            look_up: false,
+            delete_read: true,
+            ..Default::default()
+        };
+        store.save_settings(&settings).unwrap();
+    }
+    let mut window = window(folder.path(), None, SIZE);
+    window.run_steps(3);
+    until(&mut window, "the read chapter to go", |_| {
+        !files[0].exists()
+    });
+    assert!(files[1].exists(), "bookmarked, so kept");
+    let left = Store::open(&database).unwrap().downloads().unwrap();
+    assert_eq!(left.len(), 1);
+}
+
 /// Selects everything.
 fn select_all(window: &mut Harness<'_, App>) {
     window.key_press_modifiers(Modifiers::COMMAND, Key::A);

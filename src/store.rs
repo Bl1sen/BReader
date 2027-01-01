@@ -171,6 +171,8 @@ pub struct Settings {
     pub badge_downloads: bool,
     /// An online series shows each chapter number once, though several translated it.
     pub one_each: bool,
+    /// A downloaded chapter is deleted once it is read to its end, unless it is bookmarked.
+    pub delete_read: bool,
     /// Points from the left to the right of a cover in the library.
     pub cover_size: f32,
     pub sort: Sort,
@@ -229,6 +231,7 @@ impl Default for Settings {
             badge_unread: true,
             badge_downloads: true,
             one_each: true,
+            delete_read: false,
             cover_size: 180.0,
             sort: Sort::LastRead,
             language: "en".into(),

@@ -1029,6 +1029,9 @@ impl Page {
         let chosen = around.settings.translators.get(&id);
         as_library.chosen = chosen.cloned().unwrap_or_default();
         as_library.one_each = around.settings.one_each;
+        let saved = as_library.volumes.iter().map(|v| &v.id);
+        let saved = saved.filter(|id| around.library.downloads.contains_key(*id));
+        as_library.saved = saved.cloned().collect();
         let shown = around.library.only(&as_library, opened.only);
         let volumes = &as_library.volumes;
         // The newest one first, as on the site.
