@@ -40,6 +40,7 @@ pub struct Homes {
     /// By the keys of series. One that is not here is where its folder is.
     pub series: BTreeMap<String, BTreeSet<u32>>,
     /// By the numbers of library folders. One that is not here is in the first profile.
+    /// One with an empty set is in none, and only some of its series are.
     pub folders: BTreeMap<i64, BTreeSet<u32>>,
 }
 
@@ -169,8 +170,7 @@ impl Settings {
         self.profiles.retain(|p| p.id != id);
         let first = self.first_profile();
         let leave = |homes: &mut BTreeSet<u32>| {
-            homes.remove(&id);
-            if homes.is_empty() {
+            if homes.remove(&id) && homes.is_empty() {
                 homes.insert(first);
             }
         };
@@ -245,6 +245,12 @@ mod tests {
         settings.remove_profile(second);
         assert_eq!(settings.profile, 1);
         assert!(settings.has_series("s", 0) && settings.has_folder(3));
+
+        // A folder that is in no profile stays so.
+        let another = settings.add_profile("Another");
+        settings.homes.folders.insert(4, BTreeSet::new());
+        settings.remove_profile(another);
+        assert!(!settings.has_folder(4));
 
         // The first one can go too. The last one cannot.
         let third = settings.add_profile("Third");
