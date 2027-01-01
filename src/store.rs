@@ -743,16 +743,20 @@ impl Store {
     }
 
     /// Rates a series by its key, or takes its rating away. It stays when the series is gone.
-    pub fn rate(&self, series: &str, stars: Option<Stars>) -> Result<()> {
-        match stars {
-            Some(stars) => self.db.execute(
-                "INSERT OR REPLACE INTO ratings VALUES(?1, ?2)",
-                params![series, stars.halves()],
-            )?,
-            None => self
-                .db
-                .execute("DELETE FROM ratings WHERE series = ?1", [series])?,
-        };
+    pub fn rate<S: AsRef<str>>(&mut self, series: &[S], stars: Option<Stars>) -> Result<()> {
+        let change = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for one in series.iter().map(AsRef::as_ref) {
+            match stars {
+                Some(stars) => change.execute(
+                    "INSERT OR REPLACE INTO ratings VALUES(?1, ?2)",
+                    params![one, stars.halves()],
+                )?,
+                None => change.execute("DELETE FROM ratings WHERE series = ?1", [one])?,
+            };
+        }
+        change.commit()?;
         Ok(())
     }
 
@@ -1334,19 +1338,21 @@ mod tests {
 
     #[test]
     fn no_stars_are_not_the_same_as_no_rating() {
-        let store = Store::in_memory();
+        let mut store = Store::in_memory();
         assert!(store.ratings().unwrap().is_empty());
-        store.rate(r"D:\Manga\A", Some(Stars::NONE)).unwrap();
-        store.rate("online:b", Some(Stars::of_halves(9))).unwrap();
+        store.rate(&[r"D:\Manga\A"], Some(Stars::NONE)).unwrap();
+        store
+            .rate(&["online:b"], Some(Stars::of_halves(9)))
+            .unwrap();
         let all = store.ratings().unwrap();
         assert_eq!(all[r"d:\manga\a"], Stars::NONE);
         assert_eq!(all["online:b"].to_string(), "4.5 stars");
         // The same series again, and then not rated any more.
         store
-            .rate(r"d:\manga\a", Some(Stars::of_halves(2)))
+            .rate(&[r"d:\manga\a"], Some(Stars::of_halves(2)))
             .unwrap();
         assert_eq!(store.ratings().unwrap()[r"d:\manga\a"].halves(), 2);
-        store.rate(r"D:\manga\a", None).unwrap();
+        store.rate(&[r"D:\manga\a"], None).unwrap();
         assert_eq!(store.ratings().unwrap().len(), 1);
     }
 
@@ -1425,10 +1431,10 @@ mod tests {
                 PRAGMA user_version = 1;"#,
             )
             .unwrap();
-        let store = Store::open(&file).unwrap();
+        let mut store = Store::open(&file).unwrap();
         assert_eq!(store.recent(5).unwrap()[0].1.page, 3);
         assert!(store.folders().unwrap().is_empty());
-        store.rate("a", Some(Stars::NONE)).unwrap();
+        store.rate(&["a"], Some(Stars::NONE)).unwrap();
         assert_eq!(store.ratings().unwrap().len(), 1);
     }
 

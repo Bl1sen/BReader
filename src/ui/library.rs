@@ -2,14 +2,16 @@
 
 use super::{
     Picking,
-    categories::{Done, Edit, Filter},
+    categories::{self, Done, Edit, Filter},
     chapters,
     controls::{Action, Kind, input, shown},
     details::{self, Do, Matcher},
     finder, icons, online,
     pane::{self, Place},
     pictures::{Pictures, What},
-    profiles, stars,
+    profiles,
+    select::{self, Act, Marks},
+    stars,
     stats::{self, Span},
     theme,
 };
@@ -107,6 +109,85 @@ pub struct Page {
     pub say: Option<String>,
     /// The first card on screen, where moving with keys or a controller begins.
     first: Option<Id>,
+    /// Series that are selected, by key.
+    marks: Marks,
+    /// Books that are selected on the page of a series, by id.
+    books: Marks,
+}
+
+/// What can be done with several series.
+#[derive(Clone, Copy)]
+enum Bulk {
+    Mark(bool),
+    Categories,
+    Rating,
+    Profiles,
+    Remove,
+}
+
+/// What came of it.
+#[derive(Default)]
+struct Bulked {
+    wish: Option<Wish>,
+    /// A new category is wanted for them.
+    category: bool,
+    /// Nothing has to stay selected.
+    done: bool,
+}
+
+/// What can be done with these series.
+fn acts(series: &[&Series], settings: &Settings) -> Vec<Act<Bulk>> {
+    let mut acts = vec![
+        Act::new(Bulk::Mark(true), "Mark as read", false),
+        Act::new(Bulk::Mark(false), "Mark as unread", false),
+        Act::new(Bulk::Categories, "Categories", true),
+        Act::new(Bulk::Rating, "Rating", true),
+    ];
+    if settings.has_profiles() {
+        acts.push(Act::new(Bulk::Profiles, "Profiles", true));
+    }
+    if series.iter().any(|s| s.online.is_some()) {
+        acts.push(Act::new(Bulk::Remove, "Remove", true));
+    }
+    acts
+}
+
+/// Does one of these, or draws its menu.
+fn bulk(ui: &mut Ui, what: Bulk, series: &[&Series], settings: &mut Settings, to: &mut Bulked) {
+    match what {
+        Bulk::Mark(read) => {
+            let volumes = series.iter().flat_map(|s| s.volumes.iter().cloned());
+            to.wish = Some(Wish::ask(pane::Wish::Mark(volumes.collect(), read)));
+            to.done = true;
+        }
+        Bulk::Categories => {
+            if categories::boxes(ui, &mut settings.categories, series) {
+                to.category = true;
+                ui.close();
+            }
+        }
+        Bulk::Rating => {
+            let mut wish = Wish::Nothing;
+            stars::choices(ui, series, &mut wish);
+            if !matches!(wish, Wish::Nothing) {
+                to.wish = Some(wish);
+                to.done = true;
+            }
+        }
+        Bulk::Profiles => profiles::of_series(ui, settings, series),
+        Bulk::Remove => {
+            let online = series.iter().filter(|s| s.online.is_some());
+            let ids: Vec<String> = online.map(|s| s.key.clone()).collect();
+            // A menu with one line, so that one click alone removes nothing.
+            let label = format!("Remove {} online series from the library", ids.len());
+            let hint = "Your place in them is kept. Series from your folders stay.";
+            if ui.button(label).on_hover_text(hint).clicked() {
+                to.wish = Some(Wish::ask(pane::Wish::Unfollow(ids)));
+                to.done = true;
+                ui.close();
+            }
+        }
+    }
 }
 
 /// A cover with words under it.
@@ -151,6 +232,8 @@ impl Page {
             online: online::Page::new(online),
             say: None,
             first: None,
+            marks: Marks::default(),
+            books: Marks::default(),
         }
     }
 
@@ -209,6 +292,16 @@ impl Page {
         {
             ui.painter()
                 .add(theme::picture(texture, window, Color32::WHITE));
+        }
+
+        // What is out of sight does not stay selected.
+        let over = self.online.is_open() || self.stats.is_some() || self.finder;
+        let over = over || self.edit.is_some();
+        if over || series.is_some() {
+            self.marks.clear();
+        }
+        if over || series.is_none() || self.matcher.is_some() {
+            self.books.clear();
         }
 
         let roomy = window.width() >= ROOMY;
@@ -293,6 +386,8 @@ impl Page {
     pub fn back(&mut self, ctx: &Context) {
         if self.side {
             self.side = false;
+        } else if self.marks.clear() || self.books.clear() {
+            // Only that.
         } else if !self.online.back()
             && !std::mem::take(&mut self.finder)
             && self.edit.take().is_none()
@@ -320,6 +415,7 @@ impl Page {
 
     fn enter(&mut self, series: &Series) {
         self.home();
+        self.books.clear();
         self.details = details::Shown::default();
         self.series = Some((series.folder, series.key.clone()));
     }
@@ -638,6 +734,7 @@ impl Page {
 
     fn choose(&mut self, shelf: Shelf) {
         self.shelf = shelf;
+        self.marks.clear();
         self.home();
         self.online.close();
         self.side = false;
@@ -671,6 +768,14 @@ impl Page {
             similar = !shown.is_empty();
         }
         drop(fits);
+        let names: Vec<&str> = shown
+            .iter()
+            .map(|&at| &library.series[at].key[..])
+            .collect();
+        self.marks.listen(ui, &names);
+        let chosen = self.marks.chosen(&library.series, |s| &s.key);
+        let mut bulked = Bulked::default();
+        let page = Rect::from_min_size(ui.max_rect().min, vec2(width, ui.max_rect().height()));
         let going = self.shelf == Shelf::All && search.is_empty() && !library.going.is_empty();
         let top = EDGE + BAR + 18.0;
         let grid = Grid::new(width, settings.cover_size, shown.len());
@@ -679,7 +784,7 @@ impl Page {
             .id_salt((self.shelf, &self.search))
             .auto_shrink(false)
             .show_viewport(ui, |ui, view| {
-                ui.set_height(before + grid.height() + EDGE);
+                ui.set_height(before + grid.height() + EDGE + self.marks.room());
                 let origin = ui.max_rect().min;
                 if going {
                     heading(ui, origin + vec2(2.0, top), "Continue reading");
@@ -767,7 +872,8 @@ impl Page {
                         .rect(place)
                         .translate(origin.to_vec2() + vec2(0.0, before));
                     let response = self.card(ui, rect, &card, settings);
-                    if response.clicked() {
+                    let circle = self.circle(ui, rect, &response, &card, &series.key, true);
+                    if self.marks.opens(&response, circle, true, &names, place) {
                         match &series.online {
                             Some(online) => self.online.open_series(online, &ui.ctx().clone()),
                             None => self.enter(series),
@@ -777,37 +883,54 @@ impl Page {
                     if response.middle_clicked() {
                         *wish = Wish::open(&current.id, Place::Behind);
                     }
-                    let mut rating = Wish::Nothing;
+                    if self.marks.count() > 1 && self.marks.has(&series.key) {
+                        let acts = acts(&chosen, settings);
+                        let mut run = |ui: &mut Ui, what| {
+                            bulk(ui, what, &chosen, settings, &mut bulked);
+                        };
+                        response.context_menu(|ui| select::menu(ui, &acts, &mut run));
+                        continue;
+                    }
+                    let mut single = Bulked::default();
                     menu(&response, current, &series.volumes, wish, |ui| {
+                        if !self.marks.has(&series.key) && ui.button("Select").clicked() {
+                            self.marks.add(&series.key);
+                        }
                         ui.separator();
-                        stars::menu(ui, series, &mut rating);
-                        ui.menu_button("Categories", |ui| {
-                            for category in &mut settings.categories {
-                                let by_rule = Filter::new(category).by_rule(series);
-                                let mut on = by_rule || category.picked.contains(&series.key);
-                                let name = category.name.clone();
-                                // What fits the rule is always in.
-                                let line = egui::Checkbox::new(&mut on, name);
-                                if ui.add_enabled(!by_rule, line).changed() {
-                                    if on {
-                                        category.picked.insert(series.key.clone());
-                                    } else {
-                                        category.picked.remove(&series.key);
-                                    }
-                                }
-                            }
-                            if ui.button("New category").clicked() {
-                                self.change(Edit::with(&series.key));
-                                ui.close();
-                            }
+                        let mut more = vec![
+                            Act::new(Bulk::Rating, "Rating", true),
+                            Act::new(Bulk::Categories, "Categories", true),
+                        ];
+                        if settings.has_profiles() {
+                            more.push(Act::new(Bulk::Profiles, "Profiles", true));
+                        }
+                        select::menu(ui, &more, &mut |ui, what| {
+                            bulk(ui, what, &[series], settings, &mut single);
                         });
-                        profiles::menu(ui, settings, series);
                     });
-                    if !matches!(rating, Wish::Nothing) {
+                    if single.category {
+                        self.change(Edit::with(&[series]));
+                    }
+                    if let Some(rating) = single.wish {
                         *wish = rating;
                     }
                 }
             });
+        if self.marks.is_on() {
+            let acts = acts(&chosen, settings);
+            select::bar(ui, page, &mut self.marks, &names, &acts, &mut |ui, what| {
+                bulk(ui, what, &chosen, settings, &mut bulked);
+            });
+        }
+        if bulked.category {
+            self.change(Edit::with(&chosen));
+        }
+        if let Some(new) = bulked.wish {
+            *wish = new;
+        }
+        if bulked.done {
+            self.marks.clear();
+        }
     }
 
     fn going(
@@ -914,11 +1037,20 @@ impl Page {
         let count = shown.len();
         let several = series.translators().len() > 1;
         let grid = Grid::new(width, settings.cover_size, count);
+        let names: Vec<&str> = shown.iter().map(|&at| &series.volumes[at].id[..]).collect();
+        self.books.listen(ui, &names);
+        let chosen = self.books.chosen(&series.volumes, |v| &v.id);
+        let acts = [
+            Act::new(true, "Mark as read", false),
+            Act::new(false, "Mark as unread", false),
+        ];
+        let mut marked = None;
+        let page = Rect::from_min_size(ui.max_rect().min, vec2(width, ui.max_rect().height()));
         ScrollArea::vertical()
             .id_salt((series.folder, &series.key))
             .auto_shrink(false)
             .show_viewport(ui, |ui, view| {
-                ui.set_height(before + grid.height() + EDGE);
+                ui.set_height(before + grid.height() + EDGE + self.books.room());
                 let origin = ui.max_rect().min;
                 let rect = Rect::from_min_size(origin + vec2(0.0, top), vec2(big, head));
                 let size = pixels(ui, rect);
@@ -999,20 +1131,34 @@ impl Page {
                         .rect(place)
                         .translate(origin.to_vec2() + vec2(0.0, before));
                     let response = self.card(ui, rect, &card, settings);
-                    if response.clicked() {
+                    let circle = self.circle(ui, rect, &response, &card, &volume.id, false);
+                    if self.books.opens(&response, circle, false, &names, place) {
                         *wish = Wish::open(&volume.id, place_for(ui));
                     } else if response.middle_clicked() {
                         *wish = Wish::open(&volume.id, Place::Behind);
                     }
-                    menu(
-                        &response,
-                        volume,
-                        std::slice::from_ref(volume),
-                        wish,
-                        |_| {},
-                    );
+                    if self.books.count() > 1 && self.books.has(&volume.id) {
+                        response.context_menu(|ui| {
+                            select::menu(ui, &acts, &mut |_, read| marked = Some(read));
+                        });
+                        continue;
+                    }
+                    let one = std::slice::from_ref(volume);
+                    menu(&response, volume, one, wish, |ui| {
+                        if !self.books.has(&volume.id) && ui.button("Select").clicked() {
+                            self.books.add(&volume.id);
+                        }
+                    });
                 }
             });
+        select::bar(ui, page, &mut self.books, &names, &acts, &mut |_, read| {
+            marked = Some(read);
+        });
+        if let Some(read) = marked {
+            let some = chosen.into_iter().cloned().collect();
+            *wish = Wish::ask(pane::Wish::Mark(some, read));
+            self.books.clear();
+        }
     }
 
     /// Title and buttons beside the cover, from the bottom up.
@@ -1081,6 +1227,28 @@ impl Page {
             )
             .wrap(),
         );
+    }
+
+    /// What selects a card, which is a series or a book. Returns whether it was clicked.
+    fn circle(
+        &self,
+        ui: &Ui,
+        rect: Rect,
+        response: &egui::Response,
+        card: &Card<'_>,
+        name: &str,
+        series: bool,
+    ) -> bool {
+        let marks = if series { &self.marks } else { &self.books };
+        let mut picture = rect;
+        picture.max.y -= WORDS;
+        let on = marks.has(name);
+        if on {
+            select::outline(ui, picture, 6);
+        }
+        let middle = picture.left_top() + vec2(20.0, 20.0);
+        let always = marks.is_on();
+        select::circle(ui, response, picture, middle, card.title, on, always)
     }
 
     fn card(

@@ -159,20 +159,20 @@ pub fn rate(ui: &mut Ui, series: &Series, wish: &mut Wish) {
         }
     });
     if let Some(stars) = chosen {
-        *wish = Wish::ask(pane::Wish::Rate(series.key.clone(), stars));
+        *wish = Wish::ask(pane::Wish::Rate(vec![series.key.clone()], stars));
     }
 }
 
-/// The same choice in the menu of a cover.
-pub fn menu(ui: &mut Ui, series: &Series, wish: &mut Wish) {
-    ui.menu_button("Rating", |ui| {
-        let all = (0..=Stars::MOST.halves()).rev().map(Stars::of_halves);
-        for stars in all.map(Some).chain([None]) {
-            let words = stars.map_or("Not rated".to_owned(), |stars| stars.to_string());
-            if ui.radio(series.stars == stars, words).clicked() {
-                *wish = Wish::ask(pane::Wish::Rate(series.key.clone(), stars));
-                ui.close();
-            }
+/// The same choice in a menu, for all of these series.
+pub fn choices(ui: &mut Ui, series: &[&Series], wish: &mut Wish) {
+    let all = (0..=Stars::MOST.halves()).rev().map(Stars::of_halves);
+    for stars in all.map(Some).chain([None]) {
+        let words = stars.map_or("Not rated".to_owned(), |stars| stars.to_string());
+        let on = series.iter().all(|s| s.stars == stars);
+        if ui.radio(on, words).clicked() {
+            let keys = series.iter().map(|s| s.key.clone()).collect();
+            *wish = Wish::ask(pane::Wish::Rate(keys, stars));
+            ui.close();
         }
-    });
+    }
 }

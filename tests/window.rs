@@ -2795,3 +2795,252 @@ fn press_keys(window: &mut Harness<'_, App>) {
     press(window, Modifiers::COMMAND, Key::Comma);
     window.run_steps(4);
 }
+
+/// Clicks with a key held down.
+fn click_with(window: &mut Harness<'_, App>, name: &str, modifiers: Modifiers) {
+    let button = window.get_by_role_and_label(Role::Button, name);
+    button.click_modifiers(modifiers);
+    window.run_steps(4);
+}
+
+#[test]
+fn several_series_are_changed_at_once() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let database = folder.path().join("reader.db");
+    {
+        let store = Store::open(&database).unwrap();
+        let mut settings = Settings::default();
+        settings.add_profile("Second");
+        settings.categories.push(manga_reader::store::Category {
+            name: "Favourites".into(),
+            ..Default::default()
+        });
+        store.save_settings(&settings).unwrap();
+    }
+    let stored = || Store::open(&database).unwrap().settings().unwrap();
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    let press = |window: &mut Harness<'_, App>, role: Role, name: &str| {
+        window.get_by_role_and_label(role, name).click();
+        window.run_steps(6);
+    };
+    let sees = |window: &Harness<'_, App>, words: &str| window.query_by_label(words).is_some();
+
+    window.get_by_role_and_label(Role::Button, "Akira").hover();
+    window.run_steps(4);
+    picture(&mut window, "select hover");
+    press(&mut window, Role::CheckBox, "Select Akira");
+    assert!(sees(&window, "1 selected"));
+    // Now a click selects, and opens nothing.
+    press(&mut window, Role::Button, "Berserk");
+    assert!(sees(&window, "2 selected"));
+    picture(&mut window, "select series");
+    press(&mut window, Role::Button, "Berserk");
+    assert!(sees(&window, "1 selected"));
+    click_with(&mut window, "Chobits", Modifiers::SHIFT);
+    assert!(
+        sees(&window, "3 selected"),
+        "from Berserk to Chobits, and still Akira"
+    );
+    press(&mut window, Role::Button, "Clear selection");
+    assert!(!sees(&window, "Mark as read"));
+
+    click_with(&mut window, "Akira", Modifiers::COMMAND);
+    click_with(&mut window, "Berserk", Modifiers::SHIFT);
+    assert!(sees(&window, "2 selected"));
+    press(&mut window, Role::Button, "Categories");
+    picture(&mut window, "select categories");
+    press(&mut window, Role::CheckBox, "Favourites");
+    window.key_press(Key::Escape);
+    window.run_steps(4);
+    let picked = &stored().categories[0].picked;
+    assert_eq!(picked.len(), 2, "{picked:?}");
+    assert!(sees(&window, "2 selected"), "only the menu was closed");
+
+    // The same from a right-click on one of them.
+    window
+        .get_by_role_and_label(Role::Button, "Akira")
+        .click_secondary();
+    window.run_steps(4);
+    picture(&mut window, "select context");
+    from_menu(&mut window, "Rating");
+    picture(&mut window, "select menu");
+    window.get_by_label("4 stars").click();
+    window.run_steps(6);
+    let rated = Store::open(&database).unwrap().ratings().unwrap();
+    assert_eq!(rated.len(), 2);
+    assert!(!sees(&window, "2 selected"));
+
+    window.hover_at(pos2(1100.0, 780.0));
+    select_all(&mut window);
+    assert!(sees(&window, "3 selected"));
+    press(&mut window, Role::Button, "Mark as read");
+    until(&mut window, "all to be read", |w| {
+        w.query_all_by_label("3 selected").next().is_none()
+    });
+    press(&mut window, Role::Button, "Finished");
+    for name in ["Akira", "Berserk", "Chobits"] {
+        assert!(sees(&window, name), "{name} is read");
+    }
+
+    // What a search hides stays selected, and the bar says so.
+    select_all(&mut window);
+    window.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    window.run_steps(3);
+    window.event(eframe::egui::Event::Text("akira".into()));
+    window.run_steps(4);
+    assert!(sees(&window, "3 selected, 2 not shown"));
+    picture(&mut window, "select search");
+    window.key_press(Key::Escape);
+    window.run_steps(4);
+    window.key_press(Key::Escape);
+    window.run_steps(4);
+
+    // What does not fit into the bar is in a menu.
+    window.set_size(vec2(720.0, 620.0));
+    window.run_steps(4);
+    select_all(&mut window);
+    press(&mut window, Role::Button, "More");
+    from_menu(&mut window, "Profiles");
+    picture(&mut window, "select more");
+    press(&mut window, Role::CheckBox, "Second");
+    let homes = stored().homes.series;
+    assert!(homes.len() == 3 && homes.values().all(|h| h.len() == 2));
+}
+
+/// Opens a menu inside another one. The bar below and the page have buttons of the same name.
+fn from_menu(window: &mut Harness<'_, App>, name: &str) {
+    let all: Vec<_> = window.get_all_by_label_contains(name).collect();
+    // The line of a menu is lower than a button is high.
+    let line = all.iter().find(|one| one.rect().height() < 30.0);
+    line.unwrap().click();
+    drop(all);
+    window.run_steps(6);
+}
+
+/// Selects everything.
+fn select_all(window: &mut Harness<'_, App>) {
+    window.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    window.run_steps(4);
+}
+
+#[test]
+fn several_chapters_are_read_and_downloaded_at_once() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let list = serde_json::json!({"installed": [{
+        "package": "a.b", "name": "Some Site", "version": "1.6.2", "code": 1, "key": "ab",
+        "icon": "", "adult": false, "sources": [{"id": "7", "name": "Some Site", "lang": "en"}],
+    }]});
+    std::fs::write(folder.path().join("online.json"), list.to_string()).unwrap();
+    let database = folder.path().join("reader.db");
+    let place = folder.path().to_owned();
+    let mut window = Harness::builder()
+        .with_size(SIZE)
+        .with_step_dt(0.05)
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(move |cc| {
+            let files = place.clone();
+            let online = Online::with(place, move |_| Ok(std::sync::Arc::new(Site(files.clone()))))
+                .asking(Box::new(|_| anyhow::bail!("offline")));
+            App::with(cc, &database, None, online)
+        });
+    window.run_steps(3);
+    let press = |window: &mut Harness<'_, App>, role: Role, name: &str| {
+        until(window, name, |w| {
+            w.query_by_role_and_label(role, name).is_some()
+        });
+        window.get_by_role_and_label(role, name).click();
+        window.run_steps(6);
+    };
+    for name in ["Online", "Some Site", "Manga 1", "Add to library"] {
+        press(&mut window, Role::Button, name);
+    }
+    press(&mut window, Role::CheckBox, "Select Chapter 3");
+    click_with(&mut window, "Chapter 1", Modifiers::SHIFT);
+    assert!(window.query_by_label("3 selected").is_some());
+    press(&mut window, Role::Button, "Chapter 1");
+    assert!(window.query_by_label("2 selected").is_some());
+    picture(&mut window, "select chapters");
+    let downloads = |w: &Harness<'_, App>| {
+        let there = |n: &usize| {
+            let name = format!("Chapter {n} is downloaded");
+            w.query_by_role_and_label(Role::Button, &name).is_some()
+        };
+        (1..=3).filter(there).count()
+    };
+    let bar = window.get_by_label("2 selected").rect().center().y;
+    let in_bar = |w: &mut Harness<'_, App>, name: &str| {
+        // The button for the whole series has the same name.
+        let all: Vec<_> = w.get_all_by_role_and_label(Role::Button, name).collect();
+        let one = all
+            .iter()
+            .find(|b| (b.rect().center().y - bar).abs() < 20.0);
+        one.unwrap().click();
+        drop(all);
+        w.run_steps(6);
+    };
+    in_bar(&mut window, "Download");
+    until(&mut window, "two files", |w| downloads(w) == 2);
+
+    select_all(&mut window);
+    in_bar(&mut window, "Mark as read");
+    until(&mut window, "all to be read", |w| {
+        w.query_all_by_label("3 selected").next().is_none()
+    });
+    select_all(&mut window);
+    in_bar(&mut window, "Delete downloads");
+    picture(&mut window, "select delete");
+    press(&mut window, Role::Button, "Delete 2 downloads");
+    until(&mut window, "no files", |w| downloads(w) == 0);
+
+    // Esc forgets what is selected before it goes back.
+    select_all(&mut window);
+    window.key_press(Key::Escape);
+    window.run_steps(4);
+    assert!(window.query_by_label("3 selected").is_none());
+    press(&mut window, Role::Button, "Some Site");
+    press(&mut window, Role::Button, "Sources");
+    press(&mut window, Role::Button, "Library");
+    press(&mut window, Role::CheckBox, "Select Manga 1");
+    press(&mut window, Role::Button, "Remove");
+    picture(&mut window, "select remove");
+    press(
+        &mut window,
+        Role::Button,
+        "Remove 1 online series from the library",
+    );
+    until(&mut window, "an empty library", |w| {
+        w.query_by_label("Manga 1").is_none()
+    });
+}
+
+#[test]
+fn several_volumes_are_marked_in_a_small_window() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("Manga");
+    std::fs::create_dir_all(root.join("Akira")).unwrap();
+    for n in 1..=5 {
+        book(&root.join("Akira"), &format!("Volume {n}"), &[PAGE; 2]);
+    }
+    let mut window = window(folder.path(), None, vec2(720.0, 620.0));
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Akira");
+    window.get_by_role_and_label(Role::Button, "Akira").click();
+    window.run_steps(6);
+    select_all(&mut window);
+    window.run_steps(4);
+    assert!(window.query_by_label("5 selected").is_some());
+    picture(&mut window, "select small");
+    window
+        .get_by_role_and_label(Role::Button, "Mark as read")
+        .click();
+    until(&mut window, "all to be read", |w| {
+        w.query_by_label("5 of 5 read, 10 pages in all").is_some()
+    });
+}

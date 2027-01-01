@@ -51,32 +51,38 @@ pub fn button(ui: &mut Ui, settings: &mut Settings) -> bool {
     more
 }
 
-/// The part of a series' menu that puts it into profiles.
-pub fn menu(ui: &mut Ui, settings: &mut Settings, series: &Series) {
-    if !settings.has_profiles() {
-        return;
-    }
-    ui.menu_button("Profiles", |ui| {
-        let mut homes = settings.homes_of_series(&series.key, series.folder);
-        if boxes(ui, &settings.profiles, &mut homes) {
-            settings.homes.series.insert(series.key.clone(), homes);
+/// The part of a menu that puts series into profiles.
+pub fn of_series(ui: &mut Ui, settings: &mut Settings, series: &[&Series]) {
+    let homes = |s: &&Series| settings.homes_of_series(&s.key, s.folder);
+    let mut homes: Vec<_> = series.iter().map(homes).collect();
+    if boxes(ui, &settings.profiles, &mut homes) {
+        for (one, homes) in series.iter().zip(homes) {
+            if homes != settings.homes_of_series(&one.key, one.folder) {
+                settings.homes.series.insert(one.key.clone(), homes);
+            }
         }
-    });
+    }
 }
 
-/// A box for each profile. The last one that is ticked stays so. Returns whether any changed.
-fn boxes(ui: &mut Ui, profiles: &[Profile], homes: &mut BTreeSet<u32>) -> bool {
+/// A box for each profile, for all of `homes` together. Each of them stays in one profile at
+/// least. Returns whether any changed.
+fn boxes(ui: &mut Ui, profiles: &[Profile], homes: &mut [BTreeSet<u32>]) -> bool {
     let mut changed = false;
     for profile in profiles {
-        let mut on = homes.contains(&profile.id);
-        let only = on && homes.len() == 1;
-        let line = egui::Checkbox::new(&mut on, profile.title());
+        let id = profile.id;
+        let inside = homes.iter().filter(|h| h.contains(&id)).count();
+        let mut on = inside == homes.len();
+        let only = on && homes.iter().all(|h| h.len() == 1);
+        let some = !on && inside > 0;
+        let line = egui::Checkbox::new(&mut on, profile.title()).indeterminate(some);
         if ui.add_enabled(!only, line).changed() {
             changed = true;
-            if on {
-                homes.insert(profile.id);
-            } else {
-                homes.remove(&profile.id);
+            for one in &mut *homes {
+                if on {
+                    one.insert(id);
+                } else if one.len() > 1 {
+                    one.remove(&id);
+                }
             }
         }
     }
@@ -220,7 +226,7 @@ impl Profiles {
                 egui::Popup::menu(&button)
                     .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {
-                        if boxes(ui, &settings.profiles, &mut homes) {
+                        if boxes(ui, &settings.profiles, std::slice::from_mut(&mut homes)) {
                             settings.homes.folders.insert(folder.number, homes.clone());
                         }
                     });

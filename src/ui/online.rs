@@ -8,6 +8,7 @@ use super::{
     library::{self, Card, EDGE, Grid, WORDS, heading, one_state, progress},
     pane::{self, Place},
     pictures::{Pictures, What},
+    select::{self, Act, Marks},
     theme,
 };
 use crate::{
@@ -137,8 +138,18 @@ struct Opened {
     series: Series,
     problem: Option<String>,
     task: Option<Task<Series>>,
+    /// Chapters that are selected, by id.
+    marks: Marks,
     /// The user asked what is new, and is told.
     asked: bool,
+}
+
+/// What can be done with several chapters.
+#[derive(Clone, Copy)]
+enum Bulk {
+    Mark(bool),
+    Load,
+    Drop,
 }
 
 struct Tune {
@@ -254,6 +265,7 @@ impl Opened {
             problem: None,
             task: None,
             asked: false,
+            marks: Marks::default(),
         };
         opened.load(Reason::Opened, online, ctx);
         opened
@@ -358,8 +370,13 @@ impl Page {
         self.views.clear();
     }
 
-    /// Goes back by one view. Returns whether there was one.
+    /// Goes back by one view, or only forgets what is selected. Returns whether there was either.
     pub fn back(&mut self) -> bool {
+        if let Some(View::Series(opened)) = self.views.last_mut()
+            && opened.marks.clear()
+        {
+            return true;
+        }
         self.views.pop().is_some()
     }
 
@@ -380,7 +397,7 @@ impl Page {
             Some(View::Series(_) | View::Tune(_)) => "Back".to_owned(),
         };
         if theme::button(ui, Some(icons::BACK), &earlier, false).clicked() {
-            self.back();
+            self.views.pop();
         }
         let state = self.online.state();
         let sources = everywhere::offered(&state, settings);
@@ -987,7 +1004,42 @@ impl Page {
         let chosen = around.settings.translators.get(&id);
         as_library.chosen = chosen.cloned().unwrap_or_default();
         let (volumes, shown) = (&as_library.volumes, as_library.shown());
+        // The newest one first, as on the site.
+        let names: Vec<&str> = shown.iter().rev().map(|&at| &volumes[at].id[..]).collect();
+        let marks = &mut opened.marks;
+        marks.listen(ui, &names);
+        let chosen = marks.chosen(volumes, |v| &v.id);
         let loading = &self.loading;
+        let (fresh, there) = chapters::split(&chosen, around.library, loading);
+        let mut acts = vec![
+            Act::new(Bulk::Mark(true), "Mark as read", false),
+            Act::new(Bulk::Mark(false), "Mark as unread", false),
+        ];
+        if !fresh.is_empty() {
+            acts.push(Act::new(Bulk::Load, "Download", false));
+        }
+        if !there.is_empty() {
+            acts.push(Act::new(Bulk::Drop, "Delete downloads", true));
+        }
+        let mut chose = None;
+        let mut run = |ui: &mut Ui, what| match what {
+            Bulk::Drop => {
+                // A menu with one line, so that one click alone deletes nothing.
+                let label = match there.len() {
+                    1 => "Delete 1 download".to_owned(),
+                    count => format!("Delete {count} downloads"),
+                };
+                if ui.button(label).clicked() {
+                    chose = Some(what);
+                    ui.close();
+                }
+            }
+            _ => chose = Some(what),
+        };
+        let page = Rect::from_min_size(
+            ui.max_rect().min,
+            vec2(around.width, ui.max_rect().height()),
+        );
         let mut wanted = None;
         let read = |id: &str, place| {
             library::Wish::ask(pane::Wish::Read(
@@ -1048,7 +1100,8 @@ impl Page {
                                 .on_hover_text("Click to take it out. Your place is kept")
                                 .clicked()
                             {
-                                *around.wish = library::Wish::ask(pane::Wish::Unfollow(id.clone()));
+                                *around.wish =
+                                    library::Wish::ask(pane::Wish::Unfollow(vec![id.clone()]));
                             }
                         } else if !volumes.is_empty()
                             && theme::button(ui, Some(icons::PLUS), "Add to library", false)
@@ -1111,12 +1164,11 @@ impl Page {
                 }
                 let first = below + 54.0 - origin.y;
                 let step = ROW + 4.0;
-                ui.set_height(first + shown.len() as f32 * step + EDGE);
+                ui.set_height(first + shown.len() as f32 * step + EDGE + marks.room());
                 let place = |y: f32| ((y - first) / step).floor().max(0.0) as usize;
                 let seen = place(view.top()).saturating_sub(1)
                     ..(place(view.bottom()) + 2).min(shown.len());
                 for line in seen {
-                    // The newest one first, as on the site.
                     let at = shown[shown.len() - 1 - line];
                     let (volume, chapter) = (&volumes[at], &series.chapters[at]);
                     let rect = Rect::from_min_size(
@@ -1124,15 +1176,26 @@ impl Page {
                         vec2(width, ROW),
                     );
                     let response = chapter_row(ui, rect, volume, chapter.group(), loading);
+                    let on = marks.has(&volume.id);
+                    if on {
+                        select::outline(ui, rect, 14);
+                    }
+                    let middle = pos2(rect.left() + 25.0, rect.center().y);
+                    let circle =
+                        select::circle(ui, &response, rect, middle, &volume.label, on, true);
                     let mut end = side(ui, rect);
                     if let Some(new) = chapters::one(&mut end, volume, around.library, loading) {
                         wanted = Some(new);
                     }
                     around.first.get_or_insert(response.id);
-                    if response.clicked() {
+                    if marks.opens(&response, circle, false, &names, line) {
                         *around.wish = read(&volume.id, library::place_for(ui));
                     } else if response.middle_clicked() {
                         *around.wish = read(&volume.id, Place::Behind);
+                    }
+                    if on && marks.count() > 1 {
+                        response.context_menu(|ui| select::menu(ui, &acts, &mut run));
+                        continue;
                     }
                     response.context_menu(|ui| {
                         if ui.button("Open in a new tab").clicked() {
@@ -1155,9 +1218,25 @@ impl Page {
                         if ui.button("Mark this and all before it as read").clicked() {
                             mark(&volumes[..=at], true);
                         }
+                        ui.separator();
+                        if !on && ui.button("Select").clicked() {
+                            marks.add(&volume.id);
+                        }
                     });
                 }
             });
+        select::bar(ui, page, marks, &names, &acts, &mut run);
+        if let Some(what) = chose {
+            match what {
+                Bulk::Mark(read) => {
+                    let some = chosen.into_iter().cloned().collect();
+                    *around.wish = library::Wish::ask(pane::Wish::Mark(some, read));
+                }
+                Bulk::Load => wanted = Some(chapters::Do::Load(fresh)),
+                Bulk::Drop => wanted = Some(chapters::Do::Drop(there)),
+            }
+            marks.clear();
+        }
         let wish = match wanted {
             Some(chapters::Do::Load(some)) => {
                 Some(pane::Wish::Download(Box::new(series.clone()), some))
@@ -1499,7 +1578,8 @@ fn chapter_row(
     let done = crate::library::is_finished(volume);
     let tint = if done { theme::FAINT } else { theme::TEXT };
     let mut inside = rect.shrink2(vec2(16.0, 0.0));
-    // Beside the button for its download.
+    // Between the circle that selects it and the button for its download.
+    inside.min.x += 30.0;
     inside.max.x -= 46.0;
     let state = match chapters::state(volume, loading) {
         Some(state) => state,

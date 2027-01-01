@@ -170,6 +170,19 @@ pub fn several(
     wish
 }
 
+/// The ids of those that can be downloaded, and of those that are there or on their way.
+pub fn split(
+    volumes: &[&Volume],
+    library: &Library,
+    loading: &Loading,
+) -> (Vec<String>, Vec<String>) {
+    let ids = volumes.iter().map(|v| v.id.clone());
+    ids.partition(|id| {
+        let state = loading.get(id).map(|(_, state)| state);
+        !library.downloads.contains_key(id) && state.is_none_or(|s| matches!(s, State::Failed(_)))
+    })
+}
+
 /// How a chapter is coming along, in words.
 pub fn state(volume: &Volume, loading: &Loading) -> Option<String> {
     Some(match &loading.get(&volume.id)?.1 {

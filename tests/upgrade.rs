@@ -50,7 +50,7 @@ fn an_older_library_keeps_everything() {
     assert_all_there(&store);
 
     // What is new works with what was there.
-    store.rate("Akira", Some(Stars::NONE)).unwrap();
+    store.rate(&["Akira"], Some(Stars::NONE)).unwrap();
     let library = Library::load(&store).unwrap();
     assert!(library.series[0].stars.is_some());
     let online: Series = library.series[2].online.as_deref().unwrap().clone();
