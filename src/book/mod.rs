@@ -44,6 +44,11 @@ pub trait Pages: Send + Sync {
     /// Width and height without decoding the whole page.
     fn size(&self, page: usize) -> Result<(u32, u32)>;
 
+    /// How much of the page has arrived, in percent, if it comes from far away.
+    fn loaded(&self, _page: usize) -> Option<u8> {
+        None
+    }
+
     /// Nobody needs the pages any more. Ends whatever `picture` and `size` may be waiting for.
     fn cancel(&self) {}
 }
@@ -56,6 +61,11 @@ pub trait Files: Send + Sync {
     /// The beginning of a file is enough to learn its size.
     fn read_start(&self, page: usize) -> Result<Vec<u8>> {
         self.read(page)
+    }
+
+    /// How much of the page has arrived, in percent, if it comes from far away.
+    fn loaded(&self, _page: usize) -> Option<u8> {
+        None
     }
 
     fn cancel(&self) {}
@@ -73,6 +83,10 @@ impl<T: Files> Pages for T {
     fn size(&self, page: usize) -> Result<(u32, u32)> {
         // A long colour profile can push the size beyond the start.
         picture::size(&self.read_start(page)?).or_else(|_| picture::size(&self.read(page)?))
+    }
+
+    fn loaded(&self, page: usize) -> Option<u8> {
+        Files::loaded(self, page)
     }
 
     fn cancel(&self) {
@@ -118,6 +132,20 @@ impl Book {
 
     pub fn size(&self, page: usize) -> Result<(u32, u32)> {
         crate::no_panic(|| self.pages.size(page))
+    }
+
+    /// How much of the page has arrived, in percent. `None` for what is on this PC already.
+    pub fn loaded(&self, page: usize) -> Option<u8> {
+        self.pages.loaded(page)
+    }
+
+    /// How much of the whole book has arrived, in percent, until everything has.
+    pub fn arriving(&self) -> Option<u8> {
+        let all: usize = (0..self.len())
+            .map(|page| self.loaded(page).map(usize::from))
+            .sum::<Option<usize>>()?;
+        let percent = all / self.len().max(1);
+        (percent < 100).then_some(percent as u8)
     }
 
     pub fn cancel(&self) {

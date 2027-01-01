@@ -317,7 +317,7 @@ impl Page {
             self.side = !self.side;
         }
         if self.online.is_open() {
-            self.online.bar(ui);
+            self.online.bar(ui, settings);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 end_buttons(ui, settings, wish);
             });
@@ -1303,6 +1303,11 @@ impl Grid {
             size: vec2(width, (width / RATIO).round() + WORDS),
             count,
         }
+    }
+
+    /// How many cards are in a row.
+    pub fn columns(&self) -> usize {
+        self.columns
     }
 
     fn row(&self) -> f32 {

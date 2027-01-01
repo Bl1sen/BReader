@@ -106,7 +106,9 @@ fn a_series_is_found_read_and_kept() {
     let book = online.open(&series, 1).unwrap();
     assert_eq!((book.len(), book.title.as_str()), (2, "Akira, Chapter 2"));
     assert_eq!(book.id, series.chapter_id(&series.chapters[1]));
+    assert_eq!((book.loaded(1), book.arriving()), (Some(0), Some(0)));
     assert_eq!(book.size(1).unwrap(), (20, 30));
+    assert_eq!((book.loaded(1), book.arriving()), (Some(100), Some(50)));
     assert_eq!(book.picture(1).unwrap().width, 20);
     // Once in vain and once for real, and then never again.
     assert_eq!(site.downloads.load(Ordering::Relaxed), 2);
@@ -336,6 +338,19 @@ fn a_check_is_passed_once_for_everybody() {
     assert!(!online.has_sessions());
     online.list("7", &List::Popular, 1).unwrap();
     assert_eq!(opened.lock().unwrap().len(), 3, "it has to be passed again");
+}
+
+#[test]
+fn a_search_among_many_only_opens_the_window_when_told_to() {
+    let folder = tempfile::tempdir().unwrap();
+    let (opened, online) = strict(folder.path(), &Arc::new(AtomicBool::new(true)));
+    let search = |checked, stop: bool| online.search("7", "a", checked, &|| stop);
+    assert!(search(false, false).unwrap_err().is::<Challenge>());
+    assert!(search(true, true).is_err(), "nobody wants it any more");
+    assert!(opened.lock().unwrap().is_empty());
+    assert_eq!(search(true, false).unwrap().manga.len(), 1);
+    assert_eq!(search(false, false).unwrap().manga.len(), 1);
+    assert_eq!(opened.lock().unwrap().len(), 1);
 }
 
 #[test]

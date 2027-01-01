@@ -88,6 +88,10 @@ pub struct Settings {
     pub sort: Sort,
     /// Online sources in this language are offered, or all of them if it is empty.
     pub language: String,
+    /// Ids of online sources that are shown first and can be searched on their own.
+    pub pinned: BTreeSet<String>,
+    /// A search in many sources asks only the pinned ones.
+    pub only_pinned: bool,
     /// Offers extensions for adults too.
     pub adult: bool,
     /// Looks up details of series by their titles.
@@ -124,6 +128,8 @@ impl Default for Settings {
             cover_size: 180.0,
             sort: Sort::LastRead,
             language: "en".into(),
+            pinned: BTreeSet::new(),
+            only_pinned: false,
             adult: false,
             look_up: true,
             auto_update: true,

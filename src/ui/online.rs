@@ -2,6 +2,7 @@
 //! and the settings of a source.
 
 use super::{
+    everywhere::{self, Everywhere},
     icons,
     library::{self, Card, EDGE, Grid, WORDS, heading, one_state, progress},
     pane::{self, Place},
@@ -52,7 +53,7 @@ const LANGUAGES: [(&str, &str); 18] = [
     ("zh", "Chinese"),
 ];
 
-fn language(code: &str) -> &str {
+pub fn language(code: &str) -> &str {
     let known = LANGUAGES.iter().find(|l| l.0 == code);
     match code {
         "" => "All languages",
@@ -133,6 +134,7 @@ struct Tune {
 enum View {
     Sources,
     Stores,
+    Everywhere(Box<Everywhere>),
     Browse(Box<Browse>),
     Series(Box<Opened>),
     Tune(Box<Tune>),
@@ -144,6 +146,8 @@ pub struct Page {
     views: Vec<View>,
     link: String,
     search: String,
+    /// For many sources at once.
+    find: String,
     /// The stores have been asked for their lists since the app was started.
     asked: bool,
     refresh: Option<Task<()>>,
@@ -254,6 +258,7 @@ impl Page {
             views: Vec::new(),
             link: String::new(),
             search: String::new(),
+            find: String::new(),
             asked: false,
             refresh: None,
             adding: None,
@@ -317,20 +322,31 @@ impl Page {
     }
 
     /// Title and buttons in the bar at the top.
-    pub fn bar(&mut self, ui: &mut Ui) {
+    pub fn bar(&mut self, ui: &mut Ui, settings: &Settings) {
         let earlier = match self.views.len().checked_sub(2).map(|at| &self.views[at]) {
             None => "Library".to_owned(),
             Some(View::Sources) => "Sources".to_owned(),
             Some(View::Stores) => "Extensions".to_owned(),
+            Some(View::Everywhere(_)) => "Search".to_owned(),
             Some(View::Browse(browse)) => browse.source.name.clone(),
             Some(View::Series(_) | View::Tune(_)) => "Back".to_owned(),
         };
         if theme::button(ui, Some(icons::BACK), &earlier, false).clicked() {
             self.back();
         }
+        let state = self.online.state();
+        let sources = everywhere::offered(&state, settings);
+        let everywhere = match everywhere::is_narrow(sources.iter().map(|s| s.1), settings) {
+            true => "Search pinned sources",
+            false => "Search all sources",
+        };
         let (title, search, hint) = match self.views.last_mut() {
             None => return,
-            Some(View::Sources) => ("Online sources".to_owned(), None, ""),
+            Some(View::Sources) => {
+                let find = (!sources.is_empty()).then_some(&mut self.find);
+                ("Online sources".to_owned(), find, everywhere)
+            }
+            Some(View::Everywhere(all)) => ("Search".to_owned(), Some(&mut all.search), everywhere),
             Some(View::Stores) => (
                 "Extensions".to_owned(),
                 Some(&mut self.search),
@@ -357,19 +373,32 @@ impl Page {
             let field = field(ui, "online search", text, hint, width, false);
             found = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         }
-        if found && let Some(View::Browse(browse)) = self.views.last_mut() {
-            let query = browse.search.trim().to_owned();
-            browse.show(match query.is_empty() {
-                true => List::Popular,
-                false => List::Search(query),
-            });
+        if !found {
+            return;
+        }
+        match self.views.last_mut() {
+            Some(View::Browse(browse)) => {
+                let query = browse.search.trim().to_owned();
+                browse.show(match query.is_empty() {
+                    true => List::Popular,
+                    false => List::Search(query),
+                });
+            }
+            Some(View::Everywhere(all)) if !all.search.trim().is_empty() => {
+                **all = Everywhere::new(all.search.trim(), &self.online, settings);
+            }
+            Some(View::Sources) if !self.find.trim().is_empty() => {
+                let all = Everywhere::new(self.find.trim(), &self.online, settings);
+                self.views.push(View::Everywhere(Box::new(all)));
+            }
+            _ => {}
         }
     }
 
     /// Draws the view, and returns a message to show for a moment.
     pub fn show(&mut self, ui: &mut Ui, around: Around<'_>) -> Option<String> {
         let ctx = ui.ctx().clone();
-        let mut say = self.collect(&ctx);
+        let mut say = self.collect(&ctx, around.settings);
         let Some(mut view) = self.views.pop() else {
             return say;
         };
@@ -377,6 +406,7 @@ impl Page {
         let go = match &mut view {
             View::Sources => self.sources(ui, around),
             View::Stores => self.stores(ui, around),
+            View::Everywhere(all) => self.everywhere(ui, all, around),
             View::Browse(browse) => self.browse(ui, browse, around),
             View::Series(opened) => self.opened(ui, opened, around),
             View::Tune(tune) => self.tune(ui, tune, around),
@@ -391,7 +421,7 @@ impl Page {
     }
 
     /// What the other threads have finished.
-    fn collect(&mut self, ctx: &Context) -> Option<String> {
+    fn collect(&mut self, ctx: &Context, settings: &Settings) -> Option<String> {
         let mut say = None;
         match take(&mut self.adding) {
             Some(Ok(name)) => {
@@ -404,6 +434,12 @@ impl Page {
         }
         if let Some(Err(error)) = take(&mut self.refresh) {
             self.problem = Some(format!("{error:#}."));
+        }
+        for view in &mut self.views {
+            // It goes on while one of its finds is looked at.
+            if let View::Everywhere(all) = view {
+                all.go_on(&self.online, settings, ctx);
+            }
         }
         let (problems, mut done) = (&mut self.problems, Vec::new());
         self.busy.retain(|package, task| match task.0.try_recv() {
@@ -434,24 +470,30 @@ impl Page {
         self.refresh = Some(Task::new(ctx, move || online.refresh()));
     }
 
+    fn everywhere(&self, ui: &mut Ui, all: &mut Everywhere, around: Around<'_>) -> Option<Go> {
+        let view = match all.show(ui, &self.online, around) {
+            everywhere::Wish::Nothing => return None,
+            everywhere::Wish::Open(series) => {
+                View::Series(Box::new(Opened::new(series, &self.online, ui.ctx())))
+            }
+            everywhere::Wish::More(source, query, found) => View::Browse(Box::new(Browse {
+                list: List::Search(query.clone()),
+                search: query,
+                found: found.manga,
+                pages: 1,
+                more: found.more,
+                ..Browse::new(source)
+            })),
+        };
+        Some(Go::To(view))
+    }
+
     fn sources(&mut self, ui: &mut Ui, around: Around<'_>) -> Option<Go> {
         let state = self.online.state();
         let ctx = ui.ctx().clone();
         let mut go = None;
         page(ui, "sources", (around.width, around.top), |ui| {
-            let mut sources = Vec::new();
-            for installed in &state.installed {
-                let wanted = |s: &&Source| {
-                    let language = &around.settings.language;
-                    language.is_empty() || s.lang == *language || s.lang == "all"
-                };
-                let mut some: Vec<_> = installed.sources.iter().filter(wanted).collect();
-                if some.is_empty() {
-                    // It was installed in spite of its language, so it is wanted.
-                    some = installed.sources.iter().collect();
-                }
-                sources.extend(some.into_iter().map(|s| (installed, s)));
-            }
+            let sources = everywhere::offered(&state, around.settings);
             if sources.is_empty() {
                 title(ui, "Read manga from the internet");
                 words(
@@ -471,21 +513,47 @@ impl Page {
                 1 => "Stores and extensions, 1 update".to_owned(),
                 n => format!("Stores and extensions, {n} updates"),
             };
-            if theme::button(ui, Some(icons::PLUS), &label, sources.is_empty()).clicked() {
-                go = Some(Go::To(View::Stores));
-            }
+            let pinned =
+                |settings: &Settings, source: &Source| settings.pinned.contains(&source.id);
+            let pins = sources.iter().filter(|s| pinned(around.settings, s.1));
+            let pins = pins.count();
+            ui.horizontal(|ui| {
+                if theme::button(ui, Some(icons::PLUS), &label, sources.is_empty()).clicked() {
+                    go = Some(Go::To(View::Stores));
+                }
+                if pins > 0 {
+                    ui.add_space(12.0);
+                    faint(ui, "Search in");
+                    everywhere::scope(ui, around.settings);
+                }
+            });
             ui.add_space(16.0);
-            for (installed, source) in sources {
+            for (at, (icon, source)) in sources.iter().enumerate() {
+                if pins > 0 && (at == 0 || at == pins) {
+                    if at > 0 {
+                        ui.add_space(14.0);
+                    }
+                    title(ui, if at == 0 { "Pinned" } else { "Other sources" });
+                }
                 let under = language(&source.lang);
-                let icon = online::icon_id(&installed.icon);
+                let icon = online::icon_id(icon);
                 let row = row(ui, &source.name, under, &icon, around.pictures, true);
                 let mut buttons = side(ui, row.rect);
-                let label = format!("Settings for {}", source.name);
-                if theme::icon_button(&mut buttons, icons::TUNE, &label, None).clicked() {
-                    let tune = Tune::new(source.clone(), &self.online, &ctx);
+                let tune = format!("Settings for {}", source.name);
+                let tune = theme::icon_button(&mut buttons, icons::TUNE, &tune, None).clicked();
+                let on = pinned(around.settings, source);
+                let pin = format!("Pin {}", source.name);
+                let pin = theme::icon_button(&mut buttons, icons::PIN, &pin, Some(on)).clicked();
+                if tune {
+                    let tune = Tune::new((*source).clone(), &self.online, &ctx);
                     go = Some(Go::To(View::Tune(Box::new(tune))));
+                } else if pin {
+                    let pins = &mut around.settings.pinned;
+                    if !pins.remove(&source.id) {
+                        pins.insert(source.id.clone());
+                    }
                 } else if row.clicked() {
-                    let browse = Browse::new(source.clone());
+                    let browse = Browse::new((*source).clone());
                     go = Some(Go::To(View::Browse(Box::new(browse))));
                 }
                 around.first.get_or_insert(row.id);
