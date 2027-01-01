@@ -215,6 +215,14 @@ pub enum State {
     Failed(String),
 }
 
+/// A chapter still to be downloaded, or that failed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub series: String,
+    pub chapter: String,
+    pub state: State,
+}
+
 struct Job {
     series: String,
     chapter: String,
@@ -239,6 +247,42 @@ impl Queue {
             let state = (job.series.clone(), State::Waiting);
             self.states.insert(job.chapter.clone(), state);
             self.jobs.push_back(job);
+        }
+    }
+
+    /// The one being loaded, those waiting in the order they go, and then those that failed.
+    fn items(&self) -> Vec<Item> {
+        let item = |chapter: &str| {
+            let (series, state) = self.states.get(chapter)?;
+            Some(Item {
+                series: series.clone(),
+                chapter: chapter.to_owned(),
+                state: state.clone(),
+            })
+        };
+        let now = self.now.as_ref().and_then(|(chapter, _)| item(chapter));
+        let waiting = self.jobs.iter().filter_map(|job| item(&job.chapter));
+        let mut failed: Vec<Item> = self
+            .states
+            .keys()
+            .filter_map(|chapter| item(chapter))
+            .filter(|i| matches!(i.state, State::Failed(_)))
+            .collect();
+        failed.sort_by(|a, b| (&a.series, &a.chapter).cmp(&(&b.series, &b.chapter)));
+        now.into_iter().chain(waiting).chain(failed).collect()
+    }
+
+    /// Tries those of these chapters again that failed.
+    fn retry(&mut self, chapters: &[String]) {
+        for chapter in chapters {
+            if let Some((series, State::Failed(_))) = self.states.get(chapter) {
+                let job = Job {
+                    series: series.clone(),
+                    chapter: chapter.clone(),
+                    asked: true,
+                };
+                self.add(job);
+            }
         }
     }
 
@@ -341,6 +385,18 @@ impl Downloader {
         {
             queue.stop();
         }
+    }
+
+    /// What is still to be downloaded, in the order it goes, and then what failed.
+    pub fn items(&self) -> Vec<Item> {
+        self.shared.queue().items()
+    }
+
+    /// Tries these chapters again, if they failed.
+    pub fn retry(&self, chapters: &[String]) {
+        self.shared.queue().retry(chapters);
+        self.shared.news.notify_all();
+        (self.shared.wake)();
     }
 
     /// The series and state of every chapter that is waiting, being loaded, or has failed.
@@ -481,6 +537,65 @@ mod tests {
     use crate::online::{Chapter, Manga, Series};
     use serde_json::json;
     use std::path::Path;
+
+    fn job(series: &str, chapter: &str) -> Job {
+        Job {
+            series: series.into(),
+            chapter: chapter.into(),
+            asked: true,
+        }
+    }
+
+    #[test]
+    fn the_queue_is_shown_in_the_order_it_goes() {
+        let mut queue = Queue::default();
+        for (series, chapter) in [("s", "s1"), ("t", "t1"), ("s", "s2"), ("s", "s3")] {
+            queue.add(job(series, chapter));
+        }
+        // The first is being loaded, and one failed before.
+        let first = queue.jobs.pop_front().unwrap();
+        queue.now = Some((first.chapter.clone(), Arc::default()));
+        queue
+            .states
+            .insert("s1".into(), ("s".into(), State::Loading(0.5)));
+        queue.jobs.retain(|job| job.chapter != "s2");
+        let failed = State::Failed("timed out".into());
+        queue
+            .states
+            .insert("s2".into(), ("s".into(), failed.clone()));
+        let line = |series: &str, chapter: &str, state: State| Item {
+            series: series.into(),
+            chapter: chapter.into(),
+            state,
+        };
+        assert_eq!(
+            queue.items(),
+            [
+                line("s", "s1", State::Loading(0.5)),
+                line("t", "t1", State::Waiting),
+                line("s", "s3", State::Waiting),
+                line("s", "s2", failed),
+            ]
+        );
+
+        // Trying again puts it at the end, and leaves the others alone.
+        queue.retry(&["s2".into(), "s3".into(), "x9".into()]);
+        let order: Vec<_> = queue
+            .items()
+            .into_iter()
+            .map(|i| (i.chapter, i.state))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("s1".into(), State::Loading(0.5)),
+                ("t1".into(), State::Waiting),
+                ("s3".into(), State::Waiting),
+                ("s2".into(), State::Waiting),
+            ]
+        );
+        assert_eq!(queue.jobs.len(), 3);
+    }
 
     fn series(site: &str, title: &str, chapters: &[(f64, &str, &str)]) -> Series {
         let chapter = |(at, (number, name, group)): (usize, &(f64, &str, &str))| {
