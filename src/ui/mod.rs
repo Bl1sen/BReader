@@ -28,6 +28,7 @@ use crate::{
     online::{Online, Series, browser::Challenge, series_of},
     scout::{self, Job, Scout},
     store::{Settings, Store},
+    update::{self, Updater},
 };
 use anyhow::{Context as _, Result};
 use eframe::{
@@ -157,6 +158,7 @@ pub struct App {
     /// Covers made and to make.
     busy: Option<(usize, usize)>,
     pad: Pad,
+    updater: Updater,
 }
 
 impl App {
@@ -234,11 +236,18 @@ impl App {
             updates: None,
             checks: 0,
             pad: Pad::new(ctx),
+            updater: Updater::of_this_build(),
         };
         if let Some(path) = first {
             app.open(path, Place::Here, ViewportId::ROOT, ctx);
         }
         app
+    }
+
+    /// For tests, which have releases of their own.
+    pub fn updating(mut self, updater: Updater) -> Self {
+        self.updater = updater;
+        self
     }
 
     /// For tests: the page being read, counted from 0, and whether it is on screen.
@@ -705,6 +714,14 @@ impl App {
                 self.reload();
             }
             Wish::MoveHome => self.leaving = true,
+            Wish::Update => {
+                let wake = ctx.clone();
+                self.updater.look(move || wake.request_repaint());
+            }
+            Wish::Restart => {
+                update::restart_after();
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Close);
+            }
             Wish::Scan => {
                 self.say(window, "Looking for new books.");
                 self.librarian.ask(Ask::Scan);
@@ -781,6 +798,7 @@ impl App {
                 settings: &mut self.settings,
                 recent: &self.recent,
                 busy: self.busy,
+                update: self.updater.now(),
                 opening: self.opening.iter().any(|o| {
                     o.window == window && !matches!(o.place, Place::Behind | Place::Ahead)
                 }) || self.panes[at].reader().is_some_and(Reader::is_leaving),
@@ -813,6 +831,13 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut Frame) {
         let ctx = ui.ctx().clone();
         self.collect(&ctx);
+        if self.settings.auto_update {
+            let wake = ctx.clone();
+            self.updater.keep_looking(move || wake.request_repaint());
+        }
+        if let Some(news) = self.updater.news() {
+            self.say(ViewportId::ROOT, news);
+        }
 
         let focused: Vec<Option<bool>> = ctx.input(|i| {
             let views = &i.raw.viewports;

@@ -92,6 +92,8 @@ pub struct Settings {
     pub adult: bool,
     /// Looks up details of series by their titles.
     pub look_up: bool,
+    /// Gets new versions of the app by itself.
+    pub auto_update: bool,
     pub categories: Vec<Category>,
     /// Gaps and duplicates that are not to be shown again.
     pub hidden: BTreeSet<String>,
@@ -124,6 +126,7 @@ impl Default for Settings {
             language: "en".into(),
             adult: false,
             look_up: true,
+            auto_update: true,
             categories: Vec::new(),
             hidden: BTreeSet::new(),
             keys: BTreeMap::new(),

@@ -13,6 +13,7 @@ use crate::{
     library::Library,
     picture::Scaling,
     store::{Behind, Fit, Layout, Settings, Sort},
+    update::{self, Now},
 };
 use eframe::egui::{
     self, Align, Color32, Id, Key, Modifiers, Order, Rect, Response, RichText, Role, ScrollArea,
@@ -35,14 +36,16 @@ pub enum Section {
     Look,
     Library,
     Online,
+    Updates,
     Shortcuts,
 }
 
-const SECTIONS: [(Section, Option<&str>, &str); 5] = [
+const SECTIONS: [(Section, Option<&str>, &str); 6] = [
     (Section::Reading, None, "Reading"),
     (Section::Look, None, "Look"),
     (Section::Library, None, "Library"),
     (Section::Online, None, "Online"),
+    (Section::Updates, None, "Updates"),
     (Section::Shortcuts, None, "Shortcuts"),
 ];
 
@@ -61,6 +64,8 @@ pub struct Around<'a> {
     pub online: &'a mut online::Page,
     /// Where everything is saved.
     pub saved_in: &'a Path,
+    /// `None` if the app does not update itself.
+    pub update: Option<&'a Now>,
     /// Buttons of the controller, while the card is open.
     pub pads: &'a [Button],
     pub toast: &'a mut Toast,
@@ -200,7 +205,7 @@ impl Card {
                     self.section = section;
                 }
             }
-            let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
+            let version = format!("Version {}", update::version());
             ui.painter().text(
                 side.left_bottom() + vec2(14.0, 0.0),
                 egui::Align2::LEFT_BOTTOM,
@@ -246,6 +251,7 @@ impl Card {
                 Section::Look => look(ui, around.settings, sliding),
                 Section::Library => library(ui, &mut around, &mut wish),
                 Section::Online => sources(ui, &mut around, &mut wish),
+                Section::Updates => updates(ui, &mut around, &mut wish),
                 Section::Shortcuts => {}
             }
             sliding.steps = 0.0;
@@ -456,6 +462,47 @@ fn sources(ui: &mut Ui, around: &mut Around<'_>, wish: &mut Wish) {
             around.online.forget_button(ui);
         });
     }
+}
+
+fn updates(ui: &mut Ui, around: &mut Around<'_>, wish: &mut Wish) {
+    heading(ui, "Updates");
+    let own = format!("Version {}", update::version());
+    let Some(now) = around.update else {
+        let note = "This one was built for trying out, so it does not update itself.";
+        line(ui, &own, note, 0.0, |_| {});
+        return;
+    };
+    let note = match now {
+        Now::Unknown => String::new(),
+        Now::Looking => "Looking for a new version.".into(),
+        Now::Newest => "This is the newest version.".into(),
+        Now::Getting(version, percent) => format!("Downloading version {version}: {percent}%"),
+        Now::Ready(version) => {
+            format!("Version {version} is ready. It is used the next time you start the app.")
+        }
+        Now::Failed(why) => format!("{why}."),
+    };
+    line(ui, &own, &note, 150.0, |ui| match now {
+        Now::Looking | Now::Getting(..) => {
+            ui.spinner();
+        }
+        Now::Ready(_) => {
+            if theme::button(ui, Some(icons::AGAIN), "Restart now", true).clicked() {
+                *wish = Wish::Ask(pane::Wish::Restart);
+            }
+        }
+        Now::Unknown | Now::Newest | Now::Failed(_) => {
+            if theme::button(ui, None, "Check now", false).clicked() {
+                *wish = Wish::Ask(pane::Wish::Update);
+            }
+        }
+    });
+    toggle(
+        ui,
+        "Update by itself",
+        "Gets new versions from GitHub in the background. Your library and settings stay as they are.",
+        &mut around.settings.auto_update,
+    );
 }
 
 /// The name of a section, beside the card's content.

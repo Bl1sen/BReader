@@ -15,6 +15,7 @@ use crate::{
     online::Series,
     store::{Looked, Settings, Volume},
     ui::icons,
+    update::Now,
 };
 use eframe::egui::{
     self, Color32, Context, Event, FocusDirection, Key, Modifiers, PointerButton, Pos2, Rect, Role,
@@ -64,6 +65,10 @@ pub enum Wish {
     Reveal(PathBuf),
     /// Asks again where everything is saved.
     MoveHome,
+    /// Looks for a new version of the app.
+    Update,
+    /// Closes the app and starts it again, to use the new version.
+    Restart,
 }
 
 /// What every window shows.
@@ -73,6 +78,8 @@ pub struct Shown<'a> {
     pub recent: &'a [start::Recent],
     /// Covers made and to make.
     pub busy: Option<(usize, usize)>,
+    /// How the next version of the app is coming along, if it updates itself.
+    pub update: Option<Now>,
     /// A book for this window is on its way.
     pub opening: bool,
 }
@@ -263,6 +270,7 @@ impl Pane {
             settings: shown.settings,
             online: &mut self.page.online,
             saved_in: &self.page.saved_in,
+            update: shown.update.as_ref(),
             pads: presses,
             toast: &mut self.toast,
         };

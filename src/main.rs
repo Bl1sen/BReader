@@ -3,7 +3,7 @@
 use manga_reader::{
     home::Home,
     online::{self, browser::Visit},
-    ui,
+    ui, update,
 };
 
 fn main() -> eframe::Result {
@@ -11,10 +11,18 @@ fn main() -> eframe::Result {
         online::show_browser(visit);
         return Ok(());
     }
+    let home = Home::of_user();
+    if update::at_start(&home.current()) {
+        return Ok(());
+    }
+    // Asked now, as the answer may change once the file is moved.
+    let exe = std::env::current_exe().ok();
     let first = std::env::args_os().nth(1).map(Into::into);
-    eframe::run_native(
+    let result = eframe::run_native(
         "Manga Reader",
         ui::options(),
-        Box::new(|cc| Ok(Box::new(ui::Program::new(cc, Home::of_user(), first)))),
-    )
+        Box::new(|cc| Ok(Box::new(ui::Program::new(cc, home, first)))),
+    );
+    update::at_end(exe);
+    result
 }
