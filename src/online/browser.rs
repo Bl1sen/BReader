@@ -165,6 +165,13 @@ impl Cookie {
         self.name == "cf_clearance"
     }
 
+    /// Whether it is sent to this site.
+    pub fn is_for(&self, host: &str) -> bool {
+        let domain = self.domain.trim_start_matches('.');
+        host.strip_suffix(domain)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    }
+
     /// `now` is in seconds since 1970.
     pub fn line(&self, now: f64) -> String {
         let mut line = format!("{}={}; Path={}", self.name, self.value, self.path);
@@ -220,6 +227,8 @@ mod tests {
             "partitionKey": {"topLevelSite": "https://a.test"}, "size": 3,
         }));
         assert!(pass.is_pass());
+        assert!(pass.is_for("a.test") && pass.is_for("www.a.test"));
+        assert!(!pass.is_for("ba.test") && !pass.is_for("test"));
         assert_eq!(
             pass.line(1000.0),
             "cf_clearance=a=b; Path=/; Domain=.a.test; Max-Age=100; Secure; HttpOnly"

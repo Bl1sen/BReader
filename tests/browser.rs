@@ -21,8 +21,10 @@ const SLOW: &str = "<body style='font:24px sans-serif;padding:40px'><h1>Are you 
 
 /// Path, cookies and user agent of each request.
 type Requests = Arc<Mutex<Vec<(String, String, String)>>>;
+/// The pass that the site takes now.
+type Valid = Arc<Mutex<String>>;
 
-fn answer(mut stream: TcpStream, requests: &Requests) -> std::io::Result<()> {
+fn answer(mut stream: TcpStream, requests: &Requests, valid: &Valid) -> std::io::Result<()> {
     let mut lines = BufReader::new(stream.try_clone()?).lines();
     let first = lines.next().unwrap_or_else(|| Ok(String::new()))?;
     let path = first.split(' ').nth(1).unwrap_or_default().to_owned();
@@ -41,17 +43,21 @@ fn answer(mut stream: TcpStream, requests: &Requests) -> std::io::Result<()> {
         all.push((path.clone(), cookies.clone(), agent));
         all.len()
     };
-    let passed = cookies.contains("cf_clearance=");
+    let mut valid = valid.lock().unwrap();
+    if path == "/passed" {
+        *valid = format!("cf_clearance=n{count}");
+    }
+    let passed = cookies.split("; ").any(|c| c == *valid);
     let (head, body) = match &path[..] {
         "/passed" => (
             format!(
-                "302 Found\r\nLocation: /\r\nSet-Cookie: cf_clearance=n{count}; Path=/; \
+                "302 Found\r\nLocation: /\r\nSet-Cookie: {valid}; Path=/; \
                  Max-Age=600; HttpOnly; Secure; SameSite=None; Partitioned"
             ),
             "",
         ),
         "/" if passed => (
-            "200 OK\r\nSet-Cookie: late=1; Path=/".to_owned(),
+            "200 OK\r\nSet-Cookie: late=1; Path=/; Max-Age=600".to_owned(),
             "<h1>Manga</h1>",
         ),
         "/" => ("403 Forbidden".to_owned(), CHECK),
@@ -66,19 +72,20 @@ fn answer(mut stream: TcpStream, requests: &Requests) -> std::io::Result<()> {
     )
 }
 
-fn site() -> (String, Requests) {
+fn site() -> (String, Requests, Valid) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     // Browsers take secure cookies from this name without https.
     let url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
     let requests = Requests::default();
-    let seen = requests.clone();
+    let valid = Valid::new(Mutex::new("none yet".into()));
+    let (seen, takes) = (requests.clone(), valid.clone());
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let seen = seen.clone();
-            std::thread::spawn(move || answer(stream, &seen));
+            let (seen, takes) = (seen.clone(), takes.clone());
+            std::thread::spawn(move || answer(stream, &seen, &takes));
         }
     });
-    (url, requests)
+    (url, requests, valid)
 }
 
 fn open(url: String, folder: PathBuf) -> Session {
@@ -97,16 +104,19 @@ fn open(url: String, folder: PathBuf) -> Session {
 fn pass(session: &Session) -> &str {
     let mut all = session.cookies.iter();
     let pass = all.find(|c| c.starts_with("cf_clearance="));
-    pass.unwrap_or_else(|| panic!("no pass in {:?}", session.cookies))
+    let pass = pass.unwrap_or_else(|| panic!("no pass in {:?}", session.cookies));
+    pass.split(';').next().unwrap()
 }
 
 #[test]
 fn a_passed_check_comes_back_as_a_session() {
     let folder = tempfile::tempdir().unwrap();
     let browser = folder.path().join("漫画 é/browser");
-    let (url, requests) = site();
+    let (url, requests, valid) = site();
     let first = open(url.clone() + "/", browser.clone());
-    let pass_line = pass(&first);
+    assert_eq!(pass(&first), *valid.lock().unwrap());
+    let pass_line = first.cookies.iter().find(|c| c.starts_with("cf_"));
+    let pass_line = pass_line.unwrap();
     assert!(pass_line.contains("; HttpOnly"), "{pass_line}");
     assert!(pass_line.contains("; Max-Age="), "{pass_line}");
     let late = first.cookies.iter().any(|c| c.starts_with("late=1"));
@@ -115,9 +125,11 @@ fn a_passed_check_comes_back_as_a_session() {
     assert!(!first.agent.is_empty());
     assert!(seen.iter().all(|(.., agent)| *agent == first.agent));
 
-    // The site has turned the old pass down by the time it asks again.
+    // Later the site does not take the old pass any more, which the browser still has.
+    "another".clone_into(&mut valid.lock().unwrap());
     let second = open(url + "/", browser);
-    assert_ne!(pass(&first), pass(&second));
+    assert_ne!(pass(&first), pass(&second), "the window closed too early");
+    assert_eq!(pass(&second), *valid.lock().unwrap());
     let seen = requests.lock().unwrap();
     assert!(!seen[0].1.contains("cf_clearance"), "{}", seen[0].1);
     assert!(
@@ -130,7 +142,7 @@ fn a_passed_check_comes_back_as_a_session() {
 #[test]
 fn the_window_closes_with_the_app() {
     let folder = tempfile::tempdir().unwrap();
-    let (url, requests) = site();
+    let (url, requests, _) = site();
     let visit = Visit {
         url: url + "/slow",
         folder: folder.path().join("browser"),

@@ -183,7 +183,8 @@ impl Shown {
         if let Some(answer) = answer {
             self.asked = false;
             let cookies = answer.context("The browser did not say which cookies it has")?;
-            let passes = || cookies.iter().filter(|c| c.is_pass());
+            let site = host(&self.visit.url);
+            let passes = || cookies.iter().filter(|c| c.is_pass() && c.is_for(site));
             let Some(old) = &self.old else {
                 self.old = Some(passes().map(|c| c.value.clone()).collect());
                 if !self.visit.stay {
@@ -217,8 +218,12 @@ impl Shown {
         if !self.asked {
             self.asked = true;
             let to = self.cookies.clone();
-            let with = json!({"urls": [self.visit.url]});
-            open.ask("Network.getCookies", &with, move |answer| {
+            let (what, with) = match self.old {
+                // The site is not open yet, and only this names what belongs to it within itself.
+                None => ("Network.getAllCookies", json!({})),
+                Some(_) => ("Network.getCookies", json!({"urls": [self.visit.url]})),
+            };
+            open.ask(what, &with, move |answer| {
                 let cookies =
                     answer.and_then(|mut a| Ok(serde_json::from_value(a["cookies"].take())?));
                 *to.borrow_mut() = Some(cookies);
