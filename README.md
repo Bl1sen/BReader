@@ -20,7 +20,7 @@ It opens folders of pictures, CBZ, CBR, 7z, PDF and EPUB, and never changes your
 - **Online sources:** add the link of an extension store, the same kind that Mihon uses, and install sources from it. Search them, read chapters, and add series to your library. The app comes without any store or source.
 - **Details of each series:** authors, genres, a description and more, read from your files (ComicInfo.xml and EPUB) and looked up at [AniList](https://anilist.co). Only the titles of your series are sent, one every few seconds. "Look up details" in the settings turns it off. AniList's cover stands in where the first page is not one. Series from online sources use its cover too, and you can change back to the source's on their page.
 - **Search and categories:** `genre:comedy -is:finished year:1990-2005 author:"Some Name"`, with small typing mistakes forgiven. Any search can be saved as a category that fills itself, and a right-click puts a series into one by hand.
-- **Missing and duplicates:** gaps in your volumes and chapters, and books that are there twice. It never deletes anything.
+- **Missing and duplicates:** gaps in your volumes and chapters, and books that are there twice. A chapter split into parts, such as 3.1 and 3.2, counts as chapter 3. "Ignore" takes an entry off the list, and it never deletes anything.
 - **Updates itself:** new versions are downloaded in the background and used from the next start. "Updates" in the settings turns this off.
 - **Your own buttons** for keyboard, mouse and Xbox controller. The library works with a controller too.
 

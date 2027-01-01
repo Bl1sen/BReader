@@ -95,7 +95,7 @@ pub struct Settings {
     /// Gets new versions of the app by itself.
     pub auto_update: bool,
     pub categories: Vec<Category>,
-    /// Gaps and duplicates that are not to be shown again.
+    /// Gaps and duplicates that are ignored.
     pub hidden: BTreeSet<String>,
     /// Shortcuts that differ from the usual ones, as action and key names.
     pub keys: BTreeMap<String, String>,

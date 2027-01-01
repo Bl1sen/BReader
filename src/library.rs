@@ -310,11 +310,6 @@ impl Library {
             online,
         };
         library.findings = finder::look(&library);
-        for gap in &library.findings.gaps {
-            for &at in &gap.series {
-                library.series[at].gaps = true;
-            }
-        }
         library.going = library.going(store)?;
         Ok(library)
     }

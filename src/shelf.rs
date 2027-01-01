@@ -238,6 +238,7 @@ fn parse(name: &str) -> Name {
     let words: Vec<&str> = tidy.split(' ').collect();
     let mut volume = None;
     let mut chapter = None;
+    let mut split = None;
     let mut first = words.len();
     let mut at = 0;
     while at < words.len() {
@@ -254,11 +255,14 @@ fn parse(name: &str) -> Name {
                 };
                 if let Some(n) = number(rest) {
                     (*place, used) = (Some(n), 1);
-                } else if rest.is_empty()
-                    && kind.len() > 1
-                    && let Some(n) = &next
-                {
-                    (*place, used) = (Some(n.clone()), 2);
+                } else if kind.len() > 1 {
+                    if let Some(n) = lettered(rest) {
+                        (*place, used) = (Some(n), 1);
+                    } else if rest.is_empty()
+                        && let Some(n) = next.clone().or_else(|| lettered(words.get(at + 1)?))
+                    {
+                        (*place, used) = (Some(n), 2);
+                    }
                 }
                 if used > 0 {
                     break;
@@ -271,6 +275,9 @@ fn parse(name: &str) -> Name {
         }
         if used > 0 {
             first = first.min(at);
+            if let Some((n, more)) = piece(&words[at + used..]) {
+                (split, used) = (Some(n), used + more);
+            }
         }
         at += used.max(1);
     }
@@ -280,6 +287,9 @@ fn parse(name: &str) -> Name {
         (None, Some(c)) => Some(format!("Chapter {c}")),
         (None, None) => None,
     };
+    if let (Some(label), Some(n)) = (&mut label, split) {
+        label.push_str(&format!(", part {n}"));
+    }
     if label.is_none()
         && let Some(n) = words.last().and_then(|w| number(w))
         // "Blade 2020" is more likely a title than the 2020th book.
@@ -307,9 +317,15 @@ pub struct Part {
 /// Reads a label made here, such as "Volume 2, chapter 10.5" or "Volume 1-3".
 pub fn part(label: &str) -> Part {
     let numbers = |text: &str| {
+        let text = text.trim_end_matches(LETTERS);
         let (from, to) = text.split_once('-').unwrap_or((text, text));
-        Some((from.parse().ok()?, to.parse().ok()?))
+        let (from, to): (f64, f64) = (from.parse().ok()?, to.parse().ok()?);
+        // "3-2" is the second part of 3.
+        Some((from, if to < from { from } else { to }))
     };
+    let label = label
+        .split_once(", part ")
+        .map_or(label, |(start, _)| start);
     let mut part = Part::default();
     if let Some(rest) = label.strip_prefix("Volume ") {
         let (volume, chapter) = rest.split_once(", chapter ").unwrap_or((rest, ""));
@@ -344,6 +360,26 @@ fn number(text: &str) -> Option<String> {
     Some(parts.join("-"))
 }
 
+/// What splits a chapter, as in "3a" and "3b".
+const LETTERS: [char; 4] = ['a', 'b', 'c', 'd'];
+
+/// "003a" is "3a".
+fn lettered(text: &str) -> Option<String> {
+    let text = text.trim_matches([',', '-', '.']).to_lowercase();
+    let letter = text.chars().last().filter(|c| LETTERS.contains(c))?;
+    Some(format!("{}{letter}", number(&text[..text.len() - 1])?))
+}
+
+/// The number in "part 2" or "- pt. 2", and how many words it takes.
+fn piece(words: &[&str]) -> Option<(String, usize)> {
+    let dash = usize::from(words.first() == Some(&"-"));
+    let word = words.get(dash)?.to_lowercase();
+    if !["part", "pt", "pt."].contains(&&word[..]) {
+        return None;
+    }
+    Some((number(words.get(dash + 1)?)?, dash + 2))
+}
+
 /// "第03巻" is volume 3.
 fn japanese(word: &str) -> Option<String> {
     let start = word.strip_prefix('第').unwrap_or(word);
@@ -366,6 +402,9 @@ mod tests {
             (some(2.0, 2.0), some(10.5, 10.5))
         );
         assert_eq!(part_of("A 012").number, some(12.0, 12.0));
+        for name in ["A ch3a", "A ch 3 part 2", "A ch3-2"] {
+            assert_eq!(part_of(name).chapter, some(3.0, 3.0), "{name}");
+        }
         assert_eq!(part("Volume of essays"), Part::default());
     }
 
@@ -385,6 +424,17 @@ mod tests {
                 "Volume 2, chapter 10.5",
             ),
             ("[Group] Title_c012", "Title", "Chapter 12"),
+            ("chapter3.1", "", "Chapter 3.1"),
+            ("Title Chapter 003a", "Title", "Chapter 3a"),
+            ("Title ch3B", "Title", "Chapter 3b"),
+            (
+                "Title Chapter 3 - Part 2 The End",
+                "Title",
+                "Chapter 3, part 2",
+            ),
+            ("Title v2 c3 pt. 1", "Title", "Volume 2, chapter 3, part 1"),
+            ("JoJo Part 4 v02", "JoJo Part 4", "Volume 2"),
+            ("Title Chapter 3 Part of It", "Title", "Chapter 3"),
             ("Akira 04", "Akira", "No. 4"),
             ("007", "", "No. 7"),
             ("Dr. Stone v1-3", "Dr. Stone", "Volume 1-3"),

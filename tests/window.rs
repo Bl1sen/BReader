@@ -1271,7 +1271,10 @@ fn series_are_described_sorted_into_categories_and_checked() {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().join("Manga");
     for (series, volumes) in [
-        ("Blue Sea", &["Volume 1", "Volume 2", "Volume 4"][..]),
+        (
+            "Blue Sea",
+            &["Volume 1", "volume2.1", "volume2.2", "Volume 4"][..],
+        ),
         ("Red Hill", &["Volume 1", "Volume 1 (new)"]),
         ("Notes", &["Volume 1"]),
     ] {
@@ -1360,6 +1363,24 @@ fn series_are_described_sorted_into_categories_and_checked() {
             .is_none()
     );
     assert!(window.query_by_label_contains("There twice (1)").is_some());
+    assert!(window.query_by_label_contains("Missing (1)").is_some());
+
+    // Ignored for good, until it is asked for again.
+    for _ in 0..2 {
+        let ignore = window.get_all_by_role_and_label(Role::Button, "Ignore");
+        ignore.into_iter().next().unwrap().click();
+        window.run_steps(4);
+    }
+    assert!(window.query_by_label_contains("Missing (0)").is_some());
+    assert!(window.query_by_label_contains("There twice (0)").is_some());
+    press(&mut window, "Show ignored (2)");
+    picture(&mut window, "finder-ignored");
+    for _ in 0..2 {
+        let again = window.get_all_by_role_and_label(Role::Button, "Stop ignoring");
+        again.into_iter().next().unwrap().click();
+        window.run_steps(4);
+    }
+    assert!(!here(&window, "Hide ignored (1)"));
     assert!(window.query_by_label_contains("Missing (1)").is_some());
     press(&mut window, "Blue Sea");
 

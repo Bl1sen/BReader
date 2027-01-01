@@ -20,7 +20,7 @@ pub enum Unit {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gap {
-    /// Names it among those that are hidden. Changes when something else is missing.
+    /// Names it among those that are ignored, together with the missing numbers.
     pub key: String,
     /// Places in the library. Several if the same series lies in several folders.
     pub series: Vec<usize>,
@@ -30,6 +30,36 @@ pub struct Gap {
     pub have: usize,
     /// How many there should be.
     pub all: usize,
+}
+
+impl Gap {
+    /// What was ignored of this. What goes missing later is not.
+    fn ignored(&self, hidden: &BTreeSet<String>) -> BTreeSet<u32> {
+        hidden
+            .range(self.key.clone()..)
+            .map_while(|key| key.strip_prefix(&self.key))
+            .flat_map(numbers)
+            .collect()
+    }
+
+    /// The missing ones, or else only those of them that are ignored.
+    fn part(&self, hidden: &BTreeSet<String>, ignored: bool) -> Option<Self> {
+        let known = self.ignored(hidden);
+        let all = self.missing.iter().flat_map(|&(from, to)| from..=to);
+        let missing = joined(all.filter(|n| known.contains(n) == ignored));
+        (!missing.is_empty()).then(|| Self {
+            missing,
+            ..self.clone()
+        })
+    }
+
+    pub fn ignore(&self, hidden: &mut BTreeSet<String>) {
+        hidden.insert(format!("{}{}", self.key, ranges(&self.missing)));
+    }
+
+    pub fn show_again(&self, hidden: &mut BTreeSet<String>) {
+        hidden.retain(|key| !key.starts_with(&self.key));
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -45,6 +75,40 @@ pub struct Copies {
 pub struct Findings {
     pub gaps: Vec<Gap>,
     pub copies: Vec<Copies>,
+}
+
+impl Findings {
+    /// Those that are ignored, or else those that are not.
+    pub fn only(&self, hidden: &BTreeSet<String>, ignored: bool) -> Self {
+        let copies = self.copies.iter();
+        Self {
+            gaps: self
+                .gaps
+                .iter()
+                .filter_map(|gap| gap.part(hidden, ignored))
+                .collect(),
+            copies: copies
+                .filter(|c| hidden.contains(&c.key) == ignored)
+                .cloned()
+                .collect(),
+        }
+    }
+
+    pub fn count(&self) -> usize {
+        self.gaps.len() + self.copies.len()
+    }
+}
+
+/// Marks the series that miss something which is not ignored.
+pub fn mark(library: &mut Library, hidden: &BTreeSet<String>) {
+    for series in &mut library.series {
+        series.gaps = false;
+    }
+    for gap in library.findings.only(hidden, false).gaps {
+        for at in gap.series {
+            library.series[at].gaps = true;
+        }
+    }
 }
 
 pub fn look(library: &Library) -> Findings {
@@ -79,25 +143,37 @@ fn groups(series: &[Series]) -> Vec<Vec<usize>> {
     groups
 }
 
-fn add(to: &mut BTreeSet<u32>, numbers: Option<(f64, f64)>) {
-    if let Some((from, to_)) = numbers {
-        // 10.5 is an extra, and neither 10 nor 11.
-        let (from, last) = (from.ceil() as u32, to_.floor() as u32);
-        to.extend((from..=last.min(from.saturating_add(YEARS))).filter(|n| *n < YEARS));
+/// The whole numbers that the books have.
+fn whole_numbers(books: impl Iterator<Item = Option<(f64, f64)>>) -> BTreeSet<u32> {
+    let mut all = BTreeSet::new();
+    // What follows the point, by the number before it.
+    let mut pieces: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    for (from, to) in books.flatten() {
+        for end in [from, to] {
+            let rest = (end.fract() * 1000.0).round() as u32;
+            if rest > 0 {
+                pieces.entry(end as u32).or_default().insert(rest);
+            }
+        }
+        let (from, last) = (from.ceil() as u32, to.floor() as u32);
+        all.extend(from..=last.min(from.saturating_add(YEARS)));
     }
+    // 3.1 and 3.2 are 3 in two files. 10.5 alone is an extra, and neither 10 nor 11.
+    let split = |rest: &BTreeSet<u32>| rest.len() > 1 || rest.contains(&100) || rest.contains(&10);
+    all.extend(pieces.iter().filter(|(_, r)| split(r)).map(|(n, _)| *n));
+    all.retain(|n| *n < YEARS);
+    all
 }
 
 fn gaps(library: &Library, group: &[usize]) -> Vec<Gap> {
-    let (mut volumes, mut chapters, mut numbers) =
-        (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-    let mut whole = false;
-    for volume in group.iter().flat_map(|&at| &library.series[at].volumes) {
-        let part = part(&volume.label);
-        whole |= part.volume.is_some() && part.chapter.is_none();
-        add(&mut volumes, part.volume);
-        add(&mut chapters, part.chapter);
-        add(&mut numbers, part.number);
-    }
+    let books = group.iter().flat_map(|&at| &library.series[at].volumes);
+    let parts: Vec<Part> = books.map(|volume| part(&volume.label)).collect();
+    let whole = parts
+        .iter()
+        .any(|p| p.volume.is_some() && p.chapter.is_none());
+    let volumes = whole_numbers(parts.iter().map(|p| p.volume));
+    let chapters = whole_numbers(parts.iter().map(|p| p.chapter));
+    let numbers = whole_numbers(parts.iter().map(|p| p.number));
     let about = |of: fn(&Series) -> Option<u32>| {
         let known = group.iter().filter_map(|&at| of(&library.series[at]));
         known.max().filter(|n| *n < YEARS)
@@ -121,20 +197,14 @@ fn gaps(library: &Library, group: &[usize]) -> Vec<Gap> {
     for gap in &mut found {
         gap.series = group.to_vec();
         let key = &library.series[group[0]].key;
-        gap.key = format!("gap|{key}|{:?}|{}", gap.unit, ranges(&gap.missing));
+        gap.key = format!("gap|{key}|{:?}|", gap.unit);
     }
     found
 }
 
 fn gap(unit: Unit, have: &BTreeSet<u32>, first: u32, all: Option<u32>) -> Option<Gap> {
     let last = (*have.last()?).max(all.unwrap_or(0));
-    let mut missing: Vec<(u32, u32)> = Vec::new();
-    for n in (first..=last).filter(|n| !have.contains(n)) {
-        match missing.last_mut() {
-            Some((_, to)) if *to + 1 == n => *to = n,
-            _ => missing.push((n, n)),
-        }
-    }
+    let missing = joined((first..=last).filter(|n| !have.contains(n)));
     // Number 0 is an extra.
     let have = have.iter().filter(|n| **n >= first.max(1)).count();
     (!missing.is_empty()).then(|| Gap {
@@ -144,6 +214,26 @@ fn gap(unit: Unit, have: &BTreeSet<u32>, first: u32, all: Option<u32>) -> Option
         have,
         all: (last - first + 1) as usize,
         missing,
+    })
+}
+
+fn joined(numbers: impl Iterator<Item = u32>) -> Vec<(u32, u32)> {
+    let mut all: Vec<(u32, u32)> = Vec::new();
+    for n in numbers {
+        match all.last_mut() {
+            Some((_, to)) if *to + 1 == n => *to = n,
+            _ => all.push((n, n)),
+        }
+    }
+    all
+}
+
+/// The numbers in what `ranges` wrote.
+fn numbers(text: &str) -> impl Iterator<Item = u32> {
+    text.split(", ").flat_map(|range| {
+        let (from, to) = range.split_once('–').unwrap_or((range, range));
+        let (from, to) = (from.parse().unwrap_or(1), to.parse().unwrap_or(0));
+        from..=to.min(YEARS)
     })
 }
 
@@ -301,6 +391,26 @@ mod tests {
             missing(vec![one(&["No. 2", "No. 3"])]),
             [(Unit::Book, "1".into(), 2, 3)]
         );
+        // Split into parts, which are all there or not.
+        let split = [
+            "Chapter 1",
+            "Chapter 2a",
+            "Chapter 2b",
+            "Chapter 3.1",
+            "Chapter 3.2",
+            "Chapter 4-1",
+            "Chapter 4-2",
+            "Chapter 5, part 1",
+            "Chapter 6.5",
+            "Chapter 7.2",
+            "Chapter 7.3",
+            "Chapter 8",
+        ];
+        assert_eq!(
+            missing(vec![one(&split)]),
+            [(Unit::Chapter, "6".into(), 7, 8)]
+        );
+        assert!(look(&library(vec![one(&split)])).copies.is_empty());
         // Years, and books without numbers.
         assert!(missing(vec![one(&["Volume 2019", "Deluxe"])]).is_empty());
 
@@ -315,6 +425,39 @@ mod tests {
         let first = series("Blue Sea", 1, &[("Volume 1", 1)]);
         let second = series("blue sea!", 2, &[("Volume 2", 2)]);
         assert!(missing(vec![first, second]).is_empty());
+    }
+
+    #[test]
+    fn what_is_ignored_stays_away_until_more_is_missing() {
+        let with = |labels: &[&str]| {
+            let books: Vec<_> = (1..).zip(labels).map(|(n, l)| (*l, n)).collect();
+            let mut library = library(vec![series("A", 1, &books)]);
+            library.findings = look(&library);
+            library
+        };
+        let shown = |library: &Library, hidden: &BTreeSet<String>, ignored| {
+            let found = library.findings.only(hidden, ignored);
+            let texts = found.gaps.iter().map(|g| ranges(&g.missing));
+            texts.collect::<Vec<_>>()
+        };
+        let mut hidden = BTreeSet::new();
+        let mut first = with(&["Volume 1", "Volume 3", "Volume 6"]);
+        mark(&mut first, &hidden);
+        assert!(first.series[0].gaps);
+        first.findings.only(&hidden, false).gaps[0].ignore(&mut hidden);
+        mark(&mut first, &hidden);
+        assert!(!first.series[0].gaps);
+        assert!(shown(&first, &hidden, false).is_empty());
+        assert_eq!(shown(&first, &hidden, true), ["2, 4, 5"]);
+
+        // One was found, and another one went missing.
+        let later = with(&["Volume 1", "Volume 2", "Volume 3", "Volume 6", "Volume 8"]);
+        assert_eq!(shown(&later, &hidden, false), ["7"]);
+        later.findings.only(&hidden, false).gaps[0].ignore(&mut hidden);
+        assert!(shown(&later, &hidden, false).is_empty());
+        later.findings.gaps[0].show_again(&mut hidden);
+        assert!(hidden.is_empty());
+        assert_eq!(shown(&later, &hidden, false), ["4, 5, 7"]);
     }
 
     #[test]

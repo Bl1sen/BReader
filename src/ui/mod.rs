@@ -301,7 +301,10 @@ impl App {
     /// Shows a change at once, without waiting for the librarian.
     fn reload(&mut self) {
         match Library::load(&self.store) {
-            Ok(library) => self.library = library,
+            Ok(library) => {
+                self.library = library;
+                crate::finder::mark(&mut self.library, &self.settings.hidden);
+            }
             Err(error) => self.say(
                 ViewportId::ROOT,
                 format!("Your library could not be read: {error:#}"),
@@ -420,6 +423,7 @@ impl App {
         match self.librarian.news() {
             Some(Ok(news)) => {
                 self.library = news.library;
+                crate::finder::mark(&mut self.library, &self.settings.hidden);
                 self.busy = news.busy;
                 self.send_scout();
                 for pane in &mut self.panes {
@@ -673,6 +677,9 @@ impl App {
             );
         }
         let changed = self.settings.look_up != self.saved_settings.look_up;
+        if self.settings.hidden != self.saved_settings.hidden {
+            crate::finder::mark(&mut self.library, &self.settings.hidden);
+        }
         self.saved_settings = self.settings.clone();
         if changed {
             self.send_scout();
