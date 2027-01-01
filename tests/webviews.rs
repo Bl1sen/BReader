@@ -706,3 +706,75 @@ fn a_listener_gets_messages() {
     assert_eq!(message["origin"], format!("http://127.0.0.1:{}", site.port));
     assert_eq!(message["main"], true);
 }
+
+#[test]
+fn cookies_from_the_runner_reach_the_site() {
+    let site = Site::new();
+    site.page("/c", html("c"));
+    let mut browser = Browser::start();
+    browser.send(json!({"wv": "create", "view": 1, "width": 800, "height": 600}));
+    let load = json!({"wv": "load", "view": 1, "url": site.url("/c"), "headers": {}, "cookies": "a=1; b=2"});
+    browser.send(load);
+    browser.wait(|e| is(e, "pageFinished", 1), 30);
+    let cookies = site
+        .was_asked("/c")
+        .unwrap()
+        .headers
+        .get("cookie")
+        .cloned()
+        .unwrap_or_default();
+    let cookies: Vec<&str> = cookies.split("; ").collect();
+    assert!(
+        cookies.contains(&"a=1") && cookies.contains(&"b=2"),
+        "{cookies:?}"
+    );
+}
+
+#[test]
+fn cookies_from_the_site_reach_the_runner() {
+    let site = Site::new();
+    let mut page = html("set");
+    page.head.push("Set-Cookie: k=v; Path=/; HttpOnly".into());
+    site.page("/set", page);
+    let mut browser = Browser::start();
+    browser.open(1, &site.url("/set"));
+    let told = browser.wait(|e| is(e, "cookies", 1), 20);
+    assert_eq!(told["url"], site.url("/set"));
+    let line = told["cookies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|c| c.as_str().filter(|c| c.starts_with("k=v")));
+    let line = line.unwrap_or_else(|| panic!("no k=v in {told}"));
+    assert!(
+        line.starts_with("k=v; Path=/") && line.contains("HttpOnly"),
+        "{line}"
+    );
+    browser.eval(1, "document.cookie = 'late=1; path=/'");
+    browser.send(json!({"wv": "destroy", "view": 1}));
+    let last = browser.wait(|e| is(e, "cookies", 1), 20);
+    let lines = last["cookies"].as_array().unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|c| c.as_str().unwrap().starts_with("late=1")),
+        "{last}"
+    );
+}
+
+#[test]
+fn a_tap_reaches_the_page() {
+    let site = Site::new();
+    site.page(
+        "/t",
+        html(
+            "<body style='margin:0;height:100vh'>\
+              <script>document.onclick = e => window.tap = [e.clientX, e.clientY]</script>",
+        ),
+    );
+    let mut browser = Browser::start();
+    browser.open(1, &site.url("/t"));
+    browser.send(json!({"wv": "touch", "view": 1, "action": 0, "x": 40, "y": 50}));
+    browser.send(json!({"wv": "touch", "view": 1, "action": 1, "x": 40, "y": 50}));
+    browser.eval_until(1, "window.tap", "[40,50]", 10);
+}

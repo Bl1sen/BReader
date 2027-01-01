@@ -11,11 +11,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use webview2_com::{
-    CallDevToolsProtocolMethodCompletedHandler,
     Microsoft::Web::WebView2::Win32::{ICoreWebView2, ICoreWebView2Settings2},
     take_pwstr,
 };
-use windows_core::{HSTRING, Interface, PWSTR};
+use windows_core::{Interface, PWSTR};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
@@ -149,22 +148,7 @@ impl Open {
         with: &Value,
         done: impl FnOnce(Result<Value>) + 'static,
     ) -> Result<()> {
-        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
-            move |result: windows_core::Result<()>, answer: String| {
-                let answer = result
-                    .map_err(anyhow::Error::from)
-                    .and_then(|()| Ok(serde_json::from_str(&answer)?));
-                done(answer);
-                Ok(())
-            },
-        ));
-        let (what, with) = (HSTRING::from(what), HSTRING::from(with.to_string()));
-        // SAFETY: Both texts live until the call returns, and the browser copies them.
-        unsafe {
-            self.page
-                .CallDevToolsProtocolMethod(&what, &with, &handler)?;
-        }
-        Ok(())
+        super::devtools::ask(&self.page, what, with, done)
     }
 }
 

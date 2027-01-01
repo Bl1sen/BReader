@@ -8,9 +8,11 @@ mod view;
 
 use serde_json::{Value, json};
 use std::{
+    cell::Cell,
     collections::HashMap,
     io::{BufRead, Write},
     path::PathBuf,
+    rc::Rc,
     time::{Duration, Instant},
 };
 use view::View;
@@ -21,6 +23,9 @@ use winit::{
     window::WindowId,
 };
 use wry::WebContext;
+
+/// How long a destroyed view waits for its cookies.
+const DYING: Duration = Duration::from_secs(5);
 
 /// What comes to the browser's thread.
 enum Msg {
@@ -61,6 +66,7 @@ pub(super) fn run(folder: PathBuf) {
     });
     let mut browser = Browser {
         views: HashMap::new(),
+        dying: Vec::new(),
         windows: HashMap::new(),
         context: WebContext::new(Some(folder)),
         missing: wry::webview_version().is_err(),
@@ -76,6 +82,8 @@ pub(super) fn run(folder: PathBuf) {
 struct Browser {
     // Go before the context they were made in.
     views: HashMap<i64, View>,
+    /// Destroyed views, kept until the runner has their last cookies.
+    dying: Vec<(View, Rc<Cell<bool>>, Instant)>,
     windows: HashMap<WindowId, i64>,
     context: WebContext,
     /// This PC has no WebView2.
@@ -93,6 +101,8 @@ impl Browser {
         if op == "destroy" {
             if let Some(view) = self.views.remove(&id) {
                 self.windows.remove(&view.window());
+                let (view, done) = view.close();
+                self.dying.push((view, done, Instant::now()));
             }
             return;
         }
@@ -134,6 +144,7 @@ impl ApplicationHandler<Msg> for Browser {
             Msg::Line(line) => self.line(line, events),
             Msg::End => {
                 self.views.clear();
+                self.dying.clear();
                 events.exit();
             }
         }
@@ -146,6 +157,12 @@ impl ApplicationHandler<Msg> for Browser {
             .views
             .values()
             .fold(false, |any, view| view.expire(now) || any);
+        // A view whose cookies never come goes after a while all the same.
+        let dying = |(_, done, since): &(View, Rc<Cell<bool>>, Instant)| {
+            !done.get() && now.duration_since(*since) < DYING
+        };
+        self.dying.retain(dying);
+        let waiting = waiting || !self.dying.is_empty();
         events.set_control_flow(match waiting {
             true => ControlFlow::WaitUntil(now + Duration::from_millis(500)),
             false => ControlFlow::Wait,

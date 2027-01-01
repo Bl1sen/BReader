@@ -5,6 +5,8 @@ mod bridge;
 pub mod browser;
 pub mod catalogue;
 mod chapter;
+#[cfg(windows)]
+mod devtools;
 mod names;
 pub mod runner;
 pub mod shop;

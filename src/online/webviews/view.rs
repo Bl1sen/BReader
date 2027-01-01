@@ -4,19 +4,29 @@ use super::{
     requests::{self, Requests, Shared},
     scripts, send,
 };
-use crate::online::{browser::host, window::BROWSER_ARGS};
+use crate::online::{
+    browser::{Cookie, host},
+    devtools,
+    window::BROWSER_ARGS,
+};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
-use std::time::Instant;
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
-        ICoreWebView2, ICoreWebView2Settings2,
+        ICoreWebView2, ICoreWebView2_2, ICoreWebView2Environment, ICoreWebView2Environment2,
+        ICoreWebView2Settings2,
     },
     NavigationCompletedEventHandler, NavigationStartingEventHandler, ProcessFailedEventHandler,
     take_pwstr,
 };
+use windows::Win32::System::Com::IStream;
 use windows_core::{HSTRING, Interface, PWSTR};
 use winit::{
     dpi::LogicalSize,
@@ -27,7 +37,6 @@ use winit::{
 use wry::{
     NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
     WebViewExtWindows,
-    http::{HeaderMap, HeaderName, HeaderValue},
 };
 
 pub struct View {
@@ -112,18 +121,30 @@ impl View {
                 }
             }
             "load" => {
-                let mut headers = HeaderMap::new();
-                for (name, value) in line["headers"].as_object().into_iter().flatten() {
-                    let name = HeaderName::from_bytes(name.as_bytes());
-                    let value = HeaderValue::from_str(value.as_str().unwrap_or_default());
-                    if let (Ok(name), Ok(value)) = (name, value) {
-                        headers.insert(name, value);
-                    }
-                }
-                match headers.is_empty() {
-                    true => self.webview.load_url(text("url"))?,
-                    false => self.webview.load_url_with_headers(text("url"), headers)?,
-                }
+                let headers: String = line["headers"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(name, value)| {
+                        format!("{name}: {}\r\n", value.as_str().unwrap_or_default())
+                    })
+                    .collect();
+                self.load(text("url"), headers, text("cookies"))?
+            }
+            "touch" => {
+                let (x, y) = (
+                    line["x"].as_f64().unwrap_or(0.0),
+                    line["y"].as_f64().unwrap_or(0.0),
+                );
+                let (kind, points) = match line["action"].as_i64() {
+                    Some(0) => ("touchStart", json!([{"x": x, "y": y}])),
+                    Some(1) => ("touchEnd", json!([])),
+                    Some(2) => ("touchMove", json!([{"x": x, "y": y}])),
+                    Some(3) => ("touchCancel", json!([])),
+                    _ => return Ok(()),
+                };
+                let touch = json!({"type": kind, "touchPoints": points});
+                devtools::ask(&self.page, "Input.dispatchTouchEvent", &touch, |_| {})?
             }
             "loadHtml" => match text("baseUrl") {
                 "" | "about:blank" => self.webview.load_html(text("html"))?,
@@ -176,6 +197,43 @@ impl View {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Goes to `url`, after giving the site the runner's `cookies` for it, as `a=1; b=2`.
+    fn load(&self, url: &str, headers: String, cookies: &str) -> Result<()> {
+        let (page, env, to) = (
+            self.page.clone(),
+            self.requests.borrow().env(),
+            url.to_owned(),
+        );
+        let go = move || {
+            // SAFETY: Called on this thread, directly or by the browser's answer.
+            if let Err(error) = unsafe { navigate(&page, &env, &to, &headers) } {
+                eprintln!("The page could not be opened: {error:#}");
+            }
+        };
+        let given: Vec<Value> = cookies
+            .split(';')
+            .filter_map(|pair| {
+                let (name, value) = pair.trim().split_once('=')?;
+                (!name.is_empty()).then(|| json!({"name": name, "value": value, "url": url}))
+            })
+            .collect();
+        if given.is_empty() {
+            go();
+            return Ok(());
+        }
+        let with = json!({"cookies": given});
+        devtools::ask(&self.page, "Network.setCookies", &with, move |_| go())
+    }
+
+    /// Ends the view once the runner has its last cookies, which `done` says.
+    pub fn close(self) -> (Self, Rc<Cell<bool>>) {
+        let done = Rc::new(Cell::new(false));
+        let url = self.webview.url().unwrap_or_default();
+        let told = done.clone();
+        report_cookies(self.id, &self.page, url, move || told.set(true));
+        (self, done)
     }
 
     /// A script for the start of every document from the next one on, as on Android.
@@ -250,6 +308,7 @@ unsafe fn listen(id: i64, page: &ICoreWebView2, requests: &Shared) -> Result<()>
                     page.Source(&mut uri)?;
                     let url = take_pwstr(uri);
                     send(json!({"wvEvent": "pageFinished", "view": id, "url": url}));
+                    report_cookies(id, &page, url, || {});
                 }
                 Ok(())
             })),
@@ -270,6 +329,62 @@ unsafe fn listen(id: i64, page: &ICoreWebView2, requests: &Shared) -> Result<()>
         .context("The page's crashes cannot be heard")?;
     }
     Ok(())
+}
+
+/// Goes to `url`, with `headers` as `Name: value` lines.
+///
+/// # Safety
+/// `page` and `env` must belong to this thread.
+unsafe fn navigate(
+    page: &ICoreWebView2,
+    env: &ICoreWebView2Environment,
+    url: &str,
+    headers: &str,
+) -> Result<()> {
+    // SAFETY: As the caller promised. The browser copies the texts.
+    unsafe {
+        if headers.is_empty() {
+            page.Navigate(&HSTRING::from(url))?;
+            return Ok(());
+        }
+        let request = env
+            .cast::<ICoreWebView2Environment2>()?
+            .CreateWebResourceRequest(
+                &HSTRING::from(url),
+                &HSTRING::from("GET"),
+                None::<&IStream>,
+                &HSTRING::from(headers),
+            )?;
+        page.cast::<ICoreWebView2_2>()?
+            .NavigateWithWebResourceRequest(&request)?;
+    }
+    Ok(())
+}
+
+/// Tells the runner the cookies that the browser has for `url`, so that the extension's own
+/// requests have them too, as on Android. Then calls `done`.
+fn report_cookies(id: i64, page: &ICoreWebView2, url: String, done: impl FnOnce() + 'static) {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        done();
+        return;
+    }
+    let with = json!({"urls": [url]});
+    let asked = devtools::ask(page, "Network.getCookies", &with, move |answer| {
+        let cookies = answer
+            .and_then(|mut a| Ok(serde_json::from_value::<Vec<Cookie>>(a["cookies"].take())?));
+        if let Ok(cookies) = cookies {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs_f64();
+            let lines: Vec<String> = cookies.iter().map(|c| c.line(now)).collect();
+            send(json!({"wvEvent": "cookies", "view": id, "url": url, "cookies": lines}));
+        }
+        done();
+    });
+    if let Err(error) = asked {
+        eprintln!("The cookies of web view {id} could not be read: {error:#}");
+    }
 }
 
 /// A message that the page posted, through the scripts put into it.
