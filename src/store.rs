@@ -169,6 +169,8 @@ pub struct Settings {
     pub badge_unread: bool,
     /// How many chapters are downloaded, on covers.
     pub badge_downloads: bool,
+    /// An online series shows each chapter number once, though several translated it.
+    pub one_each: bool,
     /// Points from the left to the right of a cover in the library.
     pub cover_size: f32,
     pub sort: Sort,
@@ -226,6 +228,7 @@ impl Default for Settings {
             follow: true,
             badge_unread: true,
             badge_downloads: true,
+            one_each: true,
             cover_size: 180.0,
             sort: Sort::LastRead,
             language: "en".into(),

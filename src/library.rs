@@ -60,6 +60,8 @@ pub struct Series {
     pub search: String,
     /// Whose translations are shown. All of them if it is empty.
     pub chosen: BTreeSet<String>,
+    /// Each chapter number is shown once, though several translated it.
+    pub one_each: bool,
     /// Volumes or chapters are missing.
     pub gaps: bool,
     /// What a search looks through.
@@ -173,6 +175,29 @@ pub fn time_left(pages: usize, pace: Option<f64>) -> Option<String> {
     })
 }
 
+/// Which chapters of a series are shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Only {
+    #[default]
+    All,
+    Unread,
+    Downloaded,
+    Bookmarked,
+}
+
+impl Only {
+    pub const ALL: [Self; 4] = [Self::All, Self::Unread, Self::Downloaded, Self::Bookmarked];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::All => "All chapters",
+            Self::Unread => "Unread",
+            Self::Downloaded => "Downloaded",
+            Self::Bookmarked => "Bookmarked",
+        }
+    }
+}
+
 pub fn is_finished(volume: &Volume) -> bool {
     volume.progress.as_ref().is_some_and(|p| p.finished)
 }
@@ -206,6 +231,7 @@ impl Series {
             note: String::new(),
             search: String::new(),
             chosen: BTreeSet::new(),
+            one_each: false,
             gaps: false,
             words: Words::default(),
         }
@@ -250,13 +276,30 @@ impl Series {
         all
     }
 
-    /// Volumes by chosen translators, with their places.
+    /// Volumes by chosen translators, with their places, each number once if so chosen: the one
+    /// begun, or else the first.
     fn seen(&self) -> impl Iterator<Item = (usize, &Volume)> + Clone {
         let chosen = |v: &Volume| self.chosen.contains(&v.translator);
         // A translator who has nothing here any more must not hide everything.
         let all = self.chosen.is_empty() || !self.volumes.iter().any(chosen);
-        let volumes = self.volumes.iter().enumerate();
-        volumes.filter(move |(_, v)| all || chosen(v))
+        let mut places: Vec<usize> = (0..self.volumes.len())
+            .filter(|&at| all || chosen(&self.volumes[at]))
+            .collect();
+        if self.one_each {
+            let number = |at: usize| crate::shelf::chapter_number(&self.volumes[at].label);
+            let mut kept: HashMap<u64, usize> = HashMap::new();
+            for &at in &places {
+                if let Some(n) = number(at) {
+                    let first = *kept.entry(n.to_bits()).or_insert(at);
+                    let begun = |at: usize| self.volumes[at].progress.is_some();
+                    if begun(at) && !begun(first) {
+                        kept.insert(n.to_bits(), at);
+                    }
+                }
+            }
+            places.retain(|&at| number(at).is_none_or(|n| kept[&n.to_bits()] == at));
+        }
+        places.into_iter().map(|at| (at, &self.volumes[at]))
     }
 
     /// Places of the volumes by chosen translators.
@@ -449,9 +492,11 @@ impl Library {
             }
         }
         series.sort_by(|a, b| natural(&a.title, &b.title).then_with(|| a.key.cmp(&b.key)));
-        let mut translators = store.settings().unwrap_or_default().translators;
+        let settings = store.settings().unwrap_or_default();
+        let mut translators = settings.translators;
         for one in &mut series {
             one.chosen = translators.remove(&one.key).unwrap_or_default();
+            one.one_each = settings.one_each && one.folder == ONLINE;
         }
         let same = Same {
             online: Arc::new(online),
@@ -610,6 +655,21 @@ impl Library {
     }
 
     /// How many chapters of a series are downloaded.
+    /// Places of the volumes shown of `series`, with only those that `only` lets through.
+    pub fn only(&self, series: &Series, only: Only) -> Vec<usize> {
+        let keep = |v: &Volume| match only {
+            Only::All => true,
+            Only::Unread => !is_finished(v),
+            Only::Downloaded => self.downloads.contains_key(&v.id),
+            Only::Bookmarked => self.bookmarks.contains_key(&v.id.to_lowercase()),
+        };
+        series
+            .seen()
+            .filter(|(_, v)| keep(v))
+            .map(|(at, _)| at)
+            .collect()
+    }
+
     pub fn downloaded(&self, series: &Series) -> usize {
         let there = |v: &&Volume| self.downloads.contains_key(&v.id);
         series.volumes.iter().filter(there).count()
@@ -953,6 +1013,56 @@ mod tests {
         assert_eq!(time_left(2, Some(10.0)).as_deref(), Some("under a minute"));
         assert_eq!(time_left(0, Some(10.0)), None);
         assert_eq!(time_left(50, None), None);
+    }
+
+    #[test]
+    fn one_chapter_per_number_keeps_the_one_begun() {
+        let chapter = |id: &str, label: &str, by: &str, begun: bool| Volume {
+            label: label.into(),
+            translator: by.into(),
+            ..volume(id, 0, begun.then_some(false))
+        };
+        let mut one = Series::new(
+            "s".into(),
+            "s".into(),
+            1,
+            vec![
+                chapter("a1", "Chapter 1", "A", false),
+                chapter("b1", "Chapter 1", "B", true),
+                chapter("a2", "Chapter 2", "A", false),
+                chapter("b2", "Chapter 2", "B", false),
+                chapter("x", "Extra", "B", false),
+            ],
+        );
+        assert_eq!(one.shown(), [0, 1, 2, 3, 4]);
+        one.one_each = true;
+        assert_eq!(one.shown(), [1, 2, 4]);
+        assert_eq!(one.unread(), 3);
+        // Chosen translators come first.
+        one.chosen = ["B".to_owned()].into();
+        assert_eq!(one.shown(), [1, 3, 4]);
+    }
+
+    #[test]
+    fn chapters_are_filtered() {
+        let store = Store::in_memory();
+        let mut library = Library::load(&store).unwrap();
+        let one = Series::new(
+            "s".into(),
+            "s".into(),
+            1,
+            vec![
+                volume("a", 1, Some(true)),
+                volume("b", 1, Some(false)),
+                volume("c", 0, None),
+            ],
+        );
+        library.downloads = Arc::new(HashMap::from([("c".to_owned(), PathBuf::from("c.cbz"))]));
+        library.bookmarks = Arc::new(HashMap::from([("b".to_owned(), String::new())]));
+        assert_eq!(library.only(&one, Only::All), [0, 1, 2]);
+        assert_eq!(library.only(&one, Only::Unread), [1, 2]);
+        assert_eq!(library.only(&one, Only::Downloaded), [2]);
+        assert_eq!(library.only(&one, Only::Bookmarked), [1]);
     }
 
     #[test]

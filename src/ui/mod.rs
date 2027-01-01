@@ -871,6 +871,11 @@ impl App {
                 }
                 self.reload();
             }
+            Wish::OneEach(on) => {
+                self.settings.one_each = on;
+                self.save_settings();
+                self.reload();
+            }
             Wish::Translators(series, chosen) => {
                 if chosen.is_empty() {
                     self.settings.translators.remove(&series);

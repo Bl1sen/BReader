@@ -3423,6 +3423,78 @@ fn a_chapter_is_bookmarked_with_a_note() {
     assert_eq!(said(&window), None);
 }
 
+/// Chapters of a series can be filtered, and each number shown once.
+#[test]
+fn chapters_are_filtered_and_shown_once_each() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let database = folder.path().join("reader.db");
+    {
+        let mut store = Store::open(&database).unwrap();
+        let chapter = |url: &str, name: &str, n: f64, by: &str| {
+            serde_json::from_value(serde_json::json!(
+                {"url": url, "name": name, "chapterNumber": n, "scanlator": by}
+            ))
+            .unwrap()
+        };
+        let series = breader::online::Series {
+            source: "9".into(),
+            site: "Gone Site".into(),
+            manga: breader::online::Manga(
+                serde_json::json!({"url": "/m/1", "title": "Twice Told"}),
+            ),
+            chapters: vec![
+                chapter("/a/2", "Chapter 2", 2.0, "A"),
+                chapter("/b/1", "Chapter 1", 1.0, "B"),
+                chapter("/a/1", "Chapter 1", 1.0, "A"),
+            ],
+        };
+        store.save_online(&series).unwrap();
+    }
+    let mut window = window(folder.path(), None, SIZE);
+    window.run_steps(3);
+    until(&mut window, "the series", |w| {
+        w.query_by_role_and_label(Role::Button, "Twice Told")
+            .is_some()
+    });
+    window
+        .get_by_role_and_label(Role::Button, "Twice Told")
+        .click();
+    window.run_steps(6);
+    let shows = |window: &mut Harness<'_, App>, words: &str| {
+        until(window, words, |w| w.query_by_label(words).is_some());
+    };
+    shows(&mut window, "2 of 3 chapters");
+    window
+        .get_by_role_and_label(Role::Button, "All translators")
+        .click();
+    window.run_steps(4);
+    window.get_by_label("One chapter per number").click();
+    window.run_steps(4);
+    window.key_press(Key::Escape);
+    window.run_steps(4);
+    shows(&mut window, "3 chapters");
+
+    window
+        .get_by_role_and_label(Role::Button, "All chapters")
+        .click();
+    window.run_steps(4);
+    window.get_by_label("Downloaded").click();
+    window.run_steps(4);
+    shows(&mut window, "0 of 3 chapters");
+    picture(&mut window, "chapter filter");
+    // Another series starts with all of them again.
+    window
+        .get_by_role_and_label(Role::Button, "Library")
+        .click();
+    window.run_steps(4);
+    window
+        .get_by_role_and_label(Role::Button, "Twice Told")
+        .click();
+    window.run_steps(6);
+    shows(&mut window, "3 chapters");
+}
+
 /// Selects everything.
 fn select_all(window: &mut Harness<'_, App>) {
     window.key_press_modifiers(Modifiers::COMMAND, Key::A);

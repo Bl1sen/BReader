@@ -18,7 +18,7 @@ use super::{
 use crate::{
     covers::RATIO,
     downloads,
-    library::{Library, ONLINE, Series, State, is_finished, pages_left, share, time_left},
+    library::{Library, ONLINE, Only, Series, State, is_finished, pages_left, share, time_left},
     online::Online,
     search::{self, Query},
     store::{Category, Settings, Sort, Stars, Stats, Status, Volume},
@@ -101,6 +101,8 @@ pub struct Page {
     span: Span,
     /// The page with what is missing or there twice is open.
     finder: bool,
+    /// Which chapters of the open series are shown.
+    only: Only,
     /// The page with what is being downloaded is open.
     downloading: bool,
     /// What is still to be downloaded, and what failed.
@@ -293,6 +295,7 @@ impl Page {
             stats: None,
             span: Span::default(),
             finder: false,
+            only: Only::All,
             history: None,
             downloading: false,
             downloads: Vec::new(),
@@ -509,6 +512,7 @@ impl Page {
     fn enter(&mut self, series: &Series) {
         self.home();
         self.books.clear();
+        self.only = Only::All;
         self.details = details::Shown::default();
         self.series = Some((series.folder, series.key.clone()));
     }
@@ -1222,7 +1226,7 @@ impl Page {
         let head = big / RATIO;
         let below = top + head + 20.0;
         let before = below + self.details.height + 20.0 + 36.0;
-        let shown = series.shown();
+        let shown = library.only(series, self.only);
         let count = shown.len();
         let several = series.translators().len() > 1;
         let grid = Grid::new(width, settings.cover_size, count);
@@ -1298,9 +1302,14 @@ impl Page {
                         .max_rect(line)
                         .layout(Layout::right_to_left(Align::Center)),
                 );
-                if let Some(chosen) = chapters::translators(&mut line, series) {
+                let mut once = None;
+                if let Some(chosen) = chapters::translators(&mut line, series, &mut once) {
                     *wish = Wish::ask(pane::Wish::Translators(series.key.clone(), chosen));
                 }
+                if let Some(on) = once {
+                    *wish = Wish::ask(pane::Wish::OneEach(on));
+                }
+                only_menu(&mut line, &mut self.only);
                 for place in grid.visible(view, before) {
                     let volume = &series.volumes[shown[place]];
                     let card = Card {
@@ -1538,11 +1547,7 @@ pub fn card(
     if downloaded > 0 {
         told.push(format!("{downloaded} downloaded"));
     }
-    match card.bookmark {
-        Some("") => told.push("Bookmarked".to_owned()),
-        Some(note) => told.push(format!("Bookmarked: {note}")),
-        None => {}
-    }
+    told.extend(bookmark_words(card.bookmark));
     if !told.is_empty() {
         let told = told.join(", ");
         ui.ctx()
@@ -1632,8 +1637,29 @@ pub fn card(
     }
 }
 
+/// What a bookmark with its note says to a screen reader.
+pub fn bookmark_words(bookmark: Option<&str>) -> Option<String> {
+    match bookmark? {
+        "" => Some("Bookmarked".to_owned()),
+        note => Some(format!("Bookmarked: {note}")),
+    }
+}
+
+/// The button that chooses which chapters of a series are shown.
+pub fn only_menu(ui: &mut Ui, only: &mut Only) {
+    let button = theme::button(ui, Some(icons::FILTER), only.name(), false)
+        .on_hover_text("Choose which chapters are shown");
+    egui::Popup::menu(&button).show(|ui| {
+        for one in Only::ALL {
+            if ui.radio(*only == one, one.name()).clicked() {
+                *only = one;
+            }
+        }
+    });
+}
+
 /// The sign of a bookmark, hanging from `top`, the middle of its upper end.
-fn ribbon(ui: &Ui, top: Pos2, fill: Color32) {
+pub fn ribbon(ui: &Ui, top: Pos2, fill: Color32) {
     let (w, h) = (14.0, 24.0);
     let points = vec![
         top + vec2(-w / 2.0, 0.0),
@@ -1647,7 +1673,7 @@ fn ribbon(ui: &Ui, top: Pos2, fill: Color32) {
 }
 
 /// What a right-click on a book offers for its bookmark.
-fn bookmark_menu(ui: &mut Ui, id: &str, note: Option<&str>, wish: &mut Wish) {
+pub fn bookmark_menu(ui: &mut Ui, id: &str, note: Option<&str>, wish: &mut Wish) {
     let Some(note) = note else {
         if ui.button("Bookmark").clicked() {
             *wish = Wish::ask(pane::Wish::Bookmark(id.to_owned(), Some(String::new())));
@@ -1836,6 +1862,14 @@ pub fn heading(ui: &Ui, at: Pos2, words: &str) {
         theme::TEXT,
         ui.max_rect().width(),
     );
+    let rect = Rect::from_min_size(at, words.size());
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(("heading", at.y as i32)),
+        Sense::hover(),
+    );
+    let text = words.text().to_owned();
+    response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, &text));
     ui.painter().galley(at, words, theme::TEXT);
 }
 

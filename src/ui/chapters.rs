@@ -21,8 +21,13 @@ pub type Loading = HashMap<String, (String, State)>;
 const SOME: usize = 5;
 
 /// Lets the user choose whose translations are shown, if there are several. Returns the choice
-/// when it changes. An empty one shows all.
-pub fn translators(ui: &mut Ui, series: &Series) -> Option<BTreeSet<String>> {
+/// when it changes. An empty one shows all. `one_each` becomes whether an online series is to show
+/// each number once, when that changes.
+pub fn translators(
+    ui: &mut Ui,
+    series: &Series,
+    one_each: &mut Option<bool>,
+) -> Option<BTreeSet<String>> {
     let all = series.translators();
     if all.len() < 2 {
         return None;
@@ -44,6 +49,13 @@ pub fn translators(ui: &mut Ui, series: &Series) -> Option<BTreeSet<String>> {
     Popup::menu(&button)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
+            if series.folder == crate::library::ONLINE {
+                let mut once = series.one_each;
+                if ui.checkbox(&mut once, "One chapter per number").changed() {
+                    *one_each = Some(once);
+                }
+                ui.separator();
+            }
             if ui.radio(on.is_empty(), "All translators").clicked() {
                 on.clear();
             }

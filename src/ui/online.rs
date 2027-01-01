@@ -142,6 +142,8 @@ struct Opened {
     marks: Marks,
     /// The user asked what is new, and is told.
     asked: bool,
+    /// Which chapters are shown.
+    only: crate::library::Only,
 }
 
 /// What can be done with several chapters.
@@ -265,6 +267,7 @@ impl Opened {
             problem: None,
             task: None,
             asked: false,
+            only: crate::library::Only::All,
             marks: Marks::default(),
         };
         opened.load(Reason::Opened, online, ctx);
@@ -1025,7 +1028,9 @@ impl Page {
             crate::library::Series::new(id.clone(), title, crate::library::ONLINE, volumes);
         let chosen = around.settings.translators.get(&id);
         as_library.chosen = chosen.cloned().unwrap_or_default();
-        let (volumes, shown) = (&as_library.volumes, as_library.shown());
+        as_library.one_each = around.settings.one_each;
+        let shown = around.library.only(&as_library, opened.only);
+        let volumes = &as_library.volumes;
         // The newest one first, as on the site.
         let names: Vec<&str> = shown.iter().rev().map(|&at| &volumes[at].id[..]).collect();
         let marks = &mut opened.marks;
@@ -1179,9 +1184,14 @@ impl Page {
                 if !volumes.is_empty() {
                     let (line, all) = (&mut line, &series.chapters);
                     wanted = chapters::several(line, &as_library, all, around.library, loading);
-                    if let Some(chosen) = chapters::translators(line, &as_library) {
+                    library::only_menu(line, &mut opened.only);
+                    let mut once = None;
+                    if let Some(chosen) = chapters::translators(line, &as_library, &mut once) {
                         let wish = pane::Wish::Translators(id.clone(), chosen);
                         *around.wish = library::Wish::ask(wish);
+                    }
+                    if let Some(on) = once {
+                        *around.wish = library::Wish::ask(pane::Wish::OneEach(on));
                     }
                 }
                 let first = below + 54.0 - origin.y;
@@ -1197,7 +1207,9 @@ impl Page {
                         origin + vec2(0.0, first + line as f32 * step),
                         vec2(width, ROW),
                     );
-                    let response = chapter_row(ui, rect, volume, chapter.group(), loading);
+                    let note = around.library.bookmarks.get(&volume.id.to_lowercase());
+                    let note = note.map(String::as_str);
+                    let response = chapter_row(ui, rect, volume, chapter.group(), note, loading);
                     let on = marks.has(&volume.id);
                     if on {
                         select::outline(ui, rect, 14);
@@ -1244,6 +1256,8 @@ impl Page {
                         if !on && ui.button("Select").clicked() {
                             marks.add(&volume.id);
                         }
+                        ui.separator();
+                        library::bookmark_menu(ui, &volume.id, note, around.wish);
                     });
                 }
             });
@@ -1592,10 +1606,15 @@ fn chapter_row(
     rect: Rect,
     volume: &Volume,
     group: &str,
+    bookmark: Option<&str>,
     loading: &Loading,
 ) -> egui::Response {
     let response = ui.interact(rect, ui.scope_id().with(&volume.id), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &volume.label));
+    if let Some(told) = library::bookmark_words(bookmark) {
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_description(told));
+    }
     if response.gained_focus() {
         ui.scroll_to_rect(rect.expand2(vec2(0.0, WORDS + 30.0)), None);
     }
@@ -1635,7 +1654,17 @@ fn chapter_row(
         );
         progress(ui, line, share, theme::accent(ui.ctx()));
     }
-    response
+    if bookmark.is_some() {
+        library::ribbon(
+            ui,
+            pos2(rect.right() - 60.0, rect.top()),
+            theme::accent(ui.ctx()),
+        );
+    }
+    match bookmark {
+        Some(note) if !note.is_empty() => response.on_hover_text(note),
+        _ => response,
+    }
 }
 
 #[cfg(test)]
