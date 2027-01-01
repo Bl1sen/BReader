@@ -23,6 +23,7 @@ It opens folders of pictures, CBZ, CBR, 7z, PDF and EPUB, and never changes your
 - **Details of each series:** authors, genres, a description and more, read from your files (ComicInfo.xml and EPUB) and looked up at [AniList](https://anilist.co). Only the titles of your series are sent, one every few seconds. "Look up details" in the settings turns it off. AniList's cover stands in where the first page is not one. Series from online sources use its cover too, and you can change back to the source's on their page.
 - **Search and categories:** `genre:comedy -is:finished year:1990-2005 author:"Some Name"`, with small typing mistakes forgiven. Any search can be saved as a category that fills itself, and a right-click puts a series into one by hand.
 - **Profiles**, each with its own manga and categories. Choose one at the top of the shelves. A right-click puts a series into one or several, and the settings do the same for whole folders. Your place in each book and your stats are shared.
+- **Several at once:** point at a cover and click the circle in its corner, or the circle beside a chapter, to select it. Then click others, or hold **Shift** for all in between. **Ctrl+A** selects everything shown and **Esc** nothing. The bar below marks them as read, puts series into categories or profiles, rates them, and downloads chapters or deletes their files.
 - **Your rating:** up to 5 stars for a series, in halves. 0 stars is a rating too, and not the same as no rating. Sort by it, or search with `stars:>3.5` and `is:unrated`.
 - **Missing and duplicates:** gaps in your volumes and chapters, and books that are there twice. A chapter split into parts, such as 3.1 and 3.2, counts as chapter 3. "Hide" puts an entry away at the end of the page, and "Ignore" removes it from the list for good. Your files are never deleted.
 - **Updates itself:** new versions are downloaded in the background and used from the next start. "Updates" in the settings turns this off.
@@ -93,6 +94,6 @@ Older versions kept everything in `%LOCALAPPDATA%\Manga Reader`. It moves when y
 | `src/home.rs` | The folder everything is saved in, and moving it |
 | `src/store.rs` | Settings, progress and what is in the library |
 | `src/update.rs` | Getting new versions, and putting them in place at the next start |
-| `src/ui` | The windows. `pane.rs` is one window with its tabs, `everywhere.rs` the search in many sources, `settings.rs` the settings page, `settings/find.rs` the search in it, `controls.rs` the shortcuts, and `pad.rs` the controller |
+| `src/ui` | The windows. `pane.rs` is one window with its tabs, `select.rs` selecting several things at once, `everywhere.rs` the search in many sources, `settings.rs` the settings page, `settings/find.rs` the search in it, `controls.rs` the shortcuts, and `pad.rs` the controller |
 
 RAR files are read with [UnRAR](https://www.rarlab.com/rar_add.htm), whose licence does not allow using its code to make a RAR-compatible archiver.

@@ -55,8 +55,8 @@ pub enum Wish {
     Mark(Vec<Volume>, bool),
     /// Puts an online series into the library, or stores what is new about it.
     Follow(Box<Series>),
-    /// Takes one out, by its id.
-    Unfollow(String),
+    /// Takes some out, by their ids.
+    Unfollow(Vec<String>),
     /// Downloads chapters of a series, which is put into the library for that.
     Download(Box<Series>, Vec<String>),
     /// Stops downloading these chapters, or deletes their files.
@@ -68,8 +68,8 @@ pub enum Wish {
     Stats,
     /// Stores details chosen for a series, by its key.
     Look(String, Box<Looked>),
-    /// Rates a series, by its key, or takes its rating away.
-    Rate(String, Option<Stars>),
+    /// Rates series, by their keys, or takes their rating away.
+    Rate(Vec<String>, Option<Stars>),
     /// Shows a file in its folder.
     Reveal(PathBuf),
     /// Brings a backup into the library.
@@ -216,6 +216,10 @@ impl Pane {
         }
         if asleep && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
             self.card.seek(&ctx);
+        }
+        if asleep && !ctx.text_edit_focused() {
+            // Nothing is selected on the page under the settings.
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A));
         }
         let mut actions = Vec::new();
         for action in self.pressed(&ctx, shown.settings, pads) {

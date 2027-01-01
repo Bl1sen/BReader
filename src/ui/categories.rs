@@ -10,7 +10,7 @@ use crate::{
     search::Query,
     store::{Category, Settings},
 };
-use eframe::egui::Ui;
+use eframe::egui::{Checkbox, Ui};
 use std::{cmp::Reverse, collections::HashMap};
 
 /// Genres offered, the most frequent first.
@@ -43,6 +43,30 @@ impl<'a> Filter<'a> {
     pub fn fits(&self, series: &Series) -> bool {
         self.category.picked.contains(&series.key) || self.by_rule(series)
     }
+}
+
+/// A box for each category, to put all of these series in or take them out. Returns whether a new
+/// category is wanted for them.
+pub fn boxes(ui: &mut Ui, categories: &mut [Category], series: &[&Series]) -> bool {
+    for category in categories {
+        let filter = Filter::new(category);
+        // What fits the rule is always in.
+        let by_rule = series.iter().filter(|s| filter.by_rule(s)).count();
+        let inside = series.iter().filter(|s| filter.fits(s)).count();
+        let mut on = inside == series.len();
+        let some = !on && inside > 0;
+        let line = Checkbox::new(&mut on, &category.name).indeterminate(some);
+        if ui.add_enabled(by_rule < series.len(), line).changed() {
+            for one in series {
+                if !on {
+                    category.picked.remove(&one.key);
+                } else if !Filter::new(category).by_rule(one) {
+                    category.picked.insert(one.key.clone());
+                }
+            }
+        }
+    }
+    ui.button("New category").clicked()
 }
 
 pub struct Edit {
@@ -103,10 +127,11 @@ impl Edit {
         }
     }
 
-    /// With a series in it already.
-    pub fn with(key: &str) -> Self {
+    /// With these series in it already.
+    pub fn with(series: &[&Series]) -> Self {
         let mut edit = Self::new("");
-        edit.category.picked.insert(key.to_owned());
+        let keys = series.iter().map(|s| s.key.clone());
+        edit.category.picked.extend(keys);
         edit
     }
 

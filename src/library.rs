@@ -830,7 +830,9 @@ mod tests {
             stamp: 1,
         }];
         store.save_found(1, &found).unwrap();
-        store.rate("/Manga/a", Some(Stars::of_halves(7))).unwrap();
+        store
+            .rate(&["/Manga/a"], Some(Stars::of_halves(7)))
+            .unwrap();
         // Gone for a while, such as on another drive.
         store.save_found(1, &[]).unwrap();
         store.save_found(1, &found).unwrap();

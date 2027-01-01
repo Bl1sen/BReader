@@ -18,6 +18,7 @@ mod pictures;
 mod profiles;
 mod reader;
 mod screens;
+mod select;
 mod settings;
 mod shortcuts;
 mod stars;
@@ -843,20 +844,9 @@ impl App {
                 }
                 self.reload();
             }
-            Wish::Unfollow(id) if self.settings.take_series(&id, crate::library::ONLINE) => {
-                self.say(
-                    window,
-                    "Removed from this profile. Another one still has it.",
-                );
-                self.reload();
-            }
-            Wish::Unfollow(id) => {
-                match self.store.remove_online(&id) {
-                    Ok(()) => self.say(window, "Removed from the library. Your place is kept."),
-                    Err(error) => {
-                        self.say(window, format!("It could not be removed: {error:#}"));
-                    }
-                }
+            Wish::Unfollow(ids) => {
+                let text = self.unfollow(&ids);
+                self.say(window, text);
                 self.reload();
             }
             Wish::Download(series, chapters) => self.download(&series, &chapters, window),
@@ -901,7 +891,7 @@ impl App {
                     Ok(()) => {
                         // Shown at once. A large library takes a moment to be read again.
                         for one in &mut self.library.series {
-                            if one.key == series {
+                            if series.contains(&one.key) {
                                 one.stars = stars;
                             }
                         }
@@ -952,6 +942,30 @@ impl App {
             self.settings.put_series(&id);
         }
         Ok(here)
+    }
+
+    /// Takes online series out of the open profile, and out of the library if no other one has
+    /// them. Returns what came of it.
+    fn unfollow(&mut self, ids: &[String]) -> String {
+        let mut kept = 0;
+        for id in ids {
+            if self.settings.take_series(id, crate::library::ONLINE) {
+                kept += 1;
+            } else if let Err(error) = self.store.remove_online(id) {
+                return format!("It could not be removed: {error:#}");
+            }
+        }
+        match (ids.len(), kept) {
+            (1, 0) => "Removed from the library. Your place is kept.".to_owned(),
+            (1, _) => "Removed from this profile. Another one still has it.".to_owned(),
+            (all, 0) => format!("{all} series were removed from the library. Your place is kept."),
+            (all, kept) if all == kept => {
+                format!("{all} series were removed from this profile. Others still have them.")
+            }
+            (all, kept) => {
+                format!("{all} series were removed. Other profiles still have {kept} of them.")
+            }
+        }
     }
 
     fn download(&mut self, series: &Series, chapters: &[String], window: ViewportId) {
