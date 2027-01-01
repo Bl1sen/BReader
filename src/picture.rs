@@ -139,15 +139,13 @@ impl Picture {
         let start = rows.start.saturating_sub(SPARE);
         let end = (rows.end + SPARE).min(height);
         let row = f64::from(area.height) / height as f64;
+        let top = f64::from(area.y) + start as f64 * row;
+        // Rounding can put the last row a hair below the page, which would be refused.
+        let high = ((end - start) as f64 * row).min(f64::from(self.height) - top);
         let from = fir::images::ImageRef::new(self.width, self.height, &self.bytes, kind)?;
         let mut to = fir::images::Image::new(width as u32, (end - start) as u32, kind);
         let options = fir::ResizeOptions::new()
-            .crop(
-                area.x.into(),
-                f64::from(area.y) + start as f64 * row,
-                area.width.into(),
-                (end - start) as f64 * row,
-            )
+            .crop(area.x.into(), top, area.width.into(), high)
             .use_alpha(false)
             .resize_alg(match scaling {
                 Scaling::Sharp => fir::ResizeAlg::Convolution(fir::FilterType::Lanczos3),
@@ -357,6 +355,34 @@ mod tests {
                 assert!(worst <= Some(2), "{size:?} {scaling:?}: {worst:?}");
             }
         }
+    }
+
+    #[test]
+    fn every_size_can_be_scaled() {
+        let mut failed = Vec::new();
+        for height in (900..1000).step_by(3).chain([1600, 2133, 3035]) {
+            let page = Picture {
+                width: 2,
+                height,
+                grey: true,
+                bytes: vec![9; 2 * height as usize],
+            };
+            let below = Area {
+                y: 7,
+                height: height - 7,
+                ..Area::all(&page)
+            };
+            for to in (600..760).chain([1337, 2160]) {
+                for area in [Area::all(&page), below] {
+                    for rows in [0..to, 256..to, 512..to] {
+                        if let Err(error) = page.scaled(area, (2, to), rows, Scaling::Pixels) {
+                            failed.push((height, to, error.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{} {:?}", failed.len(), failed[0]);
     }
 
     #[test]
