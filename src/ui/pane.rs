@@ -52,6 +52,8 @@ pub enum Wish {
     Pick(Picking),
     RemoveFolder(i64),
     Scan,
+    /// Another random order of the library.
+    Shuffle,
     Mark(Vec<Volume>, bool),
     /// Puts an online series into the library, or stores what is new about it.
     Follow(Box<Series>),

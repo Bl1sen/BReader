@@ -3072,6 +3072,57 @@ fn from_menu(window: &mut Harness<'_, App>, name: &str) {
     window.run_steps(6);
 }
 
+#[test]
+fn the_library_can_be_shown_in_random_order() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let database = folder.path().join("reader.db");
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    window
+        .get_by_role_and_label(Role::Button, "Last read")
+        .click();
+    window.run_steps(4);
+    from_menu(&mut window, "Random");
+    window.key_press(Key::Escape);
+    window.run_steps(4);
+    let sorted = Store::open(&database).unwrap().settings().unwrap().sort;
+    assert_eq!(sorted, breader::store::Sort::Random);
+    let names = |window: &Harness<'_, App>| {
+        let mut all: Vec<_> = ["Akira", "Berserk", "Chobits"]
+            .into_iter()
+            .map(|name| {
+                (
+                    window
+                        .get_by_role_and_label(Role::Button, name)
+                        .rect()
+                        .left(),
+                    name,
+                )
+            })
+            .collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        all.into_iter().map(|(_, name)| name).collect::<Vec<_>>()
+    };
+    let before = names(&window);
+    window.get_by_role_and_label(Role::Button, "Random").click();
+    window.run_steps(4);
+    picture(&mut window, "random sort menu");
+    from_menu(&mut window, "Shuffle again");
+    window.key_press(Key::Escape);
+    window.run_steps(4);
+    let after = names(&window);
+    let mut same = after.clone();
+    same.sort_unstable();
+    assert_eq!(
+        same,
+        ["Akira", "Berserk", "Chobits"],
+        "{before:?} {after:?}"
+    );
+}
+
 /// Selects everything.
 fn select_all(window: &mut Harness<'_, App>) {
     window.key_press_modifiers(Modifiers::COMMAND, Key::A);

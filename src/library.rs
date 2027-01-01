@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{Receiver, Sender, TryRecvError, channel},
     },
     time::{Duration, Instant},
@@ -102,6 +102,33 @@ pub struct Library {
     recent: Arc<Vec<(String, Progress)>>,
     /// Places of series and volume by id, in small letters.
     places: HashMap<String, (usize, usize)>,
+    /// What the random order is made from.
+    pub shuffle: u64,
+}
+
+/// The shuffle of this start, kept when the library is read again. 0 until one is made.
+static SHUFFLE: AtomicU64 = AtomicU64::new(0);
+
+/// A number nobody can guess, different with each start.
+fn fresh() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let made = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    made.max(1)
+}
+
+fn this_shuffle() -> u64 {
+    match SHUFFLE.load(Ordering::Relaxed) {
+        0 => {
+            let made = fresh();
+            match SHUFFLE.compare_exchange(0, made, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => made,
+                Err(other) => other,
+            }
+        }
+        known => known,
+    }
 }
 
 pub fn is_finished(volume: &Volume) -> bool {
@@ -398,6 +425,7 @@ impl Library {
         }
         let mut library = Self {
             places,
+            shuffle: this_shuffle(),
             folders,
             series,
             going: Vec::new(),
@@ -506,8 +534,20 @@ impl Library {
                 places.sort_by_key(|&i| std::cmp::Reverse(self.series[i].added_at()));
             }
             Sort::Stars => places.sort_by_key(|&i| std::cmp::Reverse(self.series[i].stars)),
+            Sort::Random => places.sort_by_cached_key(|&i| {
+                use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+                let mixed = BuildHasherDefault::<DefaultHasher>::default();
+                mixed.hash_one((self.shuffle, &self.series[i].key))
+            }),
         }
         places
+    }
+
+    /// Another random order, also after the library is read again.
+    pub fn shuffle_again(&mut self) {
+        let made = fresh();
+        SHUFFLE.store(made, Ordering::Relaxed);
+        self.shuffle = made;
     }
 }
 
@@ -816,6 +856,34 @@ mod tests {
             rated("d", Some(10)),
         ];
         assert_eq!(library.sorted(Sort::Stars, |_| true), [3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn a_shuffle_keeps_its_order_until_shuffled_again() {
+        let store = Store::in_memory();
+        let mut library = Library::load(&store).unwrap();
+        library.series = (0..20)
+            .map(|n| {
+                let title = format!("s{n:02}");
+                Series::new(title.clone(), title, 1, vec![volume("1", 0, None)])
+            })
+            .collect();
+        library.shuffle = 1;
+        let first = library.sorted(Sort::Random, |_| true);
+        assert_eq!(library.sorted(Sort::Random, |_| true), first);
+        assert_ne!(first, (0..20).collect::<Vec<_>>());
+        // Leaving some out keeps the others where they were.
+        let even: Vec<usize> = first.iter().copied().filter(|i| i % 2 == 0).collect();
+        assert_eq!(
+            library.sorted(Sort::Random, |s| s.key[1..].parse::<usize>().unwrap() % 2
+                == 0),
+            even
+        );
+        library.shuffle_again();
+        let mut second = library.sorted(Sort::Random, |_| true);
+        assert_ne!(second, first);
+        second.sort_unstable();
+        assert_eq!(second, (0..20).collect::<Vec<_>>());
     }
 
     #[test]

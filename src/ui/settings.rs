@@ -593,6 +593,7 @@ fn library(ui: &mut Ui, around: &mut Around<'_>, import: &mut import::Import, wi
         (Sort::Title, None, "Title"),
         (Sort::Added, None, "Newest"),
         (Sort::Stars, None, "Rating"),
+        (Sort::Random, None, "Random"),
     ];
     choose(ui, "Sort by", "", &mut around.settings.sort, &sorts);
     toggle(

@@ -527,7 +527,7 @@ impl Page {
             )
             .on_hover_text("Cover size");
             ui.add_space(6.0);
-            sort_button(ui, settings);
+            sort_button(ui, settings, wish);
             let room = ui.available_width() - 14.0;
             let (rect, _) = ui.allocate_exact_size(vec2(room.max(60.0), 42.0), Sense::hover());
             let mut field = ui.new_child(
@@ -1485,12 +1485,13 @@ fn file_button(ui: &mut Ui, wish: &mut Wish) {
     }
 }
 
-fn sort_button(ui: &mut Ui, settings: &mut Settings) {
+fn sort_button(ui: &mut Ui, settings: &mut Settings, wish: &mut Wish) {
     let all = [
         (Sort::LastRead, "Last read"),
         (Sort::Title, "Title"),
         (Sort::Added, "Newest first"),
         (Sort::Stars, "Rating"),
+        (Sort::Random, "Random"),
     ];
     let now = all
         .iter()
@@ -1500,6 +1501,12 @@ fn sort_button(ui: &mut Ui, settings: &mut Settings) {
     egui::Popup::menu(&response).show(|ui| {
         for (sort, name) in all {
             ui.radio_value(&mut settings.sort, sort, name);
+        }
+        if settings.sort == Sort::Random {
+            ui.separator();
+            if ui.button("Shuffle again").clicked() {
+                *wish = Wish::ask(pane::Wish::Shuffle);
+            }
         }
     });
 }

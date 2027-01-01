@@ -829,6 +829,13 @@ impl App {
                 update::restart_after();
                 ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Close);
             }
+            Wish::Shuffle => {
+                self.library.shuffle_again();
+                let shuffle = self.library.shuffle;
+                if let Some(shown) = &mut self.shown {
+                    shown.shuffle = shuffle;
+                }
+            }
             Wish::Scan => {
                 self.say(window, "Looking for new chapters.");
                 self.librarian.ask(Ask::Scan);

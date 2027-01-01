@@ -54,6 +54,8 @@ pub enum Sort {
     Added,
     /// The best first, and those without a rating last.
     Stars,
+    /// Shuffled once, and then the same until shuffled again or the next start.
+    Random,
 }
 
 /// Your own rating of a series, from 0 to 5 stars in halves. Not rated is something else.
