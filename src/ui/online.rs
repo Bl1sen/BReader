@@ -13,7 +13,7 @@ use super::{
 use crate::{
     covers::RATIO,
     library::{Library, share},
-    online::{self, Found, List, Online, Series, Setting, Source, shop},
+    online::{self, Chapter, Found, List, Online, Reason, Series, Setting, Source, shop},
     store::{Settings, Volume},
 };
 use anyhow::Result;
@@ -23,7 +23,7 @@ use eframe::egui::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
     sync::{
         Arc,
@@ -137,6 +137,8 @@ struct Opened {
     series: Series,
     problem: Option<String>,
     task: Option<Task<Series>>,
+    /// The user asked what is new, and is told.
+    asked: bool,
 }
 
 struct Tune {
@@ -247,13 +249,41 @@ impl Browse {
 
 impl Opened {
     fn new(series: Series, online: &Arc<Online>, ctx: &Context) -> Self {
-        let (online, asked) = (online.clone(), series.clone());
-        Self {
+        let mut opened = Self {
             series,
             problem: None,
-            task: Some(Task::new(ctx, move || online.update(&asked, false))),
-        }
+            task: None,
+            asked: false,
+        };
+        opened.load(Reason::Opened, online, ctx);
+        opened
     }
+
+    fn load(&mut self, reason: Reason, online: &Arc<Online>, ctx: &Context) {
+        let (online, series) = (online.clone(), self.series.clone());
+        self.problem = None;
+        self.asked = reason == Reason::Wanted;
+        self.task = Some(Task::new(ctx, move || online.update(&series, reason)));
+    }
+}
+
+/// What the user is told who asked for new chapters. `chosen` are the translators to show, or all
+/// if it is empty. Nothing is said about a list that was not there before.
+fn news(old: &[Chapter], now: &[Chapter], chosen: &BTreeSet<String>) -> Option<String> {
+    let known: HashSet<&str> = old.iter().map(Chapter::url).collect();
+    let new: Vec<&Chapter> = now.iter().filter(|c| !known.contains(c.url())).collect();
+    let mut text = match new.len() {
+        0 => return Some("No new chapters.".to_owned()),
+        _ if old.is_empty() => return None,
+        1 => "1 new chapter".to_owned(),
+        count => format!("{count} new chapters"),
+    };
+    let fits = |chapter: &Chapter| chosen.contains(chapter.group());
+    // If nothing is by those who were chosen, everything is shown.
+    if now.iter().any(fits) && !new.into_iter().any(fits) {
+        text += ", but not by the translators you chose";
+    }
+    Some(text + ".")
 }
 
 impl Tune {
@@ -900,7 +930,13 @@ impl Page {
         let ctx = ui.ctx().clone();
         let id = opened.series.id();
         let in_library = around.library.series.iter().find(|s| s.key == id);
+        let mut go = None;
         match take(&mut opened.task) {
+            // That is more likely a broken site than an empty one.
+            Some(Ok(new)) if new.chapters.is_empty() && !opened.series.chapters.is_empty() => {
+                let problem = format!("{} sent no chapters. These are from before.", new.site);
+                opened.problem = Some(problem);
+            }
             Some(Ok(mut new)) => {
                 // Downloaded chapters stay, even if the source has lost them.
                 if let Some(old) = in_library.and_then(|s| s.online.as_ref()) {
@@ -910,6 +946,11 @@ impl Page {
                 }
                 if in_library.is_some() && !new.chapters.is_empty() {
                     *around.wish = library::Wish::ask(pane::Wish::Follow(Box::new(new.clone())));
+                }
+                if opened.asked {
+                    let all = BTreeSet::new();
+                    let chosen = around.settings.translators.get(&id).unwrap_or(&all);
+                    go = news(&opened.series.chapters, &new.chapters, chosen).map(Go::Say);
                 }
                 opened.series = new;
             }
@@ -1018,6 +1059,9 @@ impl Page {
                         }
                         if opened.task.is_some() {
                             ui.add(egui::Spinner::new().size(24.0));
+                        } else if opened.problem.is_none() {
+                            let label = "Check for new chapters";
+                            again = theme::button(ui, Some(icons::AGAIN), label, false).clicked();
                         }
                     });
                     if let Some(known) = known {
@@ -1126,9 +1170,9 @@ impl Page {
             *around.wish = library::Wish::ask(wish);
         }
         if again {
-            *opened = Opened::new(opened.series.clone(), &self.online, &ctx);
+            opened.load(Reason::Wanted, &self.online, &ctx);
         }
-        None
+        go
     }
 
     fn tune(&mut self, ui: &mut Ui, tune: &mut Tune, around: Around<'_>) -> Option<Go> {
@@ -1485,4 +1529,29 @@ fn chapter_row(
         progress(ui, line, share, theme::accent(ui.ctx()));
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_new_is_told() {
+        let chapter = |url: &str, by: &str| Chapter(json!({"url": url, "scanlator": by}));
+        let old = [chapter("1", "A"), chapter("2", "B")];
+        let now = [&old[..], &[chapter("3", "B")]].concat();
+        let all = BTreeSet::new();
+        assert_eq!(news(&old, &old, &all).unwrap(), "No new chapters.");
+        assert_eq!(news(&old, &now, &all).unwrap(), "1 new chapter.");
+        assert_eq!(news(&old[..1], &now, &all).unwrap(), "2 new chapters.");
+        // The list itself is the answer then.
+        assert_eq!(news(&[], &now, &all), None);
+        let by = |name: &str| BTreeSet::from([name.to_owned()]);
+        assert_eq!(news(&old, &now, &by("B")).unwrap(), "1 new chapter.");
+        assert_eq!(
+            news(&old, &now, &by("A")).unwrap(),
+            "1 new chapter, but not by the translators you chose."
+        );
+        assert_eq!(news(&old, &now, &by("C")).unwrap(), "1 new chapter.");
+    }
 }

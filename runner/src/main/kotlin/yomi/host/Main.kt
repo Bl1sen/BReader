@@ -143,6 +143,8 @@ class Host {
                 otherApostrophe(query)?.takeIf { page() == 1 && found.mangas.isEmpty() }?.let { src.getSearchManga(1, it, filters) } ?: found
             }.toJson()
             "update" -> {
+                // The user wants to know what is new.
+                if (req["fresh"]?.jsonPrimitive?.booleanOrNull == true) Injekt.get<NetworkHelper>().forgetAnswers()
                 val input = mangaFrom(req["manga"]!!.jsonObject)
                 val u = source().getMangaUpdate(
                     input,

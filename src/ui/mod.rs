@@ -31,7 +31,7 @@ use crate::{
     downloads::{self, Downloader},
     home::{COVERS, ONLINE},
     library::{Ask, Librarian, Library},
-    online::{Online, Series, browser::Challenge, chapter_title, series_of},
+    online::{Online, Reason, Series, browser::Challenge, chapter_title, series_of},
     scout::{self, Job, Scout},
     store::{Settings, Store},
     update::{self, Updater},
@@ -624,7 +624,7 @@ impl App {
             let found: Vec<Series> = all
                 .iter()
                 .filter_map(|series| {
-                    crate::no_panic(|| online.update(series, true))
+                    crate::no_panic(|| online.update(series, Reason::Background))
                         .inspect_err(|error| check |= error.is::<Challenge>())
                         .ok()
                 })

@@ -252,6 +252,17 @@ pub enum List {
     Search(String),
 }
 
+/// Why a source is asked for the chapters of a series.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// Its page was opened. An answer from a few minutes ago is good enough.
+    Opened,
+    /// The user wants to know what is new, so the site itself has to answer.
+    Wanted,
+    /// Nobody is there to pass a check.
+    Background,
+}
+
 /// Something in an extension that can be set, such as the address of a server.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default)]
@@ -828,12 +839,12 @@ impl Online {
     }
 
     /// Asks the source for the details and chapters as they are now.
-    /// Nobody is there to pass a check if it happens in the `background`.
-    pub fn update(&self, series: &Series, background: bool) -> Result<Series> {
-        let with = json!({"manga": series.manga, "chapters": series.chapters});
-        let mut answer = match background {
-            true => self.ask(&series.source, "update", with, &|| false)?,
-            false => self.ask_checked(&series.source, "update", with, &|| false)?,
+    pub fn update(&self, series: &Series, reason: Reason) -> Result<Series> {
+        let fresh = reason == Reason::Wanted;
+        let with = json!({"manga": series.manga, "chapters": series.chapters, "fresh": fresh});
+        let mut answer = match reason {
+            Reason::Background => self.ask(&series.source, "update", with, &|| false)?,
+            _ => self.ask_checked(&series.source, "update", with, &|| false)?,
         };
         let mut manga = Manga(answer["manga"].take());
         // Some sources only say these in their lists.
