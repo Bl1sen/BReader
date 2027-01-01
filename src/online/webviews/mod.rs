@@ -153,10 +153,11 @@ impl ApplicationHandler<Msg> for Browser {
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         // Requests that waited too long go ahead, so the loop wakes while any wait.
         let now = Instant::now();
-        let waiting = self
-            .views
-            .values()
-            .fold(false, |any, view| view.expire(now) || any);
+        // Every view, not only up to the first with requests that wait.
+        let mut waiting = false;
+        for view in self.views.values() {
+            waiting |= view.expire(now);
+        }
         // A view whose cookies never come goes after a while all the same.
         let dying = |(_, done, since): &(View, Rc<Cell<bool>>, Instant)| {
             !done.get() && now.duration_since(*since) < DYING

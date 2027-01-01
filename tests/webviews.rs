@@ -48,7 +48,7 @@ pub struct Site {
 }
 
 impl Site {
-    pub fn new() -> Self {
+    fn new() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let asked = Arc::new(Mutex::new(Vec::new()));
@@ -494,7 +494,9 @@ fn a_check_window_and_hidden_views_share_the_folder() {
     site.page("/b", html("<title>B</title>"));
     let mut browser = Browser::start_in(folder);
     browser.send(json!({"wv": "create", "view": 1, "width": 800, "height": 600}));
-    browser.send(json!({"wv": "load", "view": 1, "url": site.url("/a"), "headers": {}}));
+    // A page of its own: two processes that ask for one address at the same moment can leave one
+    // waiting in Chromium, which is not what this test is about.
+    browser.send(json!({"wv": "load", "view": 1, "url": site.url("/b"), "headers": {}}));
     if !browser.comes(|e| is(e, "pageFinished", 1), 30) {
         let asked: Vec<String> = site
             .asked
@@ -508,7 +510,7 @@ fn a_check_window_and_hidden_views_share_the_folder() {
             browser.seen
         );
     }
-    assert_eq!(browser.eval(1, "document.title"), "\"A\"");
+    assert_eq!(browser.eval(1, "document.title"), "\"B\"");
     drop(check);
 }
 
@@ -801,4 +803,56 @@ fn a_tap_reaches_the_page() {
     browser.send(json!({"wv": "touch", "view": 1, "action": 0, "x": 40, "y": 50}));
     browser.send(json!({"wv": "touch", "view": 1, "action": 1, "x": 40, "y": 50}));
     browser.eval_until(1, "window.tap", "[40,50]", 10);
+}
+
+#[test]
+fn cookies_from_the_runner_reach_the_whole_site() {
+    let site = Site::new();
+    site.page("/d/page", html("<script>fetch('/other')</script>"));
+    site.page("/other", html("o"));
+    let mut browser = Browser::start();
+    browser.send(json!({"wv": "create", "view": 1, "width": 800, "height": 600}));
+    let load = json!({"wv": "load", "view": 1, "url": site.url("/d/page"), "headers": {}, "cookies": "a=1"});
+    browser.send(load);
+    browser.wait(|e| is(e, "pageFinished", 1), 30);
+    assert!(browser.serve_until(|| site.was_asked("/other").is_some(), 20));
+    let cookies = site
+        .was_asked("/other")
+        .unwrap()
+        .headers
+        .get("cookie")
+        .cloned();
+    assert_eq!(cookies.as_deref(), Some("a=1"));
+}
+
+#[test]
+fn a_page_cannot_pretend_to_be_another_site() {
+    let site = Site::new();
+    let fake = "window.ipc.postMessage(JSON.stringify({kind: 'message', name: 'chan', data: 'x', \
+                origin: 'https://evil.test', main: false}))";
+    site.page("/p", html(&format!("<script>{fake}</script>")));
+    let mut browser = Browser::start();
+    browser.send(json!({"wv": "create", "view": 1, "width": 800, "height": 600}));
+    browser.send(json!({"wv": "addListener", "view": 1, "name": "chan"}));
+    browser.send(json!({"wv": "load", "view": 1, "url": site.url("/p"), "headers": {}}));
+    let message = browser.wait(|e| is(e, "message", 1), 30);
+    assert_eq!(message["origin"], format!("http://127.0.0.1:{}", site.port));
+    assert_eq!(message["main"], true);
+}
+
+#[test]
+fn dialogs_of_hidden_pages_show_nothing() {
+    let site = Site::new();
+    site.page(
+        "/p",
+        html("<script>alert(1); window.after = confirm('sure?')</script>"),
+    );
+    let mut browser = Browser::start();
+    browser.send(json!({"wv": "create", "view": 1, "width": 800, "height": 600}));
+    browser.send(json!({"wv": "load", "view": 1, "url": site.url("/p"), "headers": {}}));
+    browser.serve_until(|| false, 3);
+    let process = browser.child.id();
+    let seen: Vec<String> = seen_windows(process).into_iter().map(describe).collect();
+    assert_eq!(seen, Vec::<String>::new());
+    browser.eval_until(1, "window.after", "false", 10);
 }

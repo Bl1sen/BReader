@@ -85,6 +85,27 @@ class WebViewTest {
         assertEquals(JsonNull, other["response"])
     }
 
+    @Test
+    fun responsesKeepTheirCharset() {
+        val view = WebView(null)
+        view.setWebViewClient(object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                val body = ByteArrayInputStream("漫画".toByteArray())
+                return if (request.url.toString().endsWith("/own"))
+                    WebResourceResponse("text/html", "utf-8", 200, "OK", mapOf("content-type" to "text/plain; charset=shift_jis"), body)
+                else WebResourceResponse("text/html", "utf-8", body)
+            }
+        })
+        val id = view.id
+        event("""{"wvEvent":"request","view":$id,"id":"$id-5","url":"https://a.test/h","method":"GET","main":false,"headers":{}}""")
+        val headers = line { it.s("id") == "$id-5" }["response"]!!.jsonObject["headers"]!!.jsonObject
+        assertEquals("text/html; charset=utf-8", headers["Content-Type"]?.jsonPrimitive?.content)
+        event("""{"wvEvent":"request","view":$id,"id":"$id-6","url":"https://a.test/own","method":"GET","main":false,"headers":{}}""")
+        val own = line { it.s("id") == "$id-6" }["response"]!!.jsonObject["headers"]!!.jsonObject
+        assertEquals(listOf("content-type"), own.keys.filter { it.equals("content-type", ignoreCase = true) })
+        assertEquals("text/plain; charset=shift_jis", own["content-type"]?.jsonPrimitive?.content)
+    }
+
     class Bridge {
         @JavascriptInterface fun twice(s: String) = s + s
         @JavascriptInterface fun nothing() {}

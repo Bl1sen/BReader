@@ -167,7 +167,11 @@ object WebViews {
         return buildJsonObject {
             put("status", if (body == null) 404 else r.statusCode)
             put("reason", r.reasonPhrase ?: "OK")
-            put("headers", json((r.responseHeaders ?: emptyMap()) + listOfNotNull(r.mimeType?.let { "Content-Type" to it }).toMap()))
+            // The extension's own Content-Type wins. Otherwise the type goes with its charset, as Android does.
+            val own = r.responseHeaders ?: emptyMap()
+            val type = r.mimeType?.let { type -> r.encoding?.let { "$type; charset=$it" } ?: type }
+            val typed = own.keys.any { it.equals("Content-Type", ignoreCase = true) }
+            put("headers", json(if (typed || type == null) own else own + ("Content-Type" to type)))
             put("body", java.util.Base64.getEncoder().encodeToString(body ?: ByteArray(0)))
         }
     }

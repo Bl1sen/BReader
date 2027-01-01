@@ -138,7 +138,7 @@ impl Runner {
                     .as_u64()
                     .and_then(|id| lock(&answers).as_mut()?.remove(&id));
                 if let Some(to) = to {
-                    let _ = to.send(News::Done(match why(&line) {
+                    let _ = to.send(News::Done(match why(line) {
                         Some(why) => Err(why),
                         None => Ok(line["result"].take()),
                     }));
@@ -146,6 +146,8 @@ impl Runner {
             }
             // Whoever still waits is told by this.
             *lock(&answers) = None;
+            // The runner has gone, and its web views with it.
+            relay.stop();
         });
         Self {
             input,
@@ -404,6 +406,44 @@ mod tests {
             runner.call("x", json!({}), &|| false).unwrap(),
             json!("fine")
         );
+    }
+
+    #[test]
+    fn the_browser_ends_with_its_runner() {
+        let (requests, input) = std::io::pipe().unwrap();
+        let (output, mut answers) = std::io::pipe().unwrap();
+        let (send_reads, browser_reads) = channel();
+        let send_reads = Mutex::new(send_reads);
+        let open: Open = Box::new(move || {
+            let (reads, writes) = std::io::pipe()?;
+            let (from, to) = std::io::pipe()?;
+            send_reads.lock().unwrap().send((reads, to)).unwrap();
+            let writes: Box<dyn Write + Send> = Box::new(writes);
+            let from: Box<dyn Read + Send> = Box::new(from);
+            Ok((writes, from))
+        });
+        let runner = Runner::over(output, input, open);
+        writeln!(
+            answers,
+            r#"{{"wv":"create","view":1,"width":1,"height":1}}"#
+        )
+        .unwrap();
+        let (reads, _to) = browser_reads.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut reads = BufReader::new(reads);
+        let mut line = String::new();
+        reads.read_line(&mut line).unwrap();
+        // The runner stops, and the app still holds it.
+        drop(answers);
+        drop(requests);
+        let (ended, end) = channel();
+        std::thread::spawn(move || {
+            let mut rest = String::new();
+            let _ = reads.read_to_string(&mut rest);
+            let _ = ended.send(rest);
+        });
+        let rest = end.recv_timeout(Duration::from_secs(5));
+        assert_eq!(rest.as_deref(), Ok(""), "the browser's input is still open");
+        drop(runner);
     }
 
     #[test]

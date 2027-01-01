@@ -72,12 +72,17 @@ impl View {
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_download_started_handler(|_, _| false)
             .with_initialization_script(scripts::CONSOLE)
-            .with_ipc_handler(move |request| from_page(id, request.body()))
+            .with_ipc_handler(move |request| {
+                from_page(id, &request.uri().to_string(), request.body())
+            })
             .build(&window)?;
         let page = webview.webview();
         let requests = Requests::new(id, webview.environment());
         // SAFETY: Calls to the view that was just made, on the thread that made it.
         unsafe {
+            // An alert of a page nobody sees must not show a window, or stop the page. Dialogs
+            // are answered as Android's are without a WebChromeClient: alerts go on, the rest no.
+            page.Settings()?.SetAreDefaultScriptDialogsEnabled(false)?;
             listen(id, &page, &requests)?;
             requests::listen(&page, &requests)?;
         }
@@ -331,6 +336,17 @@ unsafe fn listen(id: i64, page: &ICoreWebView2, requests: &Shared) -> Result<()>
     Ok(())
 }
 
+/// The origin of an address, as a page's `location.origin` says it: `null` for one without a site.
+fn origin(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) if scheme == "https" || scheme == "http" => {
+            let site = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            format!("{scheme}://{site}")
+        }
+        _ => "null".into(),
+    }
+}
+
 /// Goes to `url`, with `headers` as `Name: value` lines.
 ///
 /// # Safety
@@ -388,7 +404,9 @@ fn report_cookies(id: i64, page: &ICoreWebView2, url: String, done: impl FnOnce(
 }
 
 /// A message that the page posted, through the scripts put into it.
-fn from_page(id: i64, body: &str) {
+///
+/// Only top-level documents can post here, and where from is the browser's word, not the page's.
+fn from_page(id: i64, url: &str, body: &str) {
     let Ok(message) = serde_json::from_str::<Value>(body) else {
         return;
     };
@@ -398,8 +416,8 @@ fn from_page(id: i64, body: &str) {
             "view": id,
             "name": message["name"],
             "data": message["data"],
-            "origin": message["origin"],
-            "main": message["main"],
+            "origin": origin(url),
+            "main": true,
         }));
     }
     if message["kind"] == "console" {
