@@ -62,6 +62,8 @@ pub enum Wish {
     Note(String, String),
     /// Opens the history.
     History,
+    /// Opens the chapters that came last.
+    Updates,
     /// Pauses downloading, or goes on.
     PauseDownloads(bool),
     /// Moves these waiting chapters to before the one named, or to the end.

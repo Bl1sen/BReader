@@ -14,6 +14,7 @@ use super::{
     stars,
     stats::{self, Span},
     theme,
+    updates::{self},
 };
 use crate::{
     covers::RATIO,
@@ -98,6 +99,9 @@ pub struct Page {
     pub stats: Option<Stats>,
     /// The history is open.
     pub history: Option<history::History>,
+    /// The updates, with how far ahead of UTC the clock here is, in milliseconds, and the time
+    /// they were opened in seconds since 1970.
+    pub updates: Option<(i64, i64)>,
     span: Span,
     /// The page with what is missing or there twice is open.
     finder: bool,
@@ -299,6 +303,7 @@ impl Page {
             finder: false,
             only: Only::All,
             history: None,
+            updates: None,
             downloading: false,
             downloads: Vec::new(),
             held: false,
@@ -405,6 +410,13 @@ impl Page {
             } else if let Some(stats) = &self.stats {
                 let top = EDGE + BAR + 18.0;
                 stats::show(ui, stats, library, &mut self.span, width, top);
+            } else if let Some(times) = self.updates {
+                let size = (width, EDGE + BAR + 18.0);
+                if let Some((id, place)) =
+                    updates::show(ui, library, times, &mut self.pictures, size)
+                {
+                    wish = Wish::open(&id, place);
+                }
             } else if let Some(history) = &self.history {
                 let size = (width, EDGE + BAR + 18.0);
                 match history::show(ui, history, &mut self.pictures, size) {
@@ -517,6 +529,7 @@ impl Page {
         self.finder = false;
         self.downloading = false;
         self.history = None;
+        self.updates = None;
     }
 
     fn enter(&mut self, series: &Series) {
@@ -564,6 +577,8 @@ impl Page {
             Some("Downloads")
         } else if self.history.is_some() {
             Some("History")
+        } else if self.updates.is_some() {
+            Some("Updates")
         } else if let Some(edit) = &self.edit {
             Some(if edit.at.is_some() {
                 "Change category"
@@ -682,7 +697,8 @@ impl Page {
             || self.online.is_open()
             || self.finder
             || self.downloading
-            || self.history.is_some();
+            || self.history.is_some()
+            || self.updates.is_some();
         let now = (!away).then_some(self.shelf);
         ScrollArea::vertical()
             .max_height(ui.available_height() - foot)
@@ -730,6 +746,18 @@ impl Page {
                     self.online.close();
                     self.home();
                     *wish = Wish::ask(pane::Wish::Stats);
+                }
+                let on = self.updates.is_some() && !self.online.is_open();
+                let mut row = Row::new(icons::INBOX, "Updates").on(on);
+                let fresh = updates::unread(library);
+                if fresh > 0 {
+                    row = row.count(fresh);
+                }
+                if row.show(ui).clicked() {
+                    self.side = false;
+                    self.online.close();
+                    self.home();
+                    *wish = Wish::ask(pane::Wish::Updates);
                 }
                 let on = self.history.is_some() && !self.online.is_open();
                 if Row::new(icons::AGAIN, "History").on(on).show(ui).clicked() {

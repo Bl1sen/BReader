@@ -114,6 +114,8 @@ pub struct Library {
     pub bookmarks: Arc<HashMap<String, String>>,
     /// The books read last, newest first.
     recent: Arc<Vec<(String, Progress)>>,
+    /// What `updates` found, once it is asked.
+    fresh: std::sync::OnceLock<Vec<(usize, usize)>>,
     /// Places of series and volume by id, in small letters.
     places: HashMap<String, (usize, usize)>,
     /// What the random order is made from.
@@ -474,7 +476,35 @@ struct Same {
     bookmarks: Arc<HashMap<String, String>>,
 }
 
+/// How many updates are shown.
+pub const UPDATES: usize = 300;
+
 impl Library {
+    /// Chapters that came after the first ones of their series, newest first, by the places of
+    /// their series and of themselves, of the translators chosen.
+    pub fn updates(&self) -> &[(usize, usize)] {
+        self.fresh.get_or_init(|| self.find_updates())
+    }
+
+    fn find_updates(&self) -> Vec<(usize, usize)> {
+        // Those added within a minute of the first came with them.
+        const WITH_FIRST: i64 = 60;
+        let mut all: Vec<(i64, usize, usize)> = Vec::new();
+        for (at, series) in self.series.iter().enumerate() {
+            let Some(first) = series.volumes.iter().map(|v| v.added_at).min() else {
+                continue;
+            };
+            for (place, volume) in series.seen() {
+                if volume.added_at > first + WITH_FIRST {
+                    all.push((volume.added_at, at, place));
+                }
+            }
+        }
+        all.sort_by_key(|&(added_at, at, place)| (std::cmp::Reverse(added_at), at, place));
+        all.truncate(UPDATES);
+        all.into_iter().map(|(_, at, place)| (at, place)).collect()
+    }
+
     pub fn load(store: &Store) -> Result<Self> {
         let folders = store
             .folders()?
@@ -600,6 +630,7 @@ impl Library {
             downloads,
             recent,
             bookmarks,
+            fresh: std::sync::OnceLock::new(),
         };
         library.findings = finder::look(&library);
         library
@@ -1027,6 +1058,39 @@ mod tests {
 
     fn series(volumes: Vec<Volume>) -> Series {
         Series::new("key".into(), "Title".into(), 1, volumes)
+    }
+
+    #[test]
+    fn updates_are_chapters_that_came_later() {
+        let at = |id: &str, added_at: i64| Volume {
+            added_at,
+            ..volume(id, 0, None)
+        };
+        let mut one = series(vec![
+            at("a1", 1000),
+            at("a2", 1010),
+            at("a3", 5000),
+            at("a4", 9000),
+        ]);
+        one.key = "a".into();
+        // All came at once.
+        let mut two = series(vec![at("b1", 3000), at("b2", 3000)]);
+        two.key = "b".into();
+        let mut three = series(vec![at("c1", 100), at("c2", 7000)]);
+        three.key = "c".into();
+        let library = Library {
+            series: vec![one, two, three],
+            ..Default::default()
+        };
+        let found: Vec<(&str, &str)> = library
+            .updates()
+            .iter()
+            .map(|&(s, v)| {
+                let series = &library.series[s];
+                (series.key.as_str(), series.volumes[v].id.as_str())
+            })
+            .collect();
+        assert_eq!(found, [("a", "a4"), ("c", "c2"), ("a", "a3")]);
     }
 
     #[test]

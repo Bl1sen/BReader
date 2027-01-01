@@ -3894,6 +3894,68 @@ fn new_chapters_are_looked_for_on_schedule() {
     assert_eq!(settings.chapter_schedule, Schedule::Daily(8 * 60 + 30));
 }
 
+/// Chapters that came after the first ones of their series are listed by day.
+#[test]
+fn updates_are_listed_by_day() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let database = folder.path().join("reader.db");
+    {
+        let mut store = Store::open(&database).unwrap();
+        let chapters = (1..=3)
+            .map(|n| {
+                let chapter =
+                    serde_json::json!({"url": format!("/m/{n}"), "name": format!("Chapter {n}")});
+                serde_json::from_value(chapter).unwrap()
+            })
+            .collect();
+        let series = breader::online::Series {
+            source: "9".into(),
+            site: "Gone Site".into(),
+            manga: breader::online::Manga(serde_json::json!({"url": "/m", "title": "Some Manga"})),
+            chapters,
+        };
+        store.save_online(&series).unwrap();
+        let settings = Settings {
+            look_up: false,
+            ..Default::default()
+        };
+        store.save_settings(&settings).unwrap();
+        // The first two came ten days ago, the last a minute ago.
+        let db = rusqlite::Connection::open(&database).unwrap();
+        db.execute(
+            "UPDATE chapters SET added_at = unixepoch() - 864000 WHERE place < 2",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE chapters SET added_at = unixepoch() - 60 WHERE place = 2",
+            [],
+        )
+        .unwrap();
+    }
+    let mut window = window(folder.path(), None, SIZE);
+    window.run_steps(3);
+    until(&mut window, "the sidebar", |w| {
+        w.query_by_role_and_label(Role::Button, "Updates").is_some()
+    });
+    let count = window
+        .get_by_role_and_label(Role::Button, "Updates")
+        .accesskit_node()
+        .description();
+    assert_eq!(count.as_deref(), Some("1"));
+    window
+        .get_by_role_and_label(Role::Button, "Updates")
+        .click();
+    window.run_steps(6);
+    picture(&mut window, "updates");
+    assert!(window.query_by_label("Today").is_some());
+    let row = window.get_by_role_and_label(Role::Button, "Some Manga");
+    let under = row.accesskit_node().description();
+    assert_eq!(under.as_deref(), Some("Chapter 3, New"));
+    assert!(window.query_by_label_contains("Chapter 1").is_none());
+}
+
 /// Selects everything.
 fn select_all(window: &mut Harness<'_, App>) {
     window.key_press_modifiers(Modifiers::COMMAND, Key::A);

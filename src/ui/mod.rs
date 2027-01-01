@@ -27,6 +27,7 @@ mod stars;
 mod start;
 mod stats;
 mod theme;
+mod updates;
 
 use crate::{
     book::{self, Book},
@@ -1075,6 +1076,13 @@ impl App {
             Wish::History => {
                 self.save_all(true);
                 self.show_history(window);
+            }
+            Wish::Updates => {
+                let offset = self.store.local_offset().unwrap_or(0);
+                let now = crate::store::now_ms() / 1000;
+                if let Some(pane) = self.panes.iter_mut().find(|p| p.id == window) {
+                    pane.page.updates = Some((offset, now));
+                }
             }
             Wish::Stats => {
                 self.save_all(true);

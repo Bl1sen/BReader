@@ -30,6 +30,8 @@ pub const SHUT: &str = "M4 3h12v14h-12zM7 3v14";
 pub const BARS: &str = "M4 17v-6M10 17v-13M16 17v-9";
 /// Moves something up or down a list.
 pub const MOVE: &str = "M10 2v16M6 6l4-4 4 4M6 14l4 4 4-4";
+/// Where new things come in.
+pub const INBOX: &str = "M3 11h4l1 2h4l1-2h4M3 11l2-7h10l2 7v5h-14z";
 /// Two books, and room for one between them.
 pub const MISSING: &str = "M2.5 4h4v12h-4zM13.5 4h4v12h-4zM10 4v2M10 9v2M10 14v2";
 pub const TAG: &str = "M3 3h7l7 7-7 7-7-7zM6 6h1.5";
