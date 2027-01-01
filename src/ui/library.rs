@@ -4,7 +4,7 @@ use super::{
     Picking,
     categories::{Done, Edit, Filter},
     chapters,
-    controls::{Action, hint},
+    controls::{Action, Kind, input, shown},
     details::{self, Do, Matcher},
     finder, icons, online,
     pane::{self, Place},
@@ -29,7 +29,9 @@ use std::{path::PathBuf, sync::Arc};
 
 pub const EDGE: f32 = 18.0;
 const BAR: f32 = 56.0;
-const SIDE: f32 = 250.0;
+const SIDE: f32 = 260.0;
+/// The height of a line in the left menu.
+const ROW: f32 = 35.0;
 /// Narrower windows show the shelves only when asked to.
 const ROOMY: f32 = 980.0;
 const GAP: f32 = 16.0;
@@ -270,6 +272,15 @@ impl Page {
                 window.min + vec2(EDGE, top),
                 pos2(window.left() + EDGE + SIDE, window.bottom() - EDGE),
             );
+            if !roomy {
+                // A click beside the menu only closes it.
+                let id = ui.scope_id().with("beside the menu");
+                if ui.interact(window, id, theme::unfocused()).clicked() {
+                    self.side = false;
+                }
+                let dark = Color32::from_black_alpha(110);
+                ui.painter().rect_filled(window, 0, dark);
+            }
             self.shelves(ui, area, library, settings, busy, &mut wish);
         }
         let bar = Rect::from_min_size(pos2(content.left(), window.top() + EDGE), vec2(width, BAR));
@@ -331,13 +342,13 @@ impl Page {
                 .layout(Layout::left_to_right(Align::Center)),
         );
         let ui = &mut ui;
-        if !roomy && theme::icon_button(ui, icons::MENU, "Shelves", Some(self.side)).clicked() {
+        if !roomy && theme::icon_button(ui, icons::MENU, "Menu", Some(self.side)).clicked() {
             self.side = !self.side;
         }
         if self.online.is_open() {
             self.online.bar(ui, settings);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                end_buttons(ui, settings, wish);
+                file_button(ui, wish);
             });
             return;
         }
@@ -363,7 +374,7 @@ impl Page {
             } else if theme::button(ui, Some(icons::BACK), "Library", false).clicked() {
                 self.home();
             }
-            let room = ui.available_width() - 116.0;
+            let room = ui.available_width() - 68.0;
             let title = theme::one_line(ui, title, theme::bold(16.0), theme::TEXT, room);
             let at = pos2(
                 ui.cursor().left() + 10.0,
@@ -371,12 +382,12 @@ impl Page {
             );
             ui.painter().galley(at, title, theme::TEXT);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                end_buttons(ui, settings, wish);
+                file_button(ui, wish);
             });
             return;
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            end_buttons(ui, settings, wish);
+            file_button(ui, wish);
             let (rect, _) = ui.allocate_exact_size(vec2(110.0, 32.0), Sense::hover());
             theme::slider(
                 ui,
@@ -443,75 +454,84 @@ impl Page {
                 .max_rect(area.shrink2(vec2(10.0, 12.0))),
         );
         let ui = &mut inside;
+        let found = finder::count(library, settings);
         if profiles::button(ui, settings) {
             *wish = Wish::Profiles;
         }
-        ui.add_space(2.0);
-        let foot = if busy.is_some() { 44.0 } else { 0.0 };
-        let categories = &settings.categories;
+        ui.add_space(4.0);
+        // The settings stay in sight, however long the list above them is.
+        let foot = ROW + 14.0 + if busy.is_some() { 48.0 } else { 0.0 };
+        let Settings {
+            categories,
+            fold_categories,
+            fold_folders,
+            ..
+        } = &mut *settings;
         let count = |shelf: Shelf| {
             let fits = on_shelf(shelf, categories);
             library.series.iter().filter(|s| fits(s)).count()
         };
-        let found = finder::count(library, settings);
         let away = self.stats.is_some() || self.online.is_open() || self.finder;
+        let now = (!away).then_some(self.shelf);
         ScrollArea::vertical()
             .max_height(ui.available_height() - foot)
             .auto_shrink(false)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                for (name, shelf) in [
-                    ("All series", Shelf::All),
-                    ("Reading", Shelf::Only(State::Reading)),
-                    ("Unread", Shelf::Only(State::Unread)),
-                    ("Finished", Shelf::Only(State::Finished)),
+                for (icon, name, shelf) in [
+                    (icons::SHELF, "All series", Shelf::All),
+                    (icons::OPEN, "Reading", Shelf::Only(State::Reading)),
+                    (icons::SHUT, "Unread", Shelf::Only(State::Unread)),
+                    (icons::CHECK, "Finished", Shelf::Only(State::Finished)),
                 ] {
-                    if row(
-                        ui,
-                        name,
-                        Some(count(shelf)),
-                        !away && self.shelf == shelf,
-                        true,
-                    )
-                    .clicked()
-                    {
+                    let row = Row::new(icon, name).count(count(shelf));
+                    if row.on(now == Some(shelf)).show(ui).clicked() {
                         self.choose(shelf);
                     }
                 }
-                ui.add_space(6.0);
+                ui.add_space(12.0);
                 let on = self.online.is_open();
-                if row(ui, "Online sources", None, on, true).clicked() {
+                let row = Row::new(icons::WORLD, "Online sources").on(on);
+                if row.show(ui).clicked() {
                     self.side = false;
                     self.online.open();
                 }
                 let on = self.stats.is_some() && !on;
-                if row(ui, "Reading stats", None, on, true).clicked() {
+                let row = Row::new(icons::BARS, "Reading stats").on(on);
+                if row.show(ui).clicked() {
                     self.side = false;
                     self.online.close();
                     self.home();
                     *wish = Wish::ask(pane::Wish::Stats);
                 }
                 let on = self.finder && !self.online.is_open();
-                let some = (found > 0).then_some(found);
-                if row(ui, "Missing and duplicates", some, on, true).clicked() {
+                let mut row = Row::new(icons::MISSING, "Missing and duplicates").on(on);
+                if found > 0 {
+                    row = row.count(found);
+                }
+                if row.show(ui).clicked() {
                     self.side = false;
                     self.online.close();
                     self.home();
                     self.finder = true;
                 }
-                ui.add_space(4.0);
-                let size = vec2(ui.available_width(), 42.0);
-                ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+
+                ui.add_space(8.0);
+                let folds = (!categories.is_empty()).then_some(&mut *fold_categories);
+                part(ui, "Categories", folds, |ui| {
                     if theme::icon_button(ui, icons::PLUS, "New category", None).clicked() {
                         self.change(Edit::new(""));
                     }
-                    caption(ui, "Categories");
                 });
                 let mut change = None;
                 for (at, category) in categories.iter().enumerate() {
                     let shelf = Shelf::Category(at);
-                    let on = !away && self.shelf == shelf;
-                    let response = row(ui, &category.name, Some(count(shelf)), on, true);
+                    let on = now == Some(shelf);
+                    if *fold_categories && !on {
+                        continue;
+                    }
+                    let row = Row::new(icons::TAG, &category.name).count(count(shelf));
+                    let response = row.on(on).show(ui);
                     if response.clicked() {
                         self.choose(shelf);
                     }
@@ -525,9 +545,12 @@ impl Page {
                 if let Some(edit) = change {
                     self.change(edit);
                 }
-                ui.add_space(4.0);
-                let size = vec2(ui.available_width(), 42.0);
-                ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+
+                ui.add_space(8.0);
+                let internet = library.series.iter().any(|s| s.folder == ONLINE);
+                let some = internet || !library.folders.is_empty();
+                let folds = some.then_some(&mut *fold_folders);
+                part(ui, "Folders", folds, |ui| {
                     if theme::icon_button(ui, icons::PLUS, "Add a folder", None).clicked() {
                         *wish = Wish::ask(pane::Wish::Pick(Picking::Library));
                     }
@@ -535,31 +558,31 @@ impl Page {
                     if theme::icon_button(ui, icons::AGAIN, label, None).clicked() {
                         *wish = Wish::ask(pane::Wish::Scan);
                     }
-                    caption(ui, "Folders");
                 });
-                if library.series.iter().any(|s| s.folder == ONLINE) {
-                    let shelf = Shelf::Folder(ONLINE);
-                    let on = self.shelf == shelf && !away;
-                    if row(ui, "Internet", Some(count(shelf)), on, true).clicked() {
+                let shelf = Shelf::Folder(ONLINE);
+                let on = now == Some(shelf);
+                if internet && (on || !*fold_folders) {
+                    let row = Row::new(icons::WORLD, "Internet").count(count(shelf));
+                    if row.on(on).show(ui).clicked() {
                         self.choose(shelf);
                     }
                 }
                 for folder in &library.folders {
                     let shelf = Shelf::Folder(folder.number);
+                    let on = now == Some(shelf);
+                    if *fold_folders && !on {
+                        continue;
+                    }
                     let path = folder.path.display().to_string();
                     // The end of a long path says more than its beginning.
-                    let name = if path.chars().count() > 24 {
+                    let name = if path.chars().count() > 20 {
                         crate::book::title(&folder.path)
                     } else {
                         path.clone()
                     };
-                    let response = row(
-                        ui,
-                        &name,
-                        Some(count(shelf)),
-                        self.shelf == shelf && !away,
-                        folder.there,
-                    );
+                    let mut row = Row::new(icons::FOLDER, &name).count(count(shelf)).on(on);
+                    row.there = folder.there;
+                    let response = row.show(ui);
                     if response.clicked() {
                         self.choose(shelf);
                     }
@@ -578,6 +601,10 @@ impl Page {
                     });
                 }
             });
+        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 2.0), Sense::hover());
+        let edge = Stroke::new(1.0, theme::white(0.1));
+        ui.painter()
+            .hline(line.x_range().shrink(6.0), line.center().y, edge);
         if let Some((done, all)) = busy {
             let (rect, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
@@ -593,6 +620,12 @@ impl Page {
                 Rect::from_min_size(line.left_top() + vec2(0.0, 25.0), vec2(line.width(), 3.0));
             let accent = theme::accent(ui.ctx());
             progress(ui, at, done as f32 / all.max(1) as f32, accent);
+        }
+        let mut row = Row::new(icons::GEAR, "Settings");
+        row.end = shown(input(settings, Action::Options, Kind::Key));
+        if row.show(ui).clicked() {
+            self.side = false;
+            *wish = Wish::Do(Action::Options);
         }
     }
 
@@ -1152,17 +1185,6 @@ fn on_shelf<'a>(shelf: Shelf, categories: &'a [Category]) -> Box<dyn Fn(&Series)
     }
 }
 
-/// The name of a part of the shelves, before the buttons on its line.
-fn caption(ui: &Ui, name: &str) {
-    ui.painter().text(
-        ui.max_rect().left_center() + vec2(14.0, 0.0),
-        Align2::LEFT_CENTER,
-        name,
-        theme::text(14.0),
-        theme::FAINT,
-    );
-}
-
 pub fn one_state(volume: &Volume) -> String {
     let pages = volume.pages;
     match &volume.progress {
@@ -1223,11 +1245,7 @@ pub fn place_for(ui: &Ui) -> Place {
     }
 }
 
-fn end_buttons(ui: &mut Ui, settings: &Settings, wish: &mut Wish) {
-    let label = hint(settings, Action::Options, "Settings");
-    if theme::icon_button(ui, icons::GEAR, &label, None).clicked() {
-        *wish = Wish::Do(Action::Options);
-    }
+fn file_button(ui: &mut Ui, wish: &mut Wish) {
     if theme::icon_button(ui, icons::FILE, "Open a file", None).clicked() {
         *wish = Wish::ask(pane::Wish::Pick(Picking::File));
     }
@@ -1263,36 +1281,119 @@ pub fn heading(ui: &Ui, at: Pos2, words: &str) {
     ui.painter().galley(at, words, theme::TEXT);
 }
 
-/// A line of the shelves, with a number at its end.
-fn row(ui: &mut Ui, name: &str, count: Option<usize>, on: bool, there: bool) -> egui::Response {
-    let size = vec2(ui.available_width(), 33.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
-    if on {
-        theme::drop(ui.painter(), rect, 16);
-    } else if response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, 16, theme::white(0.09));
+/// A line of the left menu.
+struct Row<'a> {
+    icon: &'a str,
+    name: &'a str,
+    /// A number or a shortcut, at its end.
+    end: String,
+    /// It is what the window shows.
+    on: bool,
+    /// Whether what it stands for can be reached now.
+    there: bool,
+}
+
+impl<'a> Row<'a> {
+    fn new(icon: &'a str, name: &'a str) -> Self {
+        Self {
+            icon,
+            name,
+            end: String::new(),
+            on: false,
+            there: true,
+        }
     }
-    let tint = if there { theme::TEXT } else { theme::FAINT };
-    let inside = rect.shrink2(vec2(14.0, 0.0));
-    let count = count.map_or(String::new(), |n| n.to_string());
-    let font = if on {
-        theme::bold(15.0)
-    } else {
-        theme::text(15.0)
-    };
-    let number = ui.painter().text(
-        inside.right_center(),
-        Align2::RIGHT_CENTER,
-        count,
-        font.clone(),
-        tint,
-    );
-    let room = number.left() - inside.left() - 10.0;
-    let words = theme::one_line(ui, name, font, tint, room);
-    let at = pos2(inside.left(), rect.center().y - words.size().y / 2.0);
-    ui.painter().galley(at, words, tint);
-    response
+
+    fn count(mut self, count: usize) -> Self {
+        self.end = count.to_string();
+        self
+    }
+
+    fn on(mut self, on: bool) -> Self {
+        self.on = on;
+        self
+    }
+
+    fn show(self, ui: &mut Ui) -> egui::Response {
+        let size = vec2(ui.available_width(), ROW);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        response.widget_info(|| WidgetInfo::selected(Role::Button, true, self.on, self.name));
+        if self.on {
+            theme::drop(ui.painter(), rect, 16);
+        } else if response.hovered() || response.has_focus() {
+            ui.painter().rect_filled(rect, 16, theme::white(0.09));
+        }
+        let (tint, mark) = match (self.there, self.on) {
+            (false, _) => (theme::FAINT, theme::FAINT),
+            (true, true) => (theme::TEXT, theme::accent(ui.ctx())),
+            (true, false) => (theme::TEXT, theme::SOFT),
+        };
+        let icon = pos2(rect.left() + 22.0, rect.center().y);
+        let icon = Rect::from_center_size(icon, egui::Vec2::splat(17.0));
+        icons::draw(ui.painter(), self.icon, icon, mark);
+        let end = ui.painter().text(
+            rect.right_center() - vec2(14.0, 0.0),
+            Align2::RIGHT_CENTER,
+            self.end,
+            theme::text(13.5),
+            if self.on { theme::TEXT } else { theme::FAINT },
+        );
+        let font = if self.on {
+            theme::bold(15.0)
+        } else {
+            theme::text(15.0)
+        };
+        let left = rect.left() + 40.0;
+        let words = theme::one_line(ui, self.name, font, tint, end.left() - left - 8.0);
+        let at = pos2(left, rect.center().y - words.size().y / 2.0);
+        ui.painter().galley(at, words, tint);
+        response
+    }
+}
+
+/// The name of a part of the left menu, with buttons at the end of its line. A click on the name
+/// folds the part up, unless there is nothing in it.
+fn part(ui: &mut Ui, name: &str, folded: Option<&mut bool>, buttons: impl FnOnce(&mut Ui)) {
+    let size = vec2(ui.available_width(), 42.0);
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        buttons(ui);
+        let size = vec2(ui.available_width(), 32.0);
+        let sense = match folded {
+            Some(_) => Sense::click(),
+            None => Sense::hover(),
+        };
+        let (rect, response) = ui.allocate_exact_size(size, sense);
+        let words = ui.painter().text(
+            rect.left_center() + vec2(14.0, 0.0),
+            Align2::LEFT_CENTER,
+            name,
+            theme::text(14.0),
+            if response.hovered() && folded.is_some() {
+                theme::TEXT
+            } else {
+                theme::FAINT
+            },
+        );
+        let Some(folded) = folded else {
+            return;
+        };
+        let icon = if *folded {
+            icons::FOLDED
+        } else {
+            icons::UNFOLDED
+        };
+        let at = pos2(words.right() + 14.0, rect.center().y);
+        let at = Rect::from_center_size(at, egui::Vec2::splat(13.0));
+        icons::draw(ui.painter(), icon, at, theme::FAINT);
+        let verb = if *folded { "Show" } else { "Hide" };
+        let label = format!("{verb} {}", name.to_lowercase());
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+        theme::focus(ui, &response, 16);
+        if response.clicked() {
+            *folded = !*folded;
+        }
+    });
 }
 
 pub fn progress(ui: &Ui, line: Rect, share: f32, color: Color32) {

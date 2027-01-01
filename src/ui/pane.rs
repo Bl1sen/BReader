@@ -214,12 +214,16 @@ impl Pane {
         {
             self.browse(action, &ctx);
         }
+        if asleep && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+            self.card.seek(&ctx);
+        }
         let mut actions = Vec::new();
         for action in self.pressed(&ctx, shown.settings, pads) {
             if asleep {
                 match action {
                     Action::Help => self.card.toggle(Some(Section::Shortcuts)),
-                    Action::Back | Action::Options => self.card.close(),
+                    Action::Back => self.card.back(&ctx),
+                    Action::Options => self.card.close(),
                     _ => self.browse(action, &ctx),
                 }
                 break;

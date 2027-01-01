@@ -3,7 +3,7 @@
 use super::{
     icons,
     online::field,
-    settings::{heading, line, words},
+    settings::{button as found, heading, line, words},
     theme,
 };
 use crate::{
@@ -26,7 +26,12 @@ pub fn button(ui: &mut Ui, settings: &mut Settings) -> bool {
     ui.painter().rect_filled(rect, 18, theme::white(strength));
     let icon = Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), Vec2::splat(18.0));
     icons::draw(ui.painter(), icons::PERSON, icon, theme::SOFT);
-    let room = rect.width() - 42.0 - 16.0;
+    let fold = Rect::from_center_size(
+        pos2(rect.right() - 21.0, rect.center().y),
+        Vec2::splat(14.0),
+    );
+    icons::draw(ui.painter(), icons::UNFOLDED, fold, theme::FAINT);
+    let room = rect.width() - 42.0 - 38.0;
     let words = theme::one_line(ui, &name, theme::bold(15.0), theme::TEXT, room);
     let at = pos2(rect.left() + 42.0, rect.center().y - words.size().y / 2.0);
     ui.painter().galley(at, words, theme::TEXT);
@@ -167,7 +172,7 @@ impl Profiles {
             let enter = typed.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let named = !self.new.trim().is_empty();
             let add = ui.add_enabled_ui(named, |ui| {
-                theme::button(ui, Some(icons::PLUS), "Add profile", true).clicked()
+                found(ui, Some(icons::PLUS), "Add profile", true).clicked()
             });
             if named && (add.inner || enter) {
                 settings.add_profile(&self.new);
