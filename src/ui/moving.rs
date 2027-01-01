@@ -23,11 +23,24 @@ pub enum Moved {
     Failed(String, String),
 }
 
-/// What of `found` is most likely the series of this title: one of the same title, or else the
-/// first.
+/// What of `found` has this title. Anything else would be a guess that swaps a series for
+/// another with nobody looking.
 pub fn best<'a>(title: &str, found: &'a [Manga]) -> Option<&'a Manga> {
     let same = |m: &&Manga| m.title().trim().eq_ignore_ascii_case(title.trim());
-    found.iter().find(same).or_else(|| found.first())
+    found.iter().find(same)
+}
+
+/// Whether `old` can go to what was `found` for it: something with chapters, if it had some.
+fn outcome(old: Arc<Series>, found: anyhow::Result<Series>) -> Moved {
+    let title = old.manga.title().to_owned();
+    match found {
+        Ok(new) if new.id() == old.id() => Moved::Failed(title, "it is there already".into()),
+        Ok(new) if new.chapters.is_empty() && !old.chapters.is_empty() => {
+            Moved::Failed(title, format!("{} has no chapters of it", new.site))
+        }
+        Ok(new) => Moved::Done(old, new),
+        Err(error) => Moved::Failed(title, format!("{error:#}")),
+    }
 }
 
 /// Finds the new series of each of `old` at `target`, with their chapters, one after another.
@@ -49,7 +62,9 @@ pub fn start(
                         Target::Source(id, name) => {
                             let found = online.search(id, &title, false, &|| false)?;
                             let Some(manga) = best(&title, &found.manga) else {
-                                anyhow::bail!("{name} has nothing of that name");
+                                anyhow::bail!(
+                                    "{name} has nothing of the same name. Move it on its own"
+                                );
                             };
                             Series {
                                 source: id.clone(),
@@ -61,13 +76,7 @@ pub fn start(
                     };
                     online.update(&new, Reason::Wanted)
                 });
-                match found {
-                    Ok(new) if new.id() == old.id() => {
-                        Moved::Failed(title, "It is there already".into())
-                    }
-                    Ok(new) => Moved::Done(old, new),
-                    Err(error) => Moved::Failed(title, format!("{error:#}")),
-                }
+                outcome(old, found)
             })
             .collect();
         let _ = send.send(all);
@@ -81,12 +90,43 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn manga(title: &str) -> Manga {
+        Manga(json!({"url": format!("/{title}"), "title": title}))
+    }
+
+    fn series(source: &str, chapters: usize) -> Series {
+        let chapter = |n| serde_json::from_value(json!({"url": format!("/{n}"), "name": "c"}));
+        Series {
+            source: source.into(),
+            site: source.into(),
+            manga: manga("Blue Sea"),
+            chapters: (0..chapters).map(|n| chapter(n).unwrap()).collect(),
+        }
+    }
+
     #[test]
-    fn the_same_title_is_taken_first() {
-        let manga = |title: &str| Manga(json!({"url": format!("/{title}"), "title": title}));
-        let found = [manga("Blue Sea 2"), manga("blue sea"), manga("Other")];
+    fn only_the_same_title_is_taken() {
+        let found = [manga("Blue Sea 2"), manga(" blue sea "), manga("Other")];
         assert_eq!(best("Blue Sea", &found).unwrap().title(), "blue sea");
-        assert_eq!(best("Red", &found).unwrap().title(), "Blue Sea 2");
+        assert!(best("Red", &found).is_none(), "nothing else is a guess");
         assert!(best("Red", &[]).is_none());
+    }
+
+    #[test]
+    fn a_series_is_moved_only_to_one_with_chapters() {
+        let old = Arc::new(series("A", 3));
+        let done = |m: &Moved| matches!(m, Moved::Done(..));
+        assert!(done(&outcome(old.clone(), Ok(series("B", 4)))));
+        assert!(
+            !done(&outcome(old.clone(), Ok(series("B", 0)))),
+            "none there"
+        );
+        assert!(
+            !done(&outcome(old.clone(), Ok(series("A", 3)))),
+            "the same one"
+        );
+        assert!(!done(&outcome(old, Err(anyhow::anyhow!("offline")))));
+        let empty = Arc::new(series("A", 0));
+        assert!(done(&outcome(empty, Ok(series("B", 0)))), "nothing is lost");
     }
 }

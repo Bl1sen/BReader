@@ -4053,7 +4053,7 @@ fn a_source_is_searched_with_its_filters() {
     assert_eq!(sent[0]["state"], 0);
 }
 
-/// Two sources with the same series, one with a chapter more.
+/// Sources with the same series under other titles, with a chapter more than A.
 struct Two;
 
 impl Answers for Two {
@@ -4068,19 +4068,22 @@ impl Answers for Two {
         Ok(match what {
             "load" => {
                 let jar = with["jar"].as_str().unwrap();
-                let name = if jar.ends_with("B-1.jar") { "B" } else { "A" };
+                let name = ["A", "B", "C", "D"]
+                    .into_iter()
+                    .find(|n| jar.ends_with(&format!("{n}-1.jar")))
+                    .unwrap();
                 json!([{"id": name, "name": name, "lang": "en"}])
             }
             "search" => {
-                let title = if source == "B" {
-                    "Some Manga (B)"
-                } else {
-                    "Some Manga"
+                let title = match &source[..] {
+                    "B" => "Some Manga (B)",
+                    "D" => "Some Manga 2",
+                    _ => "Some Manga",
                 };
                 json!({"mangas": [{"url": format!("/{source}/m"), "title": title}]})
             }
             "update" => {
-                let count = if source == "B" { 4 } else { 3 };
+                let count = if source == "A" { 3 } else { 4 };
                 let chapter = |n: usize| {
                     json!({"url": format!("/{source}/c/{n}"), "name": format!("Chapter {n}"),
                            "chapterNumber": n})
@@ -4097,7 +4100,7 @@ impl Answers for Two {
 }
 
 fn two_sources(folder: &Path) -> (breader::online::Series, Harness<'static, App>) {
-    let installed = ["A", "B"].map(|name| {
+    let installed = ["A", "B", "C", "D"].map(|name| {
         serde_json::json!({
             "package": name, "name": name, "version": "1", "code": 1, "key": "ab", "icon": "",
             "adult": false, "sources": [{"id": name, "name": name, "lang": "en"}],
@@ -4129,8 +4132,14 @@ fn two_sources(folder: &Path) -> (breader::online::Series, Harness<'static, App>
             .save_progress(&old.chapter_id(&old.chapters[1]), &read)
             .unwrap();
         store.set_note(&old.id(), "keep this").unwrap();
+        let mut shelf = breader::store::Category {
+            name: "Shelf".into(),
+            ..Default::default()
+        };
+        shelf.picked.insert(old.id());
         let settings = Settings {
             look_up: false,
+            categories: vec![shelf],
             ..Default::default()
         };
         store.save_settings(&settings).unwrap();
@@ -4178,6 +4187,11 @@ fn moved(database: &Path, old: &breader::online::Series, source: &str) {
         store.marks().unwrap()[&new.id().to_lowercase()].1,
         "keep this"
     );
+    let picked = &store.settings().unwrap().categories[0].picked;
+    assert!(
+        picked.contains(&new.id()) && !picked.contains(&old.id()),
+        "{picked:?}"
+    );
 }
 
 #[test]
@@ -4211,27 +4225,41 @@ fn several_series_are_moved_to_a_source() {
     let folder = tempfile::tempdir().unwrap();
     let (old, mut window) = two_sources(folder.path());
     window.run_steps(3);
-    until(&mut window, "the series", |w| {
-        w.query_by_role_and_label(Role::Button, "Some Manga")
-            .is_some()
-    });
-    window
-        .get_by_role_and_label(Role::CheckBox, "Select Some Manga")
-        .click();
-    window.run_steps(4);
-    window.get_by_role_and_label(Role::Button, "More").click();
-    window.run_steps(4);
-    window.get_by_label("Move to a source").click();
-    window.run_steps(4);
-    picture(&mut window, "move several");
-    window.get_by_label("B").click();
-    window.run_steps(4);
+    let move_to = |window: &mut Harness<'_, App>, source: &str| {
+        until(window, "the series", |w| {
+            w.query_by_role_and_label(Role::Button, "Some Manga")
+                .is_some()
+        });
+        window
+            .get_by_role_and_label(Role::CheckBox, "Select Some Manga")
+            .click();
+        window.run_steps(4);
+        window.get_by_role_and_label(Role::Button, "More").click();
+        window.run_steps(4);
+        window.get_by_label("Move to a source").click();
+        window.run_steps(4);
+        picture(window, "move several");
+        window.get_by_label(source).click();
+        window.run_steps(4);
+    };
     let database = folder.path().join("reader.db");
+    // D has it only under another title: that is no reason to swap it.
+    move_to(&mut window, "D");
+    // The fake answers at once; what is said is only painted.
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(50));
+        window.run_steps(1);
+    }
+    picture(&mut window, "move nothing");
+    let store = Store::open(&database).unwrap();
+    assert!(store.online_series(&old.id()).unwrap().is_some());
+    drop(store);
+    move_to(&mut window, "C");
     until(&mut window, "the move", |_| {
         let store = Store::open(&database).unwrap();
         store.online_series(&old.id()).unwrap().is_none()
     });
-    moved(&database, &old, "B");
+    moved(&database, &old, "C");
 }
 
 /// Selects everything.

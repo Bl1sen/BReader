@@ -668,19 +668,24 @@ impl App {
     /// Puts moved series in the library in place of the old ones.
     fn save_moved(&mut self, all: Vec<moving::Moved>) {
         let (mut done, mut failed) = (0, Vec::new());
+        // As they are now, with what was read since the library was last loaded.
+        let progress = self.store.online_progress().unwrap_or_default();
+        let bookmarks = self.store.bookmarks().unwrap_or_default();
+        let queued = self.downloader.states();
         for moved in all {
             match moved {
                 moving::Moved::Done(old, new) => {
-                    let library = &self.library;
-                    let carried = crate::online::migrate::carry(
-                        &old,
-                        &new,
-                        &library.online,
-                        &library.bookmarks,
-                    );
+                    let carried = crate::online::migrate::carry(&old, &new, &progress, &bookmarks);
                     match self.store.migrate(&old.id(), &new, &carried) {
                         Ok(()) => {
                             self.settings.move_series(&old.id(), &new.id());
+                            // Its files stay, but nothing more comes from where it was.
+                            let waiting: Vec<String> = queued
+                                .iter()
+                                .filter(|(_, (series, _))| *series == old.id())
+                                .map(|(chapter, _)| chapter.clone())
+                                .collect();
+                            self.downloader.cancel(&waiting);
                             done += 1;
                         }
                         Err(error) => failed.push(format!("{} ({error:#})", old.manga.title())),

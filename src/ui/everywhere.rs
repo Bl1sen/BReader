@@ -260,7 +260,9 @@ impl Everywhere {
                 ui.horizontal(|ui| {
                     title(ui, &source.name);
                     faint(ui, language(&source.lang));
+                    // Its own page opens what is clicked, where this moves it.
                     if (some.more || count > shown)
+                        && self.moving.is_none()
                         && theme::chip(ui, "Show all", false)
                             .on_hover_text(format!("Show all from {}", source.name))
                             .clicked()

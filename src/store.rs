@@ -1071,8 +1071,13 @@ impl Store {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let key = new.id();
         for (id, progress, read_at) in &carried.progress {
+            // What was read there already stays, if it was finished or read later.
             change.execute(
-                "INSERT OR REPLACE INTO books VALUES(?1, ?2, ?3)",
+                "INSERT INTO books VALUES(?1, ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET progress = excluded.progress,
+                     read_at = excluded.read_at
+                 WHERE NOT coalesce(json_extract(books.progress, '$.finished'), 0)
+                     AND books.read_at < excluded.read_at",
                 params![id, serde_json::to_string(progress)?, read_at],
             )?;
         }
@@ -2020,6 +2025,24 @@ mod tests {
             progress: vec![(new.chapter_id(&new.chapters[0]), read.clone(), 1234)],
             bookmarks: vec![(new.chapter_id(&new.chapters[0]), "note".into())],
         };
+        // Read further there already: that stays.
+        let there = (
+            new.chapter_id(&new.chapters[0]),
+            Progress {
+                page: 3,
+                ..read.clone()
+            },
+        );
+        store.save_progress(&there.0, &there.1).unwrap();
+        let later = store.online_progress().unwrap()[&there.0].1;
+        let carried_later = online::migrate::Carried {
+            progress: vec![(there.0.clone(), Progress::default(), later - 1)],
+            bookmarks: Vec::new(),
+        };
+        store.migrate(&old.id(), &new, &carried_later).unwrap();
+        assert_eq!(store.online_progress().unwrap()[&there.0].0.page, 3);
+        store.save_online(&old).unwrap();
+        store.db.execute("DELETE FROM books", []).unwrap();
         store.migrate(&old.id(), &new, &carried).unwrap();
         assert!(store.online_series(&old.id()).unwrap().is_none());
         assert!(store.online_series(&new.id()).unwrap().is_some());
