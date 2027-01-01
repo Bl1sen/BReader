@@ -61,6 +61,18 @@ fn language(code: &str) -> &str {
     }
 }
 
+/// Chooses in which language extensions are offered.
+pub fn language_button(ui: &mut Ui, settings: &mut Settings) {
+    let chosen = theme::button(ui, None, language(&settings.language), false);
+    egui::Popup::menu(&chosen).show(|ui| {
+        let to = &mut settings.language;
+        ui.radio_value(to, String::new(), language(""));
+        for (code, name) in LANGUAGES {
+            ui.radio_value(to, code.into(), name);
+        }
+    });
+}
+
 /// Something slow that another thread does.
 pub struct Task<T>(Receiver<Result<T>>);
 
@@ -253,6 +265,11 @@ impl Page {
 
     pub fn open(&mut self) {
         self.views = vec![View::Sources];
+    }
+
+    /// Opens the page with stores and extensions.
+    pub fn open_stores(&mut self) {
+        self.views = vec![View::Sources, View::Stores];
     }
 
     pub fn close(&mut self) {
@@ -518,15 +535,7 @@ impl Page {
                 title(ui, "Extensions");
                 if !state.stores.is_empty() {
                     ui.add_space(12.0);
-                    let now = around.settings.language.clone();
-                    let chosen = theme::button(ui, None, language(&now), false);
-                    egui::Popup::menu(&chosen).show(|ui| {
-                        let to = &mut around.settings.language;
-                        ui.radio_value(to, String::new(), language(""));
-                        for (code, name) in LANGUAGES {
-                            ui.radio_value(to, code.into(), name);
-                        }
-                    });
+                    language_button(ui, around.settings);
                     if self.refresh.is_some() {
                         ui.add(egui::Spinner::new().size(24.0));
                     } else if theme::icon_button(ui, icons::AGAIN, "Load the lists again", None)

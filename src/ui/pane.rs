@@ -7,7 +7,7 @@ use super::{
     pad::{self, Button},
     reader::{self, Reader},
     screens,
-    shortcuts::Shortcuts,
+    settings::{self, Card, Section},
     start, theme,
 };
 use crate::{
@@ -101,7 +101,7 @@ pub struct Pane {
     pub active: Option<usize>,
     pub page: library::Page,
     pub toast: Toast,
-    pub shortcuts: Shortcuts,
+    pub card: Card,
     title: String,
     moving: Option<Moving>,
     /// Where the stick points in the library, and when it moves on again.
@@ -117,7 +117,7 @@ impl Pane {
             active: None,
             page,
             toast: Toast::default(),
-            shortcuts: Shortcuts::default(),
+            card: Card::default(),
             title: String::new(),
             moving: None,
             stick: None,
@@ -184,9 +184,9 @@ impl Pane {
             wishes.push(Wish::Open(path, Place::Here));
         }
 
-        let asleep = self.shortcuts.open;
-        if self.active.is_none()
-            && !asleep
+        let asleep = self.card.is_open();
+        if (asleep || self.active.is_none())
+            && !self.card.is_waiting()
             && let Some(action) = self.pointed(pads.left, Instant::now(), &ctx)
         {
             self.browse(action, &ctx);
@@ -194,7 +194,11 @@ impl Pane {
         let mut actions = Vec::new();
         for action in self.pressed(&ctx, shown.settings, pads) {
             if asleep {
-                self.shortcuts.toggle();
+                match action {
+                    Action::Help => self.card.toggle(Some(Section::Shortcuts)),
+                    Action::Back | Action::Options => self.card.close(),
+                    _ => self.browse(action, &ctx),
+                }
                 break;
             }
             if self.general(action, &ctx, &mut wishes) {
@@ -222,11 +226,12 @@ impl Pane {
             && shown.library.series.is_empty()
             && !self.page.online.is_open()
         {
-            match start::show(&mut inside, shown.recent) {
+            match start::show(&mut inside, shown.recent, shown.settings) {
                 start::Wish::Nothing => {}
                 start::Wish::File => wishes.push(Wish::Pick(Picking::File)),
                 start::Wish::Folder => wishes.push(Wish::Pick(Picking::Folder)),
                 start::Wish::Online => self.page.online.open(),
+                start::Wish::Settings => self.card.toggle(None),
                 start::Wish::Library => wishes.push(Wish::Pick(Picking::Library)),
                 start::Wish::Open(path) => wishes.push(Wish::Open(path, Place::Here)),
             }
@@ -252,8 +257,35 @@ impl Pane {
             egui::Spinner::new().paint_at(ui, area.shrink(18.0));
         }
         let presses = if asleep { &pads.presses[..] } else { &[] };
-        self.shortcuts
-            .show(ui, window, shown.settings, presses, &mut self.toast);
+        let before = (shown.settings.fit, shown.settings.guided);
+        let before = (before, shown.settings.layout, shown.settings.direction);
+        let around = settings::Around {
+            library: shown.library,
+            settings: shown.settings,
+            saved_in: &self.page.saved_in,
+            pads: presses,
+            toast: &mut self.toast,
+        };
+        match self.card.show(ui, window, around) {
+            settings::Wish::Nothing => {}
+            settings::Wish::Stores => {
+                self.card.close();
+                self.page.stores();
+                if self.active.is_some() {
+                    self.show_tab(None);
+                    wishes.push(Wish::Home);
+                }
+            }
+            settings::Wish::Ask(wish) => wishes.push(wish),
+        }
+        let after = (shown.settings.fit, shown.settings.guided);
+        let after = (after, shown.settings.layout, shown.settings.direction);
+        if before != after
+            && let Some(reader) = self.active.and_then(|at| self.tabs.get_mut(at))
+        {
+            // The pages lie differently now.
+            reader.go(reader.page());
+        }
         self.toast.show(ui);
 
         let title = self
@@ -268,14 +300,14 @@ impl Pane {
 
     /// Everything that was pressed in this frame, whether by key, mouse or controller.
     fn pressed(&self, ctx: &Context, settings: &Settings, pads: &Pads) -> Vec<Action> {
-        if self.shortcuts.is_waiting() {
+        if self.card.is_waiting() {
             return Vec::new();
         }
         let reading = self.active.is_some();
-        let asleep = self.shortcuts.open;
+        let asleep = self.card.is_open();
         let wanted = |action: Action| {
             if asleep {
-                matches!(action, Action::Help | Action::Back)
+                matches!(action, Action::Help | Action::Options | Action::Back)
             } else {
                 reading || action.is_general()
             }
@@ -286,7 +318,7 @@ impl Pane {
         actions.extend(
             from_pad
                 .filter_map(|&button| controls::of_pad(settings, button))
-                .filter(|&a| !asleep || wanted(a)),
+                .filter(|&a| !asleep || wanted(a) || is_move(a)),
         );
         if !asleep && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F11)) {
             actions.push(Action::Full);
@@ -327,7 +359,8 @@ impl Pane {
     /// Does what concerns the whole window. Returns whether it was such an action.
     fn general(&mut self, action: Action, ctx: &Context, wishes: &mut Vec<Wish>) -> bool {
         match action {
-            Action::Help => self.shortcuts.toggle(),
+            Action::Help => self.card.toggle(Some(Section::Shortcuts)),
+            Action::Options => self.card.toggle(None),
             Action::Full => {
                 let full = ctx.input(|i| i.viewport().fullscreen == Some(true));
                 ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!full));
@@ -358,7 +391,7 @@ impl Pane {
         true
     }
 
-    /// Moving through the library without a mouse.
+    /// Moving through the library or the settings without a mouse.
     fn browse(&mut self, action: Action, ctx: &Context) {
         let direction = match action {
             Action::Back => {
@@ -378,13 +411,19 @@ impl Pane {
                 });
                 return;
             }
+            Action::Left if self.card.is_open() && self.card.slide(-1.0) => return,
+            Action::Right if self.card.is_open() && self.card.slide(1.0) => return,
             Action::Left => FocusDirection::Left,
             Action::Right => FocusDirection::Right,
             Action::Up => FocusDirection::Up,
             Action::Down => FocusDirection::Down,
             _ => return,
         };
-        let first = self.page.first();
+        let first = if self.card.is_open() {
+            self.card.first()
+        } else {
+            self.page.first()
+        };
         ctx.memory_mut(|m| match (m.focused(), first) {
             (None, Some(first)) => m.request_focus(first),
             (None, None) => m.move_focus(FocusDirection::Next),
@@ -411,7 +450,7 @@ impl Pane {
             actions,
             left: pads.left,
             right: pads.right,
-            asleep: self.shortcuts.open,
+            asleep: self.card.is_open(),
         };
         match reader.show(ui, shown.settings, &mut self.toast, &input) {
             reader::Wish::Stay => {}
@@ -553,6 +592,14 @@ impl Pane {
         }
         ctx.request_repaint();
     }
+}
+
+/// What a controller does in the settings, apart from closing them.
+fn is_move(action: Action) -> bool {
+    matches!(
+        action,
+        Action::Left | Action::Right | Action::Up | Action::Down | Action::Next
+    )
 }
 
 fn tab(ui: &mut Ui, rect: Rect, name: &str, on: bool, right: f32) -> egui::Response {

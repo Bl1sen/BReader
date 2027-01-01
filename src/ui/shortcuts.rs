@@ -1,4 +1,4 @@
-//! The card that lists all shortcuts and changes them.
+//! The part of the settings that lists all shortcuts and changes them.
 
 use super::{
     Toast,
@@ -8,22 +8,21 @@ use super::{
 };
 use crate::store::Settings;
 use eframe::egui::{
-    self, Align2, Color32, Event, Key, PointerButton, Rect, RichText, Role, ScrollArea, Sense, Ui,
-    UiBuilder, WidgetInfo, pos2, vec2,
+    self, Align2, Event, Key, PointerButton, Rect, RichText, Role, ScrollArea, Sense, Ui,
+    WidgetInfo, pos2, vec2,
 };
 
 const CHIP: f32 = 116.0;
 
 #[derive(Default)]
 pub struct Shortcuts {
-    pub open: bool,
     /// Waiting for a button for this row and column.
     waiting: Option<(usize, Kind)>,
 }
 
 impl Shortcuts {
-    pub fn toggle(&mut self) {
-        self.open = !self.open;
+    /// Stops waiting for a button.
+    pub fn forget(&mut self) {
         self.waiting = None;
     }
 
@@ -82,37 +81,11 @@ impl Shortcuts {
     pub fn show(
         &mut self,
         ui: &mut Ui,
-        window: Rect,
         settings: &mut Settings,
         pads: &[Button],
         toast: &mut Toast,
     ) {
-        if !self.open {
-            return;
-        }
         self.listen(ui, settings, pads, toast);
-        let veil = ui.interact(window, ui.scope_id().with("veil"), Sense::click_and_drag());
-        ui.painter()
-            .rect_filled(window, 0, Color32::from_black_alpha(130));
-        if veil.clicked() {
-            if self.waiting.take().is_none() {
-                self.open = false;
-            }
-            return;
-        }
-        let size = vec2(700.0, 820.0).min(window.size() - vec2(24.0, 24.0));
-        let area = Rect::from_center_size(window.center(), size);
-        let area = Rect::from_min_size(area.min.round(), size);
-        theme::solid(ui, area, "shortcuts");
-        theme::glass(ui.painter(), area, 30, true);
-        let inside = area.shrink2(vec2(26.0, 20.0));
-        let mut ui = ui.new_child(UiBuilder::new().id_salt("shortcuts").max_rect(inside));
-        let ui = &mut ui;
-        ui.label(
-            RichText::new("Shortcuts")
-                .font(theme::bold(20.0))
-                .color(theme::TEXT),
-        );
         ui.label(
             RichText::new(match self.waiting {
                 Some((_, Kind::Key)) => {

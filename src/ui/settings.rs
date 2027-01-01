@@ -1,0 +1,590 @@
+//! The card with all settings. It lies over the library or a book, so nothing has to be closed.
+
+use super::{
+    Picking, Toast, icons, online,
+    pad::Button,
+    pane,
+    shortcuts::Shortcuts,
+    theme::{self, Room},
+};
+use crate::{
+    book::Direction,
+    home::DATABASE,
+    library::Library,
+    picture::Scaling,
+    store::{Behind, Fit, Layout, Settings, Sort},
+};
+use eframe::egui::{
+    self, Align, Color32, Id, Key, Modifiers, Order, Rect, Response, RichText, Role, ScrollArea,
+    Sense, Ui, UiBuilder, WidgetInfo,
+    text::{LayoutJob, TextFormat},
+    vec2,
+};
+use std::{ops::RangeInclusive, path::Path};
+
+/// Narrower cards have the names of the sections above them instead of beside them.
+const ROOMY: f32 = 820.0;
+const SIDE: f32 = 176.0;
+/// Room for the choices at the end of a line.
+const CONTROL: f32 = 300.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Section {
+    #[default]
+    Reading,
+    Look,
+    Library,
+    Online,
+    Shortcuts,
+}
+
+const SECTIONS: [(Section, Option<&str>, &str); 5] = [
+    (Section::Reading, None, "Reading"),
+    (Section::Look, None, "Look"),
+    (Section::Library, None, "Library"),
+    (Section::Online, None, "Online"),
+    (Section::Shortcuts, None, "Shortcuts"),
+];
+
+pub enum Wish {
+    Nothing,
+    /// The page with extension stores.
+    Stores,
+    /// Something only the app can do.
+    Ask(pane::Wish),
+}
+
+/// What the card needs to know.
+pub struct Around<'a> {
+    pub library: &'a Library,
+    pub settings: &'a mut Settings,
+    /// Where everything is saved.
+    pub saved_in: &'a Path,
+    /// Buttons of the controller, while the card is open.
+    pub pads: &'a [Button],
+    pub toast: &'a mut Toast,
+}
+
+#[derive(Default)]
+pub struct Card {
+    open: bool,
+    section: Section,
+    shortcuts: Shortcuts,
+    /// The name of the section shown, where moving with keys or a controller begins.
+    first: Option<Id>,
+    /// The control the keyboard is on.
+    focused: Option<Id>,
+    sliding: Sliding,
+}
+
+/// Moves a slider without a mouse.
+#[derive(Default)]
+struct Sliding {
+    /// The keyboard or controller is on a slider.
+    on: bool,
+    /// Steps still to be made, to the left if negative.
+    steps: f32,
+}
+
+impl Card {
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Whether the next button pressed is the new one for a shortcut.
+    pub fn is_waiting(&self) -> bool {
+        self.open && self.shortcuts.is_waiting()
+    }
+
+    pub fn first(&self) -> Option<Id> {
+        self.first
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.shortcuts.forget();
+    }
+
+    /// Opens the section, or whichever was open last. Closes the card if that is shown already.
+    pub fn toggle(&mut self, section: Option<Section>) {
+        if self.open && section.is_none_or(|section| section == self.section) {
+            self.close();
+            return;
+        }
+        self.open = true;
+        self.shortcuts.forget();
+        if let Some(section) = section {
+            self.section = section;
+        }
+    }
+
+    /// Takes a step to a side for the slider in focus. Returns whether there is one.
+    pub fn slide(&mut self, step: f32) -> bool {
+        if self.sliding.on {
+            self.sliding.steps += step;
+        }
+        self.sliding.on
+    }
+
+    pub fn show(&mut self, ui: &Ui, window: Rect, around: Around<'_>) -> Wish {
+        if !self.open {
+            return Wish::Nothing;
+        }
+        let ctx = ui.ctx().clone();
+        let area = egui::Area::new(theme::id("settings"))
+            .order(Order::Foreground)
+            .fixed_pos(window.min)
+            .default_size(window.size())
+            .constrain(false)
+            .fade_in(false);
+        // Or Tab would go on to what lies under the card.
+        ctx.memory_mut(|m| m.set_modal_layer(area.layer()));
+        area.show(&ctx, |ui| {
+            ui.set_clip_rect(window);
+            self.card(ui, window, around)
+        })
+        .inner
+    }
+
+    fn card(&mut self, ui: &mut Ui, window: Rect, mut around: Around<'_>) -> Wish {
+        let veil = ui.allocate_rect(window, theme::unfocused());
+        ui.painter()
+            .rect_filled(window, 0, Color32::from_black_alpha(130));
+        if veil.clicked() {
+            if self.is_waiting() {
+                self.shortcuts.forget();
+            } else {
+                self.close();
+            }
+            return Wish::Nothing;
+        }
+        let size = vec2(940.0, 760.0).min(window.size() - vec2(24.0, 24.0));
+        let area = Rect::from_center_size(window.center(), size);
+        let area = Rect::from_min_size(area.min.round(), size);
+        theme::solid(ui, area, "card");
+        theme::glass(ui.painter(), area, 30, true);
+
+        let roomy = size.x >= ROOMY;
+        let mut inside = area.shrink2(vec2(26.0, 20.0));
+        let mut head = ui.new_child(
+            UiBuilder::new()
+                .id_salt("head")
+                .max_rect(Rect::from_min_size(inside.min, vec2(inside.width(), 42.0)))
+                .layout(egui::Layout::right_to_left(Align::Center)),
+        );
+        if theme::icon_button(&mut head, icons::CROSS, "Close settings", None).clicked() {
+            self.close();
+            return Wish::Nothing;
+        }
+        head.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+            ui.label(
+                RichText::new("Settings")
+                    .font(theme::bold(22.0))
+                    .color(theme::TEXT),
+            );
+        });
+        inside.min.y += 54.0;
+        let before = self.section;
+        if roomy {
+            let side = Rect::from_min_size(inside.min, vec2(SIDE, inside.height()));
+            let mut ui = ui.new_child(UiBuilder::new().id_salt("sections").max_rect(side));
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (section, _, name) in SECTIONS {
+                let on = section == self.section;
+                let response = tab(&mut ui, name, on);
+                if on {
+                    self.first = Some(response.id);
+                }
+                if response.clicked() {
+                    self.section = section;
+                }
+            }
+            let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
+            ui.painter().text(
+                side.left_bottom() + vec2(14.0, 0.0),
+                egui::Align2::LEFT_BOTTOM,
+                version,
+                theme::text(13.0),
+                theme::FAINT,
+            );
+            inside.min.x += SIDE + 24.0;
+        } else {
+            let row = Rect::from_min_size(inside.min, vec2(inside.width(), 38.0));
+            let mut ui = ui.new_child(UiBuilder::new().id_salt("sections").max_rect(row));
+            let room = Room::All(row.width());
+            theme::choice(&mut ui, "section", &mut self.section, &SECTIONS, room);
+            self.first = None;
+            inside.min.y += 50.0;
+        }
+        if before != self.section {
+            self.shortcuts.forget();
+        }
+
+        let mut wish = Wish::Nothing;
+        // Each section has its own, or one would be scrolled like the one before.
+        let salt = ("section", self.section as u8);
+        let mut ui = ui.new_child(UiBuilder::new().id_salt(salt).max_rect(inside));
+        let ui = &mut ui;
+        let steps = std::mem::take(&mut self.sliding.steps);
+        self.sliding.on = false;
+        if self.section == Section::Shortcuts {
+            self.shortcuts
+                .show(ui, around.settings, around.pads, around.toast);
+            return wish;
+        }
+        let focused = ui.ctx().memory(|m| m.focused());
+        let moved = focused.filter(|_| focused != self.focused);
+        self.focused = focused;
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            // Beside the scroll bar.
+            ui.set_width(ui.available_width() - 14.0);
+            let sliding = &mut self.sliding;
+            sliding.steps = steps;
+            match self.section {
+                Section::Reading => reading(ui, around.settings, sliding),
+                Section::Look => look(ui, around.settings, sliding),
+                Section::Library => library(ui, &mut around, &mut wish),
+                Section::Online => sources(ui, around.settings, &mut wish),
+                Section::Shortcuts => {}
+            }
+            sliding.steps = 0.0;
+            // Keeps what the keyboard is on in view.
+            let own = ui.layer_id();
+            if let Some(response) = moved.and_then(|id| ui.ctx().read_response(id))
+                && response.layer_id == own
+                && inside.x_range().contains(response.rect.center().x)
+            {
+                ui.scroll_to_rect(response.rect.expand(20.0), None);
+            }
+        });
+        wish
+    }
+}
+
+fn reading(ui: &mut Ui, settings: &mut Settings, sliding: &mut Sliding) {
+    heading(ui, "Books");
+    let ways = [
+        (Direction::RightToLeft, None, "Right to left"),
+        (Direction::LeftToRight, None, "Left to right"),
+    ];
+    let note = "Books that say their own direction, or that you changed while reading, keep it.";
+    choose(ui, "Direction", note, &mut settings.direction, &ways);
+    let layouts = [
+        (Layout::Single, None, "One page"),
+        (Layout::Double, None, "Two pages"),
+    ];
+    let note = "Books that you changed while reading keep their own layout.";
+    choose(ui, "Layout", note, &mut settings.layout, &layouts);
+    let fits = [
+        (Fit::Page, None, "Page"),
+        (Fit::Width, None, "Width"),
+        (Fit::Full, None, "Full size"),
+    ];
+    choose(ui, "Fit", "", &mut settings.fit, &fits);
+    let gap = &mut settings.gap;
+    range(ui, "Space between pages", gap, 0.0..=40.0, " px", sliding);
+    toggle(
+        ui,
+        "Crop borders",
+        "Cuts away empty margins, so that the art is larger.",
+        &mut settings.crop,
+    );
+    toggle(
+        ui,
+        "Panel by panel",
+        "Fills the window with one panel after another.",
+        &mut settings.guided,
+    );
+    ui.add_space(18.0);
+    heading(ui, "Webtoons");
+    toggle(
+        ui,
+        "Spot webtoons by themselves",
+        "Tall, narrow pages open as one long strip.",
+        &mut settings.spot_webtoons,
+    );
+    let width = &mut settings.strip_width;
+    range(ui, "Strip width", width, 20.0..=100.0, "%", sliding);
+    let speed = &mut settings.scroll_speed;
+    range(ui, "Auto-scroll speed", speed, 1.0..=10.0, "", sliding);
+    ui.add_space(16.0);
+    if theme::button(ui, None, "Reset reading settings", false).clicked() {
+        settings.reset_reading();
+    }
+}
+
+fn look(ui: &mut Ui, settings: &mut Settings, sliding: &mut Sliding) {
+    heading(ui, "Window");
+    toggle(
+        ui,
+        "Colours from covers",
+        "The background and highlights follow what you are reading.",
+        &mut settings.follow,
+    );
+    let size = &mut settings.cover_size;
+    range(ui, "Cover size", size, 120.0..=300.0, " px", sliding);
+    ui.add_space(18.0);
+    heading(ui, "Pages");
+    let colours = [
+        (Behind::Cover, None, "Cover"),
+        (Behind::Black, None, "Black"),
+        (Behind::Grey, None, "Grey"),
+        (Behind::Paper, None, "Paper"),
+    ];
+    choose(ui, "Behind the page", "", &mut settings.behind, &colours);
+    let brightness = &mut settings.brightness;
+    range(ui, "Brightness", brightness, 30.0..=100.0, "%", sliding);
+    let warmth = &mut settings.warmth;
+    range(ui, "Warmth", warmth, 0.0..=80.0, "%", sliding);
+    let ways = [
+        (Scaling::Sharp, None, "Sharp"),
+        (Scaling::Smooth, None, "Smooth"),
+        (Scaling::Pixels, None, "Pixels"),
+    ];
+    let note = "How pages are made larger or smaller. Pixels keeps hard edges.";
+    choose(ui, "Scaling", note, &mut settings.scaling, &ways);
+    ui.add_space(16.0);
+    if theme::button(ui, None, "Reset look", false).clicked() {
+        settings.reset_look();
+    }
+}
+
+fn library(ui: &mut Ui, around: &mut Around<'_>, wish: &mut Wish) {
+    heading(ui, "Manga folders");
+    if around.library.folders.is_empty() {
+        words(ui, "No folders yet. Add the one that holds your manga.");
+    }
+    for folder in &around.library.folders {
+        let all = around.library.series.iter();
+        let count = all.filter(|s| s.folder == folder.number).count();
+        let note = match count {
+            _ if !folder.there => "Not there now. Is its drive connected?".to_owned(),
+            1 => "1 series".to_owned(),
+            count => format!("{count} series"),
+        };
+        let path = folder.path.display().to_string();
+        line(ui, &path, &note, 110.0, |ui| {
+            let button = theme::button(ui, None, "Remove", false);
+            button
+                .widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Remove {path}")));
+            if button.clicked() {
+                *wish = Wish::Ask(pane::Wish::RemoveFolder(folder.number));
+            }
+        });
+    }
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        if theme::button(ui, Some(icons::PLUS), "Add a manga folder", true).clicked() {
+            *wish = Wish::Ask(pane::Wish::Pick(Picking::Library));
+        }
+        if theme::button(ui, Some(icons::AGAIN), "Look for new books", false).clicked() {
+            *wish = Wish::Ask(pane::Wish::Scan);
+        }
+    });
+    ui.add_space(4.0);
+    words(
+        ui,
+        "Removing a folder only takes it out of the library. Its files and your progress stay.",
+    );
+
+    ui.add_space(18.0);
+    heading(ui, "Series");
+    let sorts = [
+        (Sort::LastRead, None, "Last read"),
+        (Sort::Title, None, "Title"),
+        (Sort::Added, None, "Newest"),
+    ];
+    choose(ui, "Sort by", "", &mut around.settings.sort, &sorts);
+    toggle(
+        ui,
+        "Look up details",
+        "Sends the titles of your series to AniList, one by one, and keeps the answers on this PC.",
+        &mut around.settings.look_up,
+    );
+
+    ui.add_space(18.0);
+    heading(ui, "Save folder");
+    let place = around.saved_in.display().to_string();
+    let note = "Your settings, progress, covers and extensions are kept here.";
+    line(ui, &place, note, 0.0, |_| {});
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        let change = theme::button(ui, None, "Change save folder", false);
+        if change
+            .on_hover_text("Asks where to move everything. Open books are closed.")
+            .clicked()
+        {
+            *wish = Wish::Ask(pane::Wish::MoveHome);
+        }
+        if theme::button(ui, Some(icons::FOLDER), "Show in Explorer", false).clicked() {
+            *wish = Wish::Ask(pane::Wish::Reveal(around.saved_in.join(DATABASE)));
+        }
+    });
+    ui.add_space(8.0);
+}
+
+fn sources(ui: &mut Ui, settings: &mut Settings, wish: &mut Wish) {
+    heading(ui, "Extensions");
+    let note = "Only extensions in this language are offered.";
+    line(ui, "Language", note, CONTROL, |ui| {
+        online::language_button(ui, settings);
+    });
+    toggle(ui, "Show 18+ extensions", "", &mut settings.adult);
+    ui.add_space(12.0);
+    let label = "Stores and extensions";
+    if theme::button(ui, Some(icons::WORLD), label, false).clicked() {
+        *wish = Wish::Stores;
+    }
+    ui.add_space(4.0);
+    words(
+        ui,
+        "Add the links of extension stores there, and install sources from them.",
+    );
+}
+
+/// The name of a section, beside the card's content.
+fn tab(ui: &mut Ui, name: &str, on: bool) -> Response {
+    let size = vec2(ui.available_width(), 40.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, name));
+    if on {
+        theme::drop(ui.painter(), rect, 16);
+    } else if response.hovered() {
+        ui.painter().rect_filled(rect, 16, theme::white(0.09));
+    }
+    let font = if on {
+        theme::bold(15.0)
+    } else {
+        theme::text(15.0)
+    };
+    ui.painter().text(
+        rect.left_center() + vec2(14.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        name,
+        font,
+        theme::TEXT,
+    );
+    theme::focus(ui, &response, 16);
+    response
+}
+
+fn heading(ui: &mut Ui, text: &str) {
+    ui.label(
+        RichText::new(text)
+            .font(theme::bold(18.0))
+            .color(theme::TEXT),
+    );
+}
+
+fn words(ui: &mut Ui, text: &str) {
+    ui.label(
+        RichText::new(text)
+            .font(theme::text(14.0))
+            .color(theme::FAINT),
+    );
+}
+
+/// Makes a line with words at its start, and leaves `control` points free at its end.
+fn row(ui: &mut Ui, label: &str, note: &str, control: f32, sense: Sense) -> (Rect, Response) {
+    let width = ui.available_width();
+    let mut job = LayoutJob::default();
+    let format = |size, color| TextFormat::simple(theme::text(size), color);
+    job.append(label, 0.0, format(15.0, theme::TEXT));
+    if !note.is_empty() {
+        job.append("\n", 0.0, format(15.0, theme::TEXT));
+        job.append(note, 0.0, format(13.5, theme::FAINT));
+    }
+    job.wrap.max_width = width - control - 20.0;
+    let words = ui.painter().layout_job(job);
+    let size = vec2(width, (words.size().y + 18.0).max(54.0));
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    let at = rect.left_center() - vec2(0.0, words.size().y / 2.0);
+    ui.painter().galley(at, words, theme::TEXT);
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() + ui.spacing().item_spacing.y / 2.0,
+        egui::Stroke::new(1.0, theme::white(0.1)),
+    );
+    let end = Rect::from_min_max(
+        egui::pos2(rect.right() - control, rect.top()),
+        rect.right_bottom(),
+    );
+    (end, response)
+}
+
+fn line(ui: &mut Ui, label: &str, note: &str, control: f32, add: impl FnOnce(&mut Ui)) {
+    let (end, _) = row(ui, label, note, control, Sense::hover());
+    let mut ui = ui.new_child(
+        UiBuilder::new()
+            .id_salt(label)
+            .max_rect(end)
+            .layout(egui::Layout::right_to_left(Align::Center)),
+    );
+    add(&mut ui);
+}
+
+fn choose<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    label: &str,
+    note: &str,
+    value: &mut T,
+    options: &[(T, Option<&str>, &str)],
+) {
+    line(ui, label, note, CONTROL, |ui| {
+        theme::choice(ui, label, value, options, Room::All(CONTROL));
+    });
+}
+
+/// The whole line can be clicked.
+fn toggle(ui: &mut Ui, label: &str, note: &str, on: &mut bool) {
+    let (end, response) = row(ui, label, note, 44.0, Sense::click());
+    if response.clicked() {
+        *on = !*on;
+    }
+    response.widget_info(|| WidgetInfo::selected(Role::Switch, true, *on, label));
+    theme::knob(ui, end, &response, *on);
+    theme::focus(ui, &response, 12);
+}
+
+fn range(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    unit: &str,
+    sliding: &mut Sliding,
+) {
+    line(ui, label, "", CONTROL, |ui| {
+        let (number, _) = ui.allocate_exact_size(vec2(56.0, 26.0), Sense::hover());
+        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+        let response = theme::slider(ui, label, area, value, range.clone(), false);
+        if response.has_focus() {
+            sliding.on = true;
+            ui.memory_mut(|m| {
+                let sideways = egui::EventFilter {
+                    horizontal_arrows: true,
+                    ..Default::default()
+                };
+                m.set_focus_lock_filter(response.id, sideways);
+            });
+            let keys = ui.input_mut(|i| {
+                let right = i.count_and_consume_key(Modifiers::NONE, Key::ArrowRight);
+                let left = i.count_and_consume_key(Modifiers::NONE, Key::ArrowLeft);
+                right as f32 - left as f32
+            });
+            let steps = keys + sliding.steps;
+            if steps != 0.0 {
+                let (low, high) = (*range.start(), *range.end());
+                let step = ((high - low) / 20.0).max(1.0);
+                *value = (*value + steps * step).clamp(low, high);
+            }
+        }
+        ui.painter().text(
+            number.right_center(),
+            egui::Align2::RIGHT_CENTER,
+            format!("{}{unit}", value.round()),
+            theme::text(14.0),
+            theme::SOFT,
+        );
+    });
+}

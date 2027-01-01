@@ -70,7 +70,7 @@ impl std::hash::Hash for State {
 
 pub struct Page {
     /// Where everything is saved.
-    saved_in: PathBuf,
+    pub saved_in: PathBuf,
     pub pictures: Pictures,
     shelf: Shelf,
     search: String,
@@ -276,6 +276,13 @@ impl Page {
         }
     }
 
+    /// Shows the page with extension stores.
+    pub fn stores(&mut self) {
+        self.home();
+        self.side = false;
+        self.online.open_stores();
+    }
+
     /// Closes everything over the shelves.
     fn home(&mut self) {
         (self.series, self.stats, self.edit, self.matcher) = (None, None, None, None);
@@ -417,7 +424,7 @@ impl Page {
                 .max_rect(area.shrink2(vec2(10.0, 12.0))),
         );
         let ui = &mut inside;
-        let foot = if busy.is_some() { 182.0 } else { 138.0 };
+        let foot = if busy.is_some() { 44.0 } else { 0.0 };
         let categories = &settings.categories;
         let count = |shelf: Shelf| {
             let fits = on_shelf(shelf, categories);
@@ -564,24 +571,6 @@ impl Page {
             let accent = theme::accent(ui.ctx());
             progress(ui, at, done as f32 / all.max(1) as f32, accent);
         }
-        let room = ui.available_rect_before_wrap().shrink2(vec2(14.0, 0.0));
-        let mut foot = ui.new_child(UiBuilder::new().id_salt("foot").max_rect(room));
-        theme::switch(&mut foot, "Colours from covers", &mut settings.follow);
-        theme::switch(&mut foot, "Look up details", &mut settings.look_up).on_hover_text(
-            "Sends the titles of your series to AniList, one by one, and keeps the answers on \
-             this PC",
-        );
-        // Its words line up with those above, as rows are wider than what they say.
-        let rest = foot.available_rect_before_wrap().expand2(vec2(14.0, 0.0));
-        let mut foot = ui.new_child(UiBuilder::new().id_salt("save folder").max_rect(rest));
-        let response = row(&mut foot, "Change save folder", None, false, true);
-        if response.clicked() {
-            *wish = Wish::ask(pane::Wish::MoveHome);
-        }
-        response.on_hover_text(format!(
-            "Everything is saved in {}",
-            self.saved_in.display()
-        ));
     }
 
     fn change(&mut self, edit: Edit) {
@@ -608,6 +597,13 @@ impl Page {
     ) {
         if matches!(self.shelf, Shelf::Category(at) if at >= settings.categories.len()) {
             // Deleted in another window.
+            self.shelf = Shelf::All;
+        }
+        if let Shelf::Folder(number) = self.shelf
+            && number != ONLINE
+            && library.folders.iter().all(|f| f.number != number)
+        {
+            // Removed in the settings.
             self.shelf = Shelf::All;
         }
         let search = Query::parse(&self.search);
@@ -1167,9 +1163,9 @@ pub fn place_for(ui: &Ui) -> Place {
 }
 
 fn end_buttons(ui: &mut Ui, settings: &Settings, wish: &mut Wish) {
-    let label = hint(settings, Action::Help, "Shortcuts");
-    if theme::icon_button(ui, icons::KEYS, &label, None).clicked() {
-        *wish = Wish::Do(Action::Help);
+    let label = hint(settings, Action::Options, "Settings");
+    if theme::icon_button(ui, icons::GEAR, &label, None).clicked() {
+        *wish = Wish::Do(Action::Options);
     }
     if theme::icon_button(ui, icons::FILE, "Open a file", None).clicked() {
         *wish = Wish::ask(pane::Wish::Pick(Picking::File));

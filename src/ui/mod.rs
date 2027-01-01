@@ -14,6 +14,7 @@ mod pane;
 mod pictures;
 mod reader;
 mod screens;
+mod settings;
 mod shortcuts;
 mod start;
 mod stats;

@@ -4,9 +4,10 @@ use eframe::egui::{Key, Modifiers, PointerButton, Vec2, accesskit::Role, pos2, v
 use egui_kittest::{Harness, kittest::Queryable};
 use manga_reader::{
     about::About,
+    book::Direction,
     home::Home,
     online::{Answers, Online, catalogue::Reply},
-    store::{Looked, Settings, Store},
+    store::{Layout, Looked, Settings, Store},
     ui::{App, Button, Program},
 };
 use std::{
@@ -268,7 +269,7 @@ fn every_control_can_be_reached_in_a_small_window() {
         "Single",
         "Double",
         "Webtoon",
-        "Shortcuts",
+        "Settings",
         "Display options",
         "Full screen",
         "Next page",
@@ -1201,7 +1202,7 @@ fn the_first_start_asks_for_a_folder_and_moves_everything_there() {
     let until_library = |window: &mut Harness<'_, Program>| {
         until(window, "the library", |w| {
             w.state().app().is_some_and(|a| !a.is_busy())
-                && w.query_by_role_and_label(Role::Button, "Change save folder")
+                && w.query_by_role_and_label(Role::Button, "Settings")
                     .is_some()
         });
     };
@@ -1221,6 +1222,9 @@ fn the_first_start_asks_for_a_folder_and_moves_everything_there() {
     picture(&mut window, "save-folder");
 
     // Later, from the library, while it is in use.
+    press(&mut window, "Settings");
+    window.get_by_role_and_label(Role::Tab, "Library").click();
+    window.run_steps(2);
     press(&mut window, "Change save folder");
     until(&mut window, "the question", |w| {
         w.query_by_role_and_label(Role::Button, "Go back").is_some()
@@ -1228,6 +1232,9 @@ fn the_first_start_asks_for_a_folder_and_moves_everything_there() {
     picture(&mut window, "change-folder");
     press(&mut window, "Go back");
     until_library(&mut window);
+    press(&mut window, "Settings");
+    window.get_by_role_and_label(Role::Tab, "Library").click();
+    window.run_steps(2);
     press(&mut window, "Change save folder");
     window.run_steps(2);
     let other = folder.path().join("Other");
@@ -1258,4 +1265,181 @@ fn the_first_start_asks_for_a_folder_and_moves_everything_there() {
     std::fs::rename(&away, &other).unwrap();
     press(&mut window, "Try again");
     until_library(&mut window);
+}
+
+#[test]
+fn everything_is_set_on_the_settings_page() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let stored = || {
+        let store = Store::open(&folder.path().join("reader.db")).unwrap();
+        store.settings().unwrap()
+    };
+    let mut window = window(folder.path(), None, SIZE);
+    window.run_steps(2);
+    // From the start page, where no library is yet.
+    window
+        .get_by_role_and_label(Role::Button, "Settings")
+        .click();
+    window.run_steps(4);
+    picture(&mut window, "settings reading");
+    window
+        .get_by_role_and_label(Role::RadioButton, "Left to right")
+        .click();
+    window
+        .get_by_role_and_label(Role::RadioButton, "One page")
+        .click();
+    window
+        .get_by_role_and_label(Role::Switch, "Crop borders")
+        .click();
+    window.run_steps(4);
+    let now = stored();
+    assert_eq!(now.direction, Direction::LeftToRight);
+    assert_eq!(now.layout, Layout::Single);
+    assert!(now.crop);
+
+    // A section for everything else.
+    window.get_by_role_and_label(Role::Tab, "Look").click();
+    window.run_steps(4);
+    picture(&mut window, "settings look");
+    window
+        .get_by_role_and_label(Role::Switch, "Colours from covers")
+        .click();
+    window.run_steps(4);
+    assert!(!stored().follow);
+    window
+        .get_by_role_and_label(Role::Button, "Reset look")
+        .click();
+    window.run_steps(4);
+    assert!(stored().follow);
+    assert!(stored().crop, "only the look is reset");
+
+    // A slider moves with the arrow keys.
+    window.get_by_role_and_label(Role::Slider, "Warmth").focus();
+    window.run_steps(3);
+    press(&mut window, Modifiers::NONE, Key::ArrowRight);
+    press(&mut window, Modifiers::NONE, Key::ArrowRight);
+    assert_eq!(stored().warmth, 8.0);
+
+    window.get_by_role_and_label(Role::Tab, "Online").click();
+    window.run_steps(4);
+    picture(&mut window, "settings online");
+    window
+        .get_by_role_and_label(Role::Button, "English")
+        .click();
+    window.run_steps(4);
+    picture(&mut window, "settings language");
+    window.get_by_label("Japanese").click();
+    window.run_steps(4);
+    assert_eq!(stored().language, "ja");
+    press(&mut window, Modifiers::NONE, Key::Escape);
+    if window.query_by_label("Close settings").is_some() {
+        press(&mut window, Modifiers::NONE, Key::Escape);
+    }
+    assert!(window.query_by_label("Close settings").is_none());
+
+    // Folders can be taken out of the library here.
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    picture(&mut window, "settings button");
+    press(&mut window, Modifiers::COMMAND, Key::Comma);
+    window.get_by_role_and_label(Role::Tab, "Library").click();
+    window.run_steps(4);
+    picture(&mut window, "settings library");
+
+    // Tab stays on the card.
+    for _ in 0..30 {
+        window.key_press(Key::Tab);
+        window.run_steps(2);
+        let card = window.get_by_role_and_label(Role::Tab, "Reading").rect();
+        let on = window.query_all(egui_kittest::kittest::By::new().predicate(|n| n.is_focused()));
+        for node in on {
+            assert!(node.rect().left() >= card.left() - 1.0, "{node:?}");
+        }
+    }
+    window.get_by_label_contains("Remove ").click();
+    window.run_steps(6);
+    assert!(window.query_by_label_contains("Remove ").is_none());
+    assert!(root.join("Akira/Volume 1/0.png").exists());
+    press(&mut window, Modifiers::NONE, Key::Escape);
+    window.run_steps(4);
+    assert!(window.query_by_label("Add a manga folder").is_some());
+}
+
+#[test]
+fn settings_open_over_a_book_and_with_a_controller() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let path = book(folder.path(), "Volume 1", &[PAGE; 6]);
+    let mut window = window(folder.path(), Some(path), SIZE);
+    until_page(&mut window, 0);
+    window.key_press(Key::Space);
+    until_page(&mut window, 1);
+    window
+        .get_by_role_and_label(Role::Button, "Settings")
+        .click();
+    window.run_steps(4);
+    picture(&mut window, "settings over a book");
+    // The book does not move under it.
+    press(&mut window, Modifiers::NONE, Key::ArrowLeft);
+    assert_eq!(window.state().reading().unwrap().0, 1);
+    window
+        .get_by_role_and_label(Role::RadioButton, "One page")
+        .click();
+    window.run_steps(4);
+    press(&mut window, Modifiers::NONE, Key::Escape);
+    until_page(&mut window, 1);
+    window.key_press(Key::ArrowLeft);
+    until_page(&mut window, 2);
+
+    // K goes straight to the shortcuts, and closes them again.
+    press(&mut window, Modifiers::NONE, Key::K);
+    assert!(window.query_by_label("Read on, keyboard").is_some());
+    press(&mut window, Modifiers::NONE, Key::K);
+    assert!(window.query_by_label("Close settings").is_none());
+
+    // From the sections to another one, and out again.
+    press(&mut window, Modifiers::COMMAND, Key::Comma);
+    for button in [Button::Up, Button::Up, Button::A] {
+        window.state().press(button);
+        window.run_steps(4);
+    }
+    picture(&mut window, "settings controller");
+    assert!(window.query_by_label("Read on, keyboard").is_none());
+    window.state().press(Button::B);
+    window.run_steps(4);
+    assert!(window.query_by_label("Close settings").is_none());
+    until_page(&mut window, 2);
+
+    // To the stores, while the book stays open.
+    press(&mut window, Modifiers::COMMAND, Key::Comma);
+    window.get_by_role_and_label(Role::Tab, "Online").click();
+    window.run_steps(4);
+    window
+        .get_by_role_and_label(Role::Button, "Stores and extensions")
+        .click();
+    window.run_steps(4);
+    assert_eq!(window.state().reading(), None);
+    assert_eq!(window.state().open_books(), [1]);
+    picture(&mut window, "settings stores");
+}
+
+#[test]
+fn settings_fit_a_small_window() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let mut window = window(folder.path(), None, vec2(720.0, 520.0));
+    window.run_steps(2);
+    window
+        .get_by_role_and_label(Role::Button, "Settings")
+        .click();
+    for section in ["Reading", "Look", "Library", "Online", "Shortcuts"] {
+        window.run_steps(4);
+        let tab = window.get_by_role_and_label(Role::RadioButton, section);
+        assert!(tab.rect().left() >= 0.0 && tab.rect().right() <= 720.0);
+        tab.click();
+        window.run_steps(6);
+        picture(&mut window, &format!("settings small {section}"));
+    }
 }
