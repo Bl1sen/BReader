@@ -25,6 +25,7 @@ pub enum Action {
     Hide,
     Full,
     Help,
+    Options,
     Back,
     NewTab,
     CloseTab,
@@ -57,7 +58,7 @@ const fn row(
     }
 }
 
-pub const ALL: [Row; 24] = [
+pub const ALL: [Row; 25] = [
     row(Left, "left", "Go left", ["Left", "", "Left"]),
     row(Right, "right", "Go right", ["Right", "", "Right"]),
     row(Up, "up", "Scroll up", ["Up", "", "Up"]),
@@ -81,6 +82,7 @@ pub const ALL: [Row; 24] = [
     row(Hide, "hide", "Hide controls", ["H", "", "Right stick"]),
     row(Full, "full", "Full screen", ["F", "", ""]),
     row(Help, "help", "Show shortcuts", ["K", "", "View"]),
+    row(Options, "settings", "Settings", ["Ctrl+Comma", "", ""]),
     row(Back, "back", "Go back", ["Escape", "", "B"]),
     row(NewTab, "new tab", "New tab", ["Ctrl+T", "", ""]),
     row(CloseTab, "close tab", "Close tab", ["Ctrl+W", "", ""]),
@@ -99,7 +101,7 @@ impl Action {
     pub fn is_general(self) -> bool {
         matches!(
             self,
-            Full | Help | Back | NewTab | CloseTab | NextTab | NewWindow | OtherScreen
+            Full | Help | Options | Back | NewTab | CloseTab | NextTab | NewWindow | OtherScreen
         )
     }
 }
@@ -227,7 +229,7 @@ pub fn hint(settings: &Settings, action: Action, label: &str) -> String {
 
 /// How a button is written for people.
 pub fn shown(input: &str) -> String {
-    input.replace("Escape", "Esc")
+    input.replace("Escape", "Esc").replace("Comma", ",")
 }
 
 /// The actions whose keys were pressed. Uses the keys up, so nothing else reacts to them.

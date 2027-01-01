@@ -1,7 +1,10 @@
 //! What is shown while no book is open and there is no library yet.
 
-use super::{icons, theme};
-use crate::store::{Progress, Store};
+use super::{
+    controls::{Action, hint},
+    icons, theme,
+};
+use crate::store::{Progress, Settings, Store};
 use eframe::egui::{
     self, DroppedFileHandle, Rect, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
@@ -18,6 +21,7 @@ pub enum Wish {
     Folder,
     Library,
     Online,
+    Settings,
     Open(PathBuf),
 }
 
@@ -40,7 +44,7 @@ pub fn dropped_path(file: &DroppedFileHandle) -> Option<PathBuf> {
     path.is_absolute().then(|| path.to_owned())
 }
 
-pub fn show(ui: &mut Ui, recent: &[Recent]) -> Wish {
+pub fn show(ui: &mut Ui, recent: &[Recent], settings: &Settings) -> Wish {
     let mut wish = Wish::Nothing;
     let window = ui.max_rect();
     let width = (window.width() - 60.0).min(640.0);
@@ -102,6 +106,16 @@ pub fn show(ui: &mut Ui, recent: &[Recent]) -> Wish {
                 }
             }
         });
+    });
+    let corner = Rect::from_min_size(
+        pos2(window.right() - 68.0, window.top() + 26.0),
+        vec2(42.0, 42.0),
+    );
+    ui.scope_builder(UiBuilder::new().max_rect(corner), |ui| {
+        let label = hint(settings, Action::Options, "Settings");
+        if theme::icon_button(ui, icons::GEAR, &label, None).clicked() {
+            wish = Wish::Settings;
+        }
     });
     wish
 }

@@ -213,6 +213,15 @@ class Host {
                 }
                 JsonPrimitive(file.path)
             }
+            // What the browser window had when the user was done with the site's check.
+            "session" -> {
+                takeSession(Injekt.get<NetworkHelper>(), str("url").toHttpUrl(), str("agent"), req["cookies"]!!.jsonArray.map { it.jsonPrimitive.content })
+                JsonPrimitive(true)
+            }
+            "forgetSessions" -> {
+                Injekt.get<NetworkHelper>().run { cookieJar.clear(); agents.clear() }
+                JsonPrimitive(true)
+            }
             "settings" -> settingsOf(source())
             "setSetting" -> setSetting(source(), str("key"), req["value"] ?: JsonNull)
             else -> throw IllegalArgumentException("unknown op")
@@ -341,6 +350,13 @@ private fun chapterFrom(o: JsonObject) = SChapter.create().apply {
     scanlator = o.s("scanlator")
     date_upload = o["dateUpload"]?.jsonPrimitive?.long ?: 0
     (o["memo"] as? JsonObject)?.let { memo = it }
+}
+
+internal fun takeSession(network: NetworkHelper, url: okhttp3.HttpUrl, agent: String, cookies: List<String>) {
+    val good = cookies.mapNotNull { okhttp3.Cookie.parse(url, it) }
+    network.cookieJar.saveFromResponse(url, good)
+    // A check counts for as many subdomains as its cookie does. Other cookies are too common to go by.
+    network.agents.put(setOf(url.host) + good.filter { it.name == "cf_clearance" }.map { it.domain }, agent)
 }
 
 /** The new address, unless the source uses hidden ids. */

@@ -1,7 +1,8 @@
 //! Talks to the program in `runner/`, which runs the extensions. It is written in Java, as they are.
 //! Each request and each answer is one line of JSON.
 
-use anyhow::{Context, Result, anyhow, bail};
+use super::browser::Challenge;
+use anyhow::{Context, Error, Result, anyhow};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -21,7 +22,7 @@ use std::{
 const PATIENCE: Duration = Duration::from_secs(150);
 const STOPPED: &str = "The program that runs the extensions has stopped. Try again";
 
-type Answer = Result<Value, String>;
+type Answer = Result<Value>;
 /// `None` once no more answers will come.
 type Waiting = Arc<Mutex<Option<HashMap<u64, Sender<Answer>>>>>;
 
@@ -148,8 +149,7 @@ impl Runner {
                 break Err(anyhow!(STOPPED));
             }
             match answer.recv_timeout(Duration::from_millis(100)) {
-                Ok(Ok(value)) => return Ok(value),
-                Ok(Err(why)) => bail!("{why}"),
+                Ok(answer) => return answer,
                 Err(RecvTimeoutError::Disconnected) => break Err(anyhow!(STOPPED)),
                 Err(RecvTimeoutError::Timeout) if stop() => break Err(anyhow!("Cancelled")),
                 Err(RecvTimeoutError::Timeout) if start.elapsed() > PATIENCE => {
@@ -176,16 +176,17 @@ impl Drop for Runner {
 }
 
 /// What went wrong, in words for people, if anything did.
-fn why(line: &Value) -> Option<String> {
-    if line.get("challenge").is_some() {
-        return Some(
-            "This site wants to check your browser first, which this app cannot do yet".into(),
-        );
+fn why(line: &Value) -> Option<Error> {
+    if let Some(url) = line.get("challenge") {
+        return Some(Error::new(Challenge {
+            url: url.as_str().unwrap_or_default().to_owned(),
+            again: false,
+        }));
     }
     let error = line.get("error")?.as_str().unwrap_or_default();
     let has = |part: &str| error.contains(part);
     let known = if has("NEEDS_BROWSER") {
-        "This source only works with a built-in browser, which this app does not have yet"
+        "This source needs a hidden browser for its own use, which this app does not have yet"
     } else if has("UnknownHostException") || has("ConnectException") {
         "The site could not be reached. Is your internet connection working?"
     } else if has("SocketTimeoutException") || has("InterruptedIOException") {
@@ -198,7 +199,7 @@ fn why(line: &Value) -> Option<String> {
         ""
     };
     if !known.is_empty() {
-        return Some(known.into());
+        return Some(anyhow!(known));
     }
     // "java.lang.Exception: Log in first <- java.io.IOException: null"
     let message = error.split(" <- ").find_map(|part| {
@@ -206,8 +207,8 @@ fn why(line: &Value) -> Option<String> {
         (!message.is_empty() && message != "null").then_some(message)
     });
     Some(match message {
-        Some(message) => format!("The source says: {message}"),
-        None => "The source failed without saying why".into(),
+        Some(message) => anyhow!("The source says: {message}"),
+        None => anyhow!("The source failed without saying why"),
     })
 }
 
@@ -279,23 +280,27 @@ mod tests {
         let with = json!({"jar": data.join("本.jar"), "signingKey": "ab"});
         let error = runner.call("load", with, &|| false).unwrap_err();
         assert!(error.to_string().contains("本.jar"), "{error}");
+        let session = json!({
+            "url": "https://a.test/b", "agent": "Window", "cookies": ["a=1; Path=/; Max-Age=900"],
+        });
+        runner.call("session", session, &|| false).unwrap();
+        assert!(data.join("files/cookies.txt").exists());
+        runner.call("forgetSessions", json!({}), &|| false).unwrap();
         assert!(data.join("runner.log").exists());
     }
 
     #[test]
     fn errors_are_put_into_words() {
-        let say = |error: &str| why(&json!({"error": error})).unwrap();
-        assert_eq!(why(&json!({"result": null})), None);
+        let say = |error: &str| why(&json!({"error": error})).unwrap().to_string();
+        assert!(why(&json!({"result": null})).is_none());
         assert_eq!(
             say("java.io.IOException: null <- java.lang.Exception: Log in first"),
             "The source says: Log in first"
         );
         assert!(say("java.net.UnknownHostException: a.test").contains("internet"));
         assert!(say("java.lang.RuntimeException: null").contains("without saying why"));
-        assert!(
-            why(&json!({"error": "x", "challenge": "https://a.test"}))
-                .unwrap()
-                .contains("browser")
-        );
+        let check = why(&json!({"error": "x", "challenge": "https://a.test/b"})).unwrap();
+        let check = check.downcast::<Challenge>().unwrap();
+        assert_eq!(check.url, "https://a.test/b");
     }
 }

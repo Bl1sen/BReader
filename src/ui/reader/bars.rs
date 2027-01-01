@@ -78,7 +78,7 @@ impl Reader {
             "Display options",
             Some(self.panel),
         );
-        button(ui, icons::KEYS, Action::Help, "Shortcuts", None);
+        button(ui, icons::GEAR, Action::Options, "Settings", None);
         button(ui, icons::LENS, Action::Lens, "Magnifier", Some(self.lens));
         // In a narrow window there is only the switch in the display options.
         if room == Room::Words {
@@ -399,22 +399,15 @@ impl Reader {
             );
             ui.add_space(14.0);
             if theme::button(ui, None, "Reset display options", false).clicked() {
-                let usual = Settings::default();
-                *settings = Settings {
-                    direction: settings.direction,
-                    layout: settings.layout,
-                    carry_on: settings.carry_on,
-                    follow: settings.follow,
-                    look_up: settings.look_up,
-                    categories: std::mem::take(&mut settings.categories),
-                    hidden: std::mem::take(&mut settings.hidden),
-                    cover_size: settings.cover_size,
-                    sort: settings.sort,
-                    keys: std::mem::take(&mut settings.keys),
-                    mouse: std::mem::take(&mut settings.mouse),
-                    pad: std::mem::take(&mut settings.pad),
-                    ..usual
-                };
+                // Not what this panel does not show.
+                let (direction, layout) = (settings.direction, settings.layout);
+                let (follow, cover_size) = (settings.follow, settings.cover_size);
+                let carry_on = settings.carry_on;
+                settings.reset_reading();
+                settings.reset_look();
+                (settings.direction, settings.layout) = (direction, layout);
+                (settings.follow, settings.cover_size) = (follow, cover_size);
+                settings.carry_on = carry_on;
                 *wish = None;
                 self.go(self.page);
             }

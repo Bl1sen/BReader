@@ -133,6 +133,34 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// Everything that the settings show under "Reading".
+    pub fn reset_reading(&mut self) {
+        let usual = Self::default();
+        self.direction = usual.direction;
+        self.layout = usual.layout;
+        self.fit = usual.fit;
+        self.gap = usual.gap;
+        self.crop = usual.crop;
+        self.guided = usual.guided;
+        self.carry_on = usual.carry_on;
+        self.spot_webtoons = usual.spot_webtoons;
+        self.strip_width = usual.strip_width;
+        self.scroll_speed = usual.scroll_speed;
+    }
+
+    /// Everything that the settings show under "Look".
+    pub fn reset_look(&mut self) {
+        let usual = Self::default();
+        self.follow = usual.follow;
+        self.cover_size = usual.cover_size;
+        self.behind = usual.behind;
+        self.brightness = usual.brightness;
+        self.warmth = usual.warmth;
+        self.scaling = usual.scaling;
+    }
+}
+
 /// What is remembered about one book.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

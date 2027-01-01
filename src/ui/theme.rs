@@ -122,7 +122,12 @@ pub fn glass(painter: &Painter, rect: Rect, radius: u8, dense: bool) {
 /// Keeps clicks on a panel from reaching the page under it.
 pub fn solid(ui: &Ui, area: Rect, name: &str) {
     let id: Id = ui.scope_id().with(("solid", name));
-    ui.interact(area, id, Sense::click_and_drag());
+    ui.interact(area, id, unfocused());
+}
+
+/// Takes clicks, but is nothing for the keyboard to stop at.
+pub fn unfocused() -> Sense {
+    Sense::click_and_drag() - Sense::FOCUSABLE
 }
 
 /// The raised drop of glass under a chosen item.
@@ -399,17 +404,22 @@ pub fn switch(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
         text(15.0),
         SOFT,
     );
-    let way = ui.ctx().animate_bool_responsive(response.id, *on);
+    knob(ui, rect, &response, *on);
+    focus(ui, &response, 12);
+    response
+}
+
+/// The switch itself, at the right end of `rect`.
+pub fn knob(ui: &Ui, rect: Rect, response: &Response, on: bool) {
+    let way = ui.ctx().animate_bool_responsive(response.id, on);
     let body = Rect::from_min_size(
         pos2(rect.right() - 44.0, rect.center().y - 13.0),
         vec2(44.0, 26.0),
     );
-    let fill = if *on { accent(ui.ctx()) } else { white(0.17) };
+    let fill = if on { accent(ui.ctx()) } else { white(0.17) };
     ui.painter().rect_filled(body, 13, fill);
     let knob = pos2(body.left() + 13.0 + way * 18.0, body.center().y);
     ui.painter().circle_filled(knob, 10.0, Color32::WHITE);
-    focus(ui, &response, 12);
-    response
 }
 
 /// One line of text that ends in "…" where it does not fit.

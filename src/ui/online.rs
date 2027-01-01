@@ -61,6 +61,18 @@ fn language(code: &str) -> &str {
     }
 }
 
+/// Chooses in which language extensions are offered.
+pub fn language_button(ui: &mut Ui, settings: &mut Settings) {
+    let chosen = theme::button(ui, None, language(&settings.language), false);
+    egui::Popup::menu(&chosen).show(|ui| {
+        let to = &mut settings.language;
+        ui.radio_value(to, String::new(), language(""));
+        for (code, name) in LANGUAGES {
+            ui.radio_value(to, code.into(), name);
+        }
+    });
+}
+
 /// Something slow that another thread does.
 pub struct Task<T>(Receiver<Result<T>>);
 
@@ -101,6 +113,8 @@ struct Browse {
     more: bool,
     problem: Option<String>,
     task: Option<Task<Found>>,
+    /// Its site is open in the browser window.
+    visit: Option<Task<()>>,
 }
 
 struct Opened {
@@ -134,6 +148,7 @@ pub struct Page {
     asked: bool,
     refresh: Option<Task<()>>,
     adding: Option<Task<String>>,
+    forgetting: Option<Task<()>>,
     /// Installing and removing, by package.
     busy: HashMap<String, Task<String>>,
     /// What went wrong with an extension last.
@@ -169,6 +184,7 @@ impl Browse {
             more: true,
             problem: None,
             task: None,
+            visit: None,
         }
     }
 
@@ -214,7 +230,7 @@ impl Opened {
         Self {
             series,
             problem: None,
-            task: Some(Task::new(ctx, move || online.update(&asked))),
+            task: Some(Task::new(ctx, move || online.update(&asked, false))),
         }
     }
 }
@@ -241,10 +257,35 @@ impl Page {
             asked: false,
             refresh: None,
             adding: None,
+            forgetting: None,
             busy: HashMap::new(),
             problems: HashMap::new(),
             problem: None,
         }
+    }
+
+    /// Whether there is anything to sign out of.
+    pub fn has_sessions(&self) -> bool {
+        self.forgetting.is_some() || self.online.has_sessions()
+    }
+
+    /// The button in the settings that signs out of every site.
+    pub fn forget_button(&mut self, ui: &mut Ui) {
+        if self.forgetting.is_some() {
+            ui.add(egui::Spinner::new().size(24.0));
+        } else if theme::button(ui, None, "Forget site sessions", false).clicked() {
+            let online = self.online.clone();
+            let work = move || online.forget_sessions();
+            self.forgetting = Some(Task::new(ui.ctx(), work));
+        }
+    }
+
+    /// What came of it, once.
+    pub fn forgotten(&mut self) -> Option<String> {
+        take(&mut self.forgetting).map(|result| match result {
+            Ok(()) => "The app is signed out of all sites.".to_owned(),
+            Err(error) => format!("{error:#}."),
+        })
     }
 
     pub fn is_open(&self) -> bool {
@@ -253,6 +294,11 @@ impl Page {
 
     pub fn open(&mut self) {
         self.views = vec![View::Sources];
+    }
+
+    /// Opens the page with stores and extensions.
+    pub fn open_stores(&mut self) {
+        self.views = vec![View::Sources, View::Stores];
     }
 
     pub fn close(&mut self) {
@@ -518,15 +564,7 @@ impl Page {
                 title(ui, "Extensions");
                 if !state.stores.is_empty() {
                     ui.add_space(12.0);
-                    let now = around.settings.language.clone();
-                    let chosen = theme::button(ui, None, language(&now), false);
-                    egui::Popup::menu(&chosen).show(|ui| {
-                        let to = &mut around.settings.language;
-                        ui.radio_value(to, String::new(), language(""));
-                        for (code, name) in LANGUAGES {
-                            ui.radio_value(to, code.into(), name);
-                        }
-                    });
+                    language_button(ui, around.settings);
                     if self.refresh.is_some() {
                         ui.add(egui::Spinner::new().size(24.0));
                     } else if theme::icon_button(ui, icons::AGAIN, "Load the lists again", None)
@@ -657,6 +695,11 @@ impl Page {
         let grid = Grid::new(width, around.settings.cover_size, browse.found.len());
         let before = top + 62.0;
         let mut near = false;
+        match take(&mut browse.visit) {
+            Some(Ok(())) => browse.show(browse.list.clone()),
+            Some(Err(error)) => go = Some(Go::Say(format!("{error:#}."))),
+            None => {}
+        }
         let salt = (&browse.source.id, format!("{:?}", browse.list));
         ScrollArea::vertical()
             .id_salt(salt)
@@ -688,6 +731,18 @@ impl Page {
                             browse.show(chosen);
                         }
                     }
+                }
+                if browse.visit.is_some() {
+                    line.add(egui::Spinner::new().size(24.0));
+                } else if theme::button(&mut line, None, "Open its site", false)
+                    .on_hover_text(
+                        "Opens a small browser window, to sign in or to complete a check. The \
+                         source goes on with that once you close it",
+                    )
+                    .clicked()
+                {
+                    let (online, id) = (online.clone(), browse.source.id.clone());
+                    browse.visit = Some(Task::new(&ctx, move || online.open_site(&id)));
                 }
                 for place in grid.visible(view, before) {
                     let Some(manga) = browse.found.get(place) else {

@@ -13,21 +13,23 @@ It opens folders of pictures, CBZ, CBR, 7z, PDF and EPUB, and never changes your
 - **Webtoons** open as one long strip by themselves, with auto-scroll.
 - **Sharp scaling, border cropping and a magnifier.**
 - **Your place** is kept for every book, and the next volume in the folder follows.
-- **Chapter after chapter:** the next chapter is loaded before you reach it, from your files and from online sources, and follows like one more page. Webtoons go on in the same strip, and you can go back the same way. "Continue to the next chapter" in the display options turns it off.
+- **Chapter after chapter:** the next chapter is loaded before you reach it, from your files and from online sources, and follows like one more page. Webtoons go on in the same strip, and you can go back the same way. "Continue to the next chapter" in the settings or the display options turns it off.
 
 - **Tabs and windows:** right-click a book to open it in a new tab or window, or click it with the middle mouse button. **M** moves a window to your other screen.
 - **Reading stats:** your time and pages by day and month, and what you read most. They stay on your PC.
 - **Online sources:** add the link of an extension store, the same kind that Mihon uses, and install sources from it. Search them, read chapters, and add series to your library. The app comes without any store or source.
-- **Details of each series:** authors, genres, a description and more, read from your files (ComicInfo.xml and EPUB) and looked up at [AniList](https://anilist.co). Only the titles of your series are sent, one every few seconds. "Look up details" in the library turns it off. AniList's cover stands in where the first page is not one. Series from online sources use its cover too, and you can change back to the source's on their page.
+- **Details of each series:** authors, genres, a description and more, read from your files (ComicInfo.xml and EPUB) and looked up at [AniList](https://anilist.co). Only the titles of your series are sent, one every few seconds. "Look up details" in the settings turns it off. AniList's cover stands in where the first page is not one. Series from online sources use its cover too, and you can change back to the source's on their page.
 - **Search and categories:** `genre:comedy -is:finished year:1990-2005 author:"Some Name"`, with small typing mistakes forgiven. Any search can be saved as a category that fills itself, and a right-click puts a series into one by hand.
 - **Missing and duplicates:** gaps in your volumes and chapters, and books that are there twice. It never deletes anything.
 - **Your own buttons** for keyboard, mouse and Xbox controller. The library works with a controller too.
 
-Press **K** to see and change all shortcuts.
+The gear at the top right, or **Ctrl+,**, opens all settings: reading, look, library folders, online sources and shortcuts. **K** goes straight to the shortcuts.
 
 AVIF and JPEG XL pages cannot be shown yet. The reader says so on the page.
 
-Online sources have some limits so far: sites that check your browser first (Cloudflare) and extensions that need a web view do not work, and there are no search filters or downloads for later.
+Some sites check your browser first (Cloudflare). Then a small window opens, you complete the check there yourself, and the app goes on with that session. "Open its site" on the page of a source opens the same window, for example to sign in. It uses the WebView2 that comes with Windows. The sessions are kept in your folder, and "Forget site sessions" in the settings clears them. Some sites turn the app away even after their check.
+
+Online sources have some limits so far: extensions that run a hidden web view do not work, and there are no search filters or downloads for later.
 
 Keep the `runner` folder next to `manga-reader.exe`. It runs the extensions. Extensions are programs made by other people, so only add stores you trust.
 
@@ -43,7 +45,7 @@ This needs the Rust toolchain and Visual Studio's "Desktop development with C++"
 
 ## Where things are saved
 
-At the first start, the app asks for one folder and keeps everything there. "Change save folder" in the library moves it later. Your manga stays where it is.
+At the first start, the app asks for one folder and keeps everything there. "Change save folder" in the settings moves it later. Your manga stays where it is.
 
 | In your folder | Holds |
 |---|---|
@@ -65,6 +67,7 @@ Older versions kept everything in `%LOCALAPPDATA%\Manga Reader`. It moves when y
 | `src/crop.rs`, `src/picture.rs` | Finding borders, decoding and scaling |
 | `src/loader.rs` | Background threads that prepare what is on screen |
 | `src/shelf.rs` | Working out series and volumes from folders and names |
+| `src/online` | Online sources. `runner.rs` talks to the program that runs extensions, `browser.rs` and `window.rs` are the window for site checks |
 | `src/library.rs` | The library, and the thread that keeps it up to date |
 | `src/about.rs`, `src/online/catalogue.rs`, `src/scout.rs` | Details of a series: what they are, asking AniList, and doing so in the background |
 | `src/search.rs` | The language of searches and categories |
@@ -72,6 +75,6 @@ Older versions kept everything in `%LOCALAPPDATA%\Manga Reader`. It moves when y
 | `src/covers.rs` | Making and keeping covers |
 | `src/home.rs` | The folder everything is saved in, and moving it |
 | `src/store.rs` | Settings, progress and what is in the library |
-| `src/ui` | The windows. `pane.rs` is one window with its tabs, `controls.rs` the shortcuts, and `pad.rs` the controller |
+| `src/ui` | The windows. `pane.rs` is one window with its tabs, `settings.rs` the settings page, `controls.rs` the shortcuts, and `pad.rs` the controller |
 
 RAR files are read with [UnRAR](https://www.rarlab.com/rar_add.htm), whose licence does not allow using its code to make a RAR-compatible archiver.

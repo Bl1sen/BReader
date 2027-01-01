@@ -18,6 +18,8 @@ pub const DATABASE: &str = "manga-reader.db";
 pub const COVERS: &str = "covers.db";
 /// The extensions and their settings.
 pub const ONLINE: &str = "online";
+/// What the browser window keeps, inside of `ONLINE`.
+const SESSIONS: &str = "online/browser";
 /// The name of the folder itself, and the library while it is being copied.
 const NAME: &str = "Manga Reader";
 const PART: &str = "manga-reader.db.part";
@@ -287,7 +289,12 @@ fn copy_folder(from: &Path, to: &Path) -> Result<()> {
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let to = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
+        if entry.path().ends_with(SESSIONS) {
+            // Only costs another check if it is lost, and the browser may still be using it.
+            if copy_folder(&entry.path(), &to).is_err() {
+                let _ = fs::remove_dir_all(&to);
+            }
+        } else if entry.file_type()?.is_dir() {
             copy_folder(&entry.path(), &to)?;
         } else {
             copy_file(&entry.path(), &to)?;
