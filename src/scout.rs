@@ -56,7 +56,9 @@ impl Scout {
     /// `found` is called after each series that something was stored about.
     pub fn new(store: PathBuf, online: Arc<Online>, found: impl Fn() + Send + 'static) -> Self {
         let (jobs, todo) = channel();
+        let using = crate::home::using(&store);
         std::thread::spawn(move || {
+            let _using = using;
             // Without a store there is nothing to do. The window has said so already.
             if let Ok(store) = Store::open(&store) {
                 work(store, &online, &todo, &found);
