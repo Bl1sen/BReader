@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::time::Instant;
 use webview2_com::{
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
         ICoreWebView2, ICoreWebView2Settings2,
@@ -88,7 +89,8 @@ impl View {
     /// Lets go the requests that waited too long. Says whether any still wait.
     pub fn expire(&self, now: Instant) -> bool {
         let (old, waiting) = self.requests.borrow_mut().expired(now);
-        old.into_iter().for_each(requests::Pending::go_on);
+        let env = self.requests.borrow().env();
+        old.into_iter().for_each(|pending| pending.go_on(&env));
         waiting
     }
 
@@ -134,7 +136,7 @@ impl View {
             "answer" => {
                 let taken = self.requests.borrow_mut().take(text("id"));
                 if let Some((pending, env)) = taken {
-                    pending.finish(&line["response"], &env)?;
+                    pending.finish(line, &env)?;
                 }
             }
             // SAFETY: A call to this view, on its own thread.
@@ -158,9 +160,32 @@ impl View {
                     None => self.webview.evaluate_script(script)?,
                 }
             }
+            "addInterface" => self.add_script(&scripts::interface(text("name")))?,
+            "addListener" => self.add_script(&scripts::listener(text("name")))?,
+            "addScript" => {
+                let rules: Vec<String> = line["rules"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|rule| rule.as_str().map(Into::into))
+                    .collect();
+                self.add_script(&scripts::only_on(text("script"), &rules))?
+            }
             "present" => self.show(),
             "unpresent" => self.hide(),
             _ => {}
+        }
+        Ok(())
+    }
+
+    /// A script for the start of every document from the next one on, as on Android.
+    fn add_script(&self, script: &str) -> Result<()> {
+        let done =
+            AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(())));
+        // SAFETY: A call to this view, on its own thread. The browser copies the text.
+        unsafe {
+            self.page
+                .AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script), &done)?;
         }
         Ok(())
     }
@@ -252,6 +277,16 @@ fn from_page(id: i64, body: &str) {
     let Ok(message) = serde_json::from_str::<Value>(body) else {
         return;
     };
+    if message["kind"] == "message" {
+        send(json!({
+            "wvEvent": "message",
+            "view": id,
+            "name": message["name"],
+            "data": message["data"],
+            "origin": message["origin"],
+            "main": message["main"],
+        }));
+    }
     if message["kind"] == "console" {
         send(json!({
             "wvEvent": "console",

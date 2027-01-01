@@ -1,7 +1,7 @@
 //! Every request a page makes goes to the extension first, as Android's `shouldInterceptRequest`
 //! does. The page waits until the extension lets it go ahead or answers it itself.
 
-use super::send;
+use super::{scripts::CALL_URL, send};
 use anyhow::{Context, Result};
 use base64::Engine;
 use serde_json::{Value, json};
@@ -29,6 +29,8 @@ pub const PATIENCE: Duration = Duration::from_secs(20);
 
 /// A request that waits for the extension.
 pub struct Pending {
+    /// A call of a JavaScript interface, rather than a request for the extension to see.
+    call: bool,
     args: ICoreWebView2WebResourceRequestedEventArgs,
     deferral: ICoreWebView2Deferral,
     since: Instant,
@@ -86,8 +88,18 @@ impl Requests {
 }
 
 impl Pending {
-    /// Lets the request go ahead, or gives it `response` unless that is `null`.
-    pub fn finish(self, response: &Value, env: &ICoreWebView2Environment) -> Result<()> {
+    /// Does what the extension's `answer` line says: a call gets its `value`, and a request goes
+    /// ahead if its `response` is `null`, or gets that response.
+    pub fn finish(self, answer: &Value, env: &ICoreWebView2Environment) -> Result<()> {
+        if self.call {
+            let value = &answer["value"];
+            let body = match value.is_null() {
+                true => String::new(),
+                false => value.to_string(),
+            };
+            return self.returns(env, &body);
+        }
+        let response = &answer["response"];
         let given = match response.is_null() {
             true => Ok(()),
             false => made(env, response).and_then(|made| {
@@ -100,10 +112,34 @@ impl Pending {
         given
     }
 
-    /// Lets the request go ahead.
-    pub fn go_on(self) {
+    /// Lets the request go ahead. A call returns nothing.
+    pub fn go_on(self, env: &ICoreWebView2Environment) {
+        if self.call {
+            let _ = self.returns(env, "");
+            return;
+        }
         // SAFETY: A call to the request's own deferral, on the thread of its page.
         let _ = unsafe { self.deferral.Complete() };
+    }
+
+    /// Answers a call with `body`, the JSON of what it returns, or nothing.
+    fn returns(self, env: &ICoreWebView2Environment, body: &str) -> Result<()> {
+        let head = [
+            (
+                "Content-Type".to_owned(),
+                "application/json; charset=utf-8".to_owned(),
+            ),
+            ("Access-Control-Allow-Origin".to_owned(), "*".to_owned()),
+        ];
+        let made = response_of(env, 200, "OK", &head, body.as_bytes());
+        // SAFETY: Calls to the request's own arguments, on the thread of its page.
+        unsafe {
+            if let Ok(made) = made {
+                let _ = self.args.SetResponse(&made);
+            }
+            self.deferral.Complete()?;
+        }
+        Ok(())
     }
 }
 
@@ -171,21 +207,21 @@ impl Requests {
                 args.SetResponse(&response_of(&self.env, 204, "No Content", &[], &[])?)?;
                 return Ok(());
             }
+            if url == CALL_URL {
+                let Ok(call) = serde_json::from_slice::<Value>(&content(&request)?) else {
+                    return Ok(());
+                };
+                let key = self.wait(args, true)?;
+                send(json!({
+                    "wvEvent": "call", "view": self.id, "id": key,
+                    "name": call["name"], "method": call["method"], "args": call["args"],
+                }));
+                return Ok(());
+            }
             let method = text(|p| request.Method(p))?;
             let headers = headers(&request)?;
             let main = document && self.navigating.as_deref() == Some(&url);
-            let key = format!("{}-{}", self.id, self.next);
-            self.next += 1;
-            let deferral = args.GetDeferral()?;
-            let since = Instant::now();
-            self.pending.insert(
-                key.clone(),
-                Pending {
-                    args,
-                    deferral,
-                    since,
-                },
-            );
+            let key = self.wait(args, false)?;
             send(json!({
                 "wvEvent": "request", "view": self.id, "id": key, "url": url,
                 "method": method, "main": main, "headers": headers,
@@ -193,6 +229,64 @@ impl Requests {
         }
         Ok(())
     }
+}
+
+impl Requests {
+    /// Holds the request until the extension answers, under the key it returns.
+    ///
+    /// # Safety
+    /// On the thread of the page.
+    unsafe fn wait(
+        &mut self,
+        args: ICoreWebView2WebResourceRequestedEventArgs,
+        call: bool,
+    ) -> Result<String> {
+        let key = format!("{}-{}", self.id, self.next);
+        self.next += 1;
+        // SAFETY: As the caller promised.
+        let deferral = unsafe { args.GetDeferral()? };
+        let since = Instant::now();
+        let pending = Pending {
+            call,
+            args,
+            deferral,
+            since,
+        };
+        self.pending.insert(key.clone(), pending);
+        Ok(key)
+    }
+
+    pub fn env(&self) -> ICoreWebView2Environment {
+        self.env.clone()
+    }
+}
+
+/// What the page sent with the request.
+///
+/// # Safety
+/// On the thread of the request's page.
+unsafe fn content(request: &ICoreWebView2WebResourceRequest) -> Result<Vec<u8>> {
+    let mut all = Vec::new();
+    // SAFETY: As the caller promised. `Read` writes at most as much as the buffer holds.
+    unsafe {
+        let Ok(stream) = request.Content() else {
+            return Ok(all);
+        };
+        let mut buffer = [0u8; 8192];
+        loop {
+            let mut read = 0u32;
+            let result = stream.Read(
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as u32,
+                Some(&mut read),
+            );
+            if result.is_err() || read == 0 {
+                break;
+            }
+            all.extend_from_slice(&buffer[..read as usize]);
+        }
+    }
+    Ok(all)
 }
 
 /// Sends every request of `page` to the extension.

@@ -622,3 +622,87 @@ fn images_can_be_blocked() {
     assert!(site.was_asked("/i.png").is_none());
     assert!(!browser.seen.iter().any(|e| ends(e, "/i.png")));
 }
+
+#[test]
+fn an_interface_call_returns_at_once() {
+    let site = Site::new();
+    site.page(
+        "/p",
+        html("<script>window.r = bridge.twice('漫画'); window.v = bridge.nothing();</script>"),
+    );
+    let mut browser = Browser::start();
+    browser.answer = Box::new(|e| match (e["wvEvent"].as_str(), e["method"].as_str()) {
+        (Some("call"), Some("twice")) => {
+            let text = e["args"][0].as_str().unwrap_or_default();
+            Some(json!(format!("{text}{text}")))
+        }
+        (Some("call"), _) => Some(Value::Null),
+        _ => Some(Value::Null),
+    });
+    browser.send(json!({"wv": "create", "view": 1, "width": 800, "height": 600}));
+    browser.send(json!({"wv": "addInterface", "view": 1, "name": "bridge"}));
+    browser.send(json!({"wv": "load", "view": 1, "url": site.url("/p"), "headers": {}}));
+    browser.wait(|e| is(e, "pageFinished", 1), 30);
+    assert_eq!(browser.eval(1, "window.r"), json!("漫画漫画").to_string());
+    assert_eq!(browser.eval(1, "typeof window.v"), "\"undefined\"");
+    let call = browser
+        .seen
+        .iter()
+        .find(|e| e["wvEvent"] == "call")
+        .unwrap()
+        .clone();
+    assert_eq!(call["name"], "bridge");
+    assert_eq!(call["method"], "twice");
+    assert_eq!(call["args"], json!(["漫画"]));
+    assert!(call["id"].is_string());
+    assert!(
+        !browser
+            .seen
+            .iter()
+            .any(|e| e["wvEvent"] == "request" && ends(e, "/call"))
+    );
+}
+
+#[test]
+fn a_start_script_runs_only_on_its_sites() {
+    let site = Site::new();
+    site.page("/p", html("p"));
+    let mut browser = Browser::start();
+    browser.send(json!({"wv": "create", "view": 1, "width": 800, "height": 600}));
+    let mine = format!("http://127.0.0.1:{}", site.port);
+    for (script, rules) in [
+        ("var s = 1;", json!([mine])),
+        ("window.t = 1;", json!(["https://other.test"])),
+        ("window.u = 1;", json!(["*"])),
+        // An origin has its port, so a rule for it does too.
+        (
+            "window.w = 1;",
+            json!([format!("http://*.0.0.1:{}", site.port)]),
+        ),
+        (
+            "window.x = 1;",
+            json!([format!("http://*.1.0.0.1:{}", site.port)]),
+        ),
+    ] {
+        browser.send(json!({"wv": "addScript", "view": 1, "script": script, "rules": rules}));
+    }
+    browser.send(json!({"wv": "load", "view": 1, "url": site.url("/p"), "headers": {}}));
+    browser.wait(|e| is(e, "pageFinished", 1), 30);
+    let got = browser.eval(1, "[window.s, window.t, window.u, window.w, window.x]");
+    assert_eq!(got, "[1,null,1,1,null]");
+}
+
+#[test]
+fn a_listener_gets_messages() {
+    let site = Site::new();
+    site.page("/p", html("<script>chan.postMessage('x')</script>"));
+    let mut browser = Browser::start();
+    browser.send(json!({"wv": "create", "view": 1, "width": 800, "height": 600}));
+    browser.send(json!({"wv": "addListener", "view": 1, "name": "chan"}));
+    browser.send(json!({"wv": "load", "view": 1, "url": site.url("/p"), "headers": {}}));
+    let message = browser.wait(|e| is(e, "message", 1), 30);
+    assert_eq!(message["name"], "chan");
+    assert_eq!(message["data"], "x");
+    assert_eq!(message["origin"], format!("http://127.0.0.1:{}", site.port));
+    assert_eq!(message["main"], true);
+}
