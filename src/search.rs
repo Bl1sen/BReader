@@ -1,7 +1,10 @@
 //! Searching the library. The same language describes what belongs in a category:
 //! `genre:action,comedy -is:finished year:1990-2005 "exact words"`.
 
-use crate::library::{ONLINE, Series, State};
+use crate::{
+    library::{ONLINE, Series, State},
+    store::Status,
+};
 
 /// What a series can be found by, in simple letters. Every entry is a line of its own.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -86,6 +89,9 @@ enum Test {
     Stars(u32, u32),
     Rated(bool),
     Is(State),
+    /// What you said you mean to do with it.
+    Marked(Status),
+    Note(Text),
     Online(bool),
     Missing,
     /// Not understood, so nothing fits.
@@ -104,7 +110,8 @@ pub struct Query {
     terms: Vec<Term>,
 }
 
-const FIELDS: [(&str, &str); 13] = [
+const FIELDS: [(&str, &str); 14] = [
+    ("note", "note"),
     ("title", "title"),
     ("by", "by"),
     ("author", "by"),
@@ -161,6 +168,7 @@ fn test(field: &str, raw: &str, whole: bool) -> Test {
         "by" => Test::By(text),
         "genre" => Test::Genre(text),
         "status" => Test::Status(text.text),
+        "note" => Test::Note(text),
         "year" => range(raw).map_or(Test::Never, |(a, b)| Test::Year(a, b)),
         "score" => range(raw).map_or(Test::Never, |(a, b)| Test::Score(a, b)),
         "stars" => range_of(raw, halves).map_or(Test::Never, |(a, b)| Test::Stars(a, b)),
@@ -170,6 +178,9 @@ fn test(field: &str, raw: &str, whole: bool) -> Test {
             "finished" | "read" => Test::Is(State::Finished),
             "online" => Test::Online(true),
             "local" | "file" | "files" => Test::Online(false),
+            "planned" | "plan" | "planning" => Test::Marked(Status::Planned),
+            "hold" | "onhold" | "held" | "paused" => Test::Marked(Status::OnHold),
+            "dropped" => Test::Marked(Status::Dropped),
             "rated" => Test::Rated(true),
             "unrated" => Test::Rated(false),
             "missing" | "gaps" | "incomplete" => Test::Missing,
@@ -308,9 +319,14 @@ impl Test {
                         .all(|one| lines.split_whitespace().any(|w| is_near(one, w)))
         };
         match self {
-            Self::Any(text) => [&words.title, &words.by, &words.genre]
-                .iter()
-                .any(|lines| found(text, lines)),
+            Self::Any(text) => {
+                [&words.title, &words.by, &words.genre]
+                    .iter()
+                    .any(|lines| found(text, lines))
+                    || !series.note.is_empty() && text.is_in(&fold(&series.note))
+            }
+            Self::Note(text) => text.is_in(&fold(&series.note)),
+            Self::Marked(status) => series.status == Some(*status),
             Self::Title(text) => found(text, &words.title),
             Self::By(text) => found(text, &words.by),
             Self::Genre(text) => found(text, &words.genre),
@@ -482,6 +498,27 @@ mod tests {
             assert_eq!(query.fits(&rated(Some(0))), zero, "{text}, 0 stars");
             assert_eq!(query.fits(&rated(Some(9))), some, "{text}, 4.5 stars");
         }
+    }
+
+    #[test]
+    fn a_status_and_notes_can_be_searched() {
+        let mut series = series();
+        series.status = Some(Status::OnHold);
+        series.note = "Wait for the anime".into();
+        for (text, expected) in [
+            ("is:hold", true),
+            ("is:onhold", true),
+            ("is:dropped", false),
+            ("-is:planned", true),
+            ("note:anime", true),
+            ("note:manga", false),
+            // A word alone looks in notes as well.
+            ("anime", true),
+        ] {
+            assert_eq!(Query::parse(text).fits(&series), expected, "{text}");
+        }
+        series.status = None;
+        assert!(!Query::parse("is:hold").fits(&series));
     }
 
     #[test]

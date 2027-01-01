@@ -21,7 +21,7 @@ use crate::{
     library::{Library, ONLINE, Series, State, is_finished, share},
     online::Online,
     search::{self, Query},
-    store::{Category, Settings, Sort, Stars, Stats, Volume},
+    store::{Category, Settings, Sort, Stars, Stats, Status, Volume},
 };
 use eframe::egui::{
     self, Align, Align2, Color32, Context, CornerRadius, Id, Key, Layout, Modifiers, Pos2, Rect,
@@ -69,6 +69,8 @@ impl Wish {
 enum Shelf {
     All,
     Only(State),
+    /// Those you gave this status.
+    Marked(Status),
     Folder(i64),
     /// Its place in the settings.
     Category(usize),
@@ -126,6 +128,7 @@ enum Bulk {
     Mark(bool),
     Categories,
     Rating,
+    Status,
     Profiles,
     Remove,
 }
@@ -147,6 +150,7 @@ fn acts(series: &[&Series], settings: &Settings) -> Vec<Act<Bulk>> {
         Act::new(Bulk::Mark(false), "Mark as unread", false),
         Act::new(Bulk::Categories, "Categories", true),
         Act::new(Bulk::Rating, "Rating", true),
+        Act::new(Bulk::Status, "Status", true),
     ];
     if settings.has_profiles() {
         acts.push(Act::new(Bulk::Profiles, "Profiles", true));
@@ -179,6 +183,13 @@ fn bulk(ui: &mut Ui, what: Bulk, series: &[&Series], settings: &mut Settings, to
                 to.done = true;
             }
         }
+        Bulk::Status => {
+            if let Some(status) = status_choices(ui, series) {
+                let keys = series.iter().map(|s| s.key.clone()).collect();
+                to.wish = Some(Wish::ask(pane::Wish::Status(keys, status)));
+                to.done = true;
+            }
+        }
         Bulk::Profiles => profiles::of_series(ui, settings, series),
         Bulk::Remove => {
             let online = series.iter().filter(|s| s.online.is_some());
@@ -193,6 +204,20 @@ fn bulk(ui: &mut Ui, what: Bulk, series: &[&Series], settings: &mut Settings, to
             }
         }
     }
+}
+
+/// The statuses in a menu, with the one all of these have chosen. Returns what was clicked.
+fn status_choices(ui: &mut Ui, series: &[&Series]) -> Option<Option<Status>> {
+    let mut chosen = None;
+    for status in Status::ALL.map(Some).into_iter().chain([None]) {
+        let words = status.map_or("No status", Status::name);
+        let on = series.iter().all(|s| s.status == status);
+        if ui.radio(on, words).clicked() {
+            chosen = Some(status);
+            ui.close();
+        }
+    }
+    chosen
 }
 
 /// A cover with words under it.
@@ -638,6 +663,22 @@ impl Page {
                         self.choose(shelf);
                     }
                 }
+                // Only those that some series have.
+                for (icon, status) in [
+                    (icons::TAG, Status::Planned),
+                    (icons::PAUSE, Status::OnHold),
+                    (icons::CROSS, Status::Dropped),
+                ] {
+                    let shelf = Shelf::Marked(status);
+                    let (some, on) = (count(shelf), now == Some(shelf));
+                    if some == 0 && !on {
+                        continue;
+                    }
+                    let row = Row::new(icon, status.name()).count(some);
+                    if row.on(on).show(ui).clicked() {
+                        self.choose(shelf);
+                    }
+                }
                 ui.add_space(12.0);
                 let on = self.online.is_open();
                 let row = Row::new(icons::WORLD, "Online sources").on(on);
@@ -877,6 +918,7 @@ impl Page {
                     Shelf::Only(State::Reading) => "Reading".to_owned(),
                     Shelf::Only(State::Unread) => "Unread".to_owned(),
                     Shelf::Only(State::Finished) => "Finished".to_owned(),
+                    Shelf::Marked(status) => status.name().to_owned(),
                     Shelf::Folder(ONLINE) => "Internet".to_owned(),
                     Shelf::Category(at) => settings.categories[at].name.clone(),
                     Shelf::Folder(number) => library
@@ -1000,6 +1042,7 @@ impl Page {
                         ui.separator();
                         let mut more = vec![
                             Act::new(Bulk::Rating, "Rating", true),
+                            Act::new(Bulk::Status, "Status", true),
                             Act::new(Bulk::Categories, "Categories", true),
                         ];
                         if settings.has_profiles() {
@@ -1191,6 +1234,8 @@ impl Page {
                     }
                     Do::Find => self.matcher = Some(Matcher::new(series, &self.web, &ctx)),
                 }
+                under.add_space(10.0);
+                self.note(&mut under, series, wish);
                 let height = under.min_rect().height();
                 if (height - self.details.height).abs() > 0.5 {
                     // What is below was drawn in the wrong place.
@@ -1268,6 +1313,32 @@ impl Page {
     }
 
     /// Title and buttons beside the cover, from the bottom up.
+    /// Your note on a series, saved as it is typed.
+    fn note(&mut self, ui: &mut Ui, series: &Series, wish: &mut Wish) {
+        let id = ui.scope_id().with(("note", &series.key));
+        let mut text = ui
+            .data(|d| d.get_temp::<String>(id))
+            .unwrap_or_else(|| series.note.clone());
+        let label = ui.label(
+            RichText::new("Note")
+                .font(theme::text(14.0))
+                .color(theme::FAINT),
+        );
+        let width = ui.available_width().min(640.0);
+        let field = ui
+            .add(
+                egui::TextEdit::multiline(&mut text)
+                    .hint_text("Only for you, and found by the search")
+                    .desired_rows(2)
+                    .desired_width(width),
+            )
+            .labelled_by(label.id);
+        if field.changed() {
+            *wish = Wish::ask(pane::Wish::Note(series.key.clone(), text.clone()));
+        }
+        ui.data_mut(|d| d.insert_temp(id, text));
+    }
+
     fn head(&mut self, ui: &mut Ui, series: &Series, wish: &mut Wish) {
         let state = series.state();
         let size = vec2(ui.available_width(), 42.0);
@@ -1306,7 +1377,17 @@ impl Page {
         let size = vec2(ui.available_width(), 32.0);
         ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
             stars::rate(ui, series, wish);
+            ui.add_space(12.0);
+            let now = series.status.map_or("No status", Status::name);
+            let response = theme::button(ui, None, now, false).on_hover_text("Status");
+            egui::Popup::menu(&response).show(|ui| {
+                if let Some(status) = status_choices(ui, &[series]) {
+                    let keys = vec![series.key.clone()];
+                    *wish = Wish::ask(pane::Wish::Status(keys, status));
+                }
+            });
         });
+
         ui.add_space(4.0);
         let done = series.volumes.iter().filter(|v| is_finished(v)).count();
         let pages: usize = series.volumes.iter().filter_map(|v| v.pages).sum();
@@ -1445,7 +1526,9 @@ pub fn card(
 fn on_shelf<'a>(shelf: Shelf, categories: &'a [Category]) -> Box<dyn Fn(&Series) -> bool + 'a> {
     match shelf {
         Shelf::All => Box::new(|_| true),
-        Shelf::Only(state) => Box::new(move |s| s.state() == state),
+        // A status of your own takes a series away from these.
+        Shelf::Only(state) => Box::new(move |s| s.status.is_none() && s.state() == state),
+        Shelf::Marked(status) => Box::new(move |s| s.status == Some(status)),
         Shelf::Folder(number) => Box::new(move |s| s.folder == number),
         Shelf::Category(at) => match categories.get(at).map(Filter::new) {
             Some(filter) => Box::new(move |s| filter.fits(s)),
@@ -1594,6 +1677,11 @@ impl<'a> Row<'a> {
         let size = vec2(ui.available_width(), ROW);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         response.widget_info(|| WidgetInfo::selected(Role::Button, true, self.on, self.name));
+        if !self.end.is_empty() {
+            let end = self.end.clone();
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_description(end));
+        }
         if self.on {
             theme::drop(ui.painter(), rect, 16);
         } else if response.hovered() || response.has_focus() {

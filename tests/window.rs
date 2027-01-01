@@ -3192,6 +3192,74 @@ fn the_downloads_page_shows_every_series() {
     assert!(left.is_empty(), "{left:?}");
 }
 
+/// A status you give a series puts it on a shelf of its own, from a right-click or its page.
+#[test]
+fn a_series_gets_a_status_and_a_note() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let database = folder.path().join("reader.db");
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    let count = |window: &Harness<'_, App>, shelf: &str| {
+        let by = egui_kittest::kittest::By::new()
+            .role(Role::Button)
+            .label(shelf);
+        let said = window
+            .query_all(by)
+            .next()
+            .and_then(|n| n.accesskit_node().description());
+        said.unwrap_or_default()
+    };
+    assert_eq!(count(&window, "Unread"), "3");
+    assert!(
+        window
+            .query_by_role_and_label(Role::Button, "Dropped")
+            .is_none()
+    );
+    window
+        .get_by_role_and_label(Role::Button, "Akira")
+        .click_secondary();
+    window.run_steps(4);
+    from_menu(&mut window, "Status");
+    picture(&mut window, "status menu");
+    window.get_by_label("Dropped").click();
+    window.run_steps(6);
+    until(&mut window, "the shelf", |w| {
+        w.query_by_role_and_label(Role::Button, "Dropped").is_some()
+    });
+    assert_eq!(count(&window, "Dropped"), "1");
+    assert_eq!(count(&window, "Unread"), "2");
+
+    // On its page, where a note is written as well.
+    window.get_by_role_and_label(Role::Button, "Akira").click();
+    window.run_steps(6);
+    // Not the shelf of the same name.
+    let all: Vec<_> = window
+        .get_all_by_role_and_label(Role::Button, "Dropped")
+        .collect();
+    all.iter()
+        .find(|b| b.rect().left() > 300.0)
+        .unwrap()
+        .click();
+    drop(all);
+    window.run_steps(4);
+    from_menu(&mut window, "On hold");
+    window.get_by_label("Note").click();
+    window.run_steps(2);
+    window.event(eframe::egui::Event::Text("Wait for the anime".into()));
+    window.run_steps(6);
+    picture(&mut window, "status page");
+    window.key_press(Key::Escape);
+    window.run_steps(6);
+    drop(window);
+    let marks = Store::open(&database).unwrap().marks().unwrap();
+    let (status, note) = marks.values().next().unwrap();
+    assert_eq!(*status, Some(breader::store::Status::OnHold));
+    assert_eq!(note, "Wait for the anime");
+}
+
 /// Selects everything.
 fn select_all(window: &mut Harness<'_, App>) {
     window.key_press_modifiers(Modifiers::COMMAND, Key::A);

@@ -14,7 +14,7 @@ use crate::{
     library::Library,
     mihon::{self, Backup},
     online::Series,
-    store::{Looked, Settings, Stars, Volume, import::Way},
+    store::{Looked, Settings, Stars, Status, Volume, import::Way},
     ui::icons,
     update::Now,
 };
@@ -56,6 +56,10 @@ pub enum Wish {
     Shuffle,
     /// Tries these failed downloads again.
     Retry(Vec<String>),
+    /// Gives these series, by key, a status or takes it away.
+    Status(Vec<String>, Option<Status>),
+    /// A new note on a series, by key.
+    Note(String, String),
     Mark(Vec<Volume>, bool),
     /// Puts an online series into the library, or stores what is new about it.
     Follow(Box<Series>),

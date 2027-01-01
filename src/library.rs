@@ -8,7 +8,7 @@ use crate::{
     online,
     search::Words,
     shelf,
-    store::{Details, Looked, Progress, Settings, Sort, Stars, Store, Volume},
+    store::{Details, Looked, Progress, Settings, Sort, Stars, Status, Store, Volume},
 };
 use anyhow::Result;
 use std::{
@@ -52,6 +52,10 @@ pub struct Series {
     pub looked: Option<Looked>,
     /// Your own rating, if there is one. It can be 0 stars.
     pub stars: Option<Stars>,
+    /// What you mean to do with it, if you said so.
+    pub status: Option<Status>,
+    /// Your own note on it, or nothing.
+    pub note: String,
     /// The title to look it up by.
     pub search: String,
     /// Whose translations are shown. All of them if it is empty.
@@ -160,6 +164,8 @@ impl Series {
             about: About::default(),
             looked: None,
             stars: None,
+            status: None,
+            note: String::new(),
             search: String::new(),
             chosen: BTreeSet::new(),
             gaps: false,
@@ -386,8 +392,12 @@ impl Library {
             }
         }
         let ratings = store.ratings()?;
+        let mut marks = store.marks()?;
         for one in &mut series {
             one.stars = ratings.get(&one.key.to_lowercase()).copied();
+            if let Some((status, note)) = marks.remove(&one.key.to_lowercase()) {
+                (one.status, one.note) = (status, note);
+            }
         }
         series.sort_by(|a, b| natural(&a.title, &b.title).then_with(|| a.key.cmp(&b.key)));
         let mut translators = store.settings().unwrap_or_default().translators;

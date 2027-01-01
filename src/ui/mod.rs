@@ -911,6 +911,38 @@ impl App {
                 }
                 self.reload();
             }
+            Wish::Status(series, status) => {
+                match self.store.set_status(&series, status) {
+                    Ok(()) => {
+                        for one in &mut self.library.series {
+                            if series.contains(&one.key) {
+                                one.status = status;
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        self.say(window, format!("That could not be saved: {error:#}"));
+                    }
+                }
+                self.reload();
+            }
+            Wish::Note(series, note) => {
+                if let Err(error) = self.store.set_note(&series, &note) {
+                    self.say(window, format!("The note could not be saved: {error:#}"));
+                }
+                for one in &mut self.library.series {
+                    if one.key == series {
+                        one.note.clone_from(&note);
+                    }
+                }
+                if let Some(shown) = &mut self.shown {
+                    for one in &mut shown.series {
+                        if one.key == series {
+                            one.note.clone_from(&note);
+                        }
+                    }
+                }
+            }
             Wish::Reveal(path) => {
                 if let Err(error) = finder::reveal(&path) {
                     self.say(window, format!("The folder could not be opened: {error}"));

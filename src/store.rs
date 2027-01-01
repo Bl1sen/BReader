@@ -58,6 +58,38 @@ pub enum Sort {
     Random,
 }
 
+/// What you mean to do with a series, when it is not what its progress says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Status {
+    Planned,
+    OnHold,
+    Dropped,
+}
+
+impl Status {
+    pub const ALL: [Self; 3] = [Self::Planned, Self::OnHold, Self::Dropped];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Planned => "Plan to read",
+            Self::OnHold => "On hold",
+            Self::Dropped => "Dropped",
+        }
+    }
+
+    fn code(self) -> &'static str {
+        match self {
+            Self::Planned => "planned",
+            Self::OnHold => "hold",
+            Self::Dropped => "dropped",
+        }
+    }
+
+    fn of_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.code() == code)
+    }
+}
+
 /// Your own rating of a series, from 0 to 5 stars in halves. Not rated is something else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Stars(u8);
@@ -476,6 +508,7 @@ impl Store {
             )?;
         }
         ratings_table(&change)?;
+        marks_table(&change)?;
         downloads_table(&change)?;
         translator_column(&change)?;
         change.pragma_update(None, "user_version", VERSION)?;
@@ -742,6 +775,52 @@ impl Store {
             Ok((key, Stars::of_halves(r.get(1)?)))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The status and note of every series that has one, by their keys in small letters.
+    pub fn marks(&self) -> Result<HashMap<String, (Option<Status>, String)>> {
+        let mut query = self
+            .db
+            .prepare_cached("SELECT series, status, note FROM marks")?;
+        let rows = query.query_map([], |r| {
+            let key = r.get::<_, String>(0)?.to_lowercase();
+            let status = r.get::<_, Option<String>>(1)?;
+            Ok((
+                key,
+                (status.as_deref().and_then(Status::of_code), r.get(2)?),
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Gives these series a status by their keys, or takes it away. Notes stay.
+    pub fn set_status<S: AsRef<str>>(
+        &mut self,
+        series: &[S],
+        status: Option<Status>,
+    ) -> Result<()> {
+        let change = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for one in series.iter().map(AsRef::as_ref) {
+            change.execute(
+                "INSERT INTO marks(series, status) VALUES(?1, ?2)
+                 ON CONFLICT(series) DO UPDATE SET status = excluded.status",
+                params![one, status.map(Status::code)],
+            )?;
+        }
+        change.commit()?;
+        Ok(())
+    }
+
+    /// Writes down a note on a series by its key. An empty one is none.
+    pub fn set_note(&self, series: &str, note: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO marks(series, note) VALUES(?1, ?2)
+             ON CONFLICT(series) DO UPDATE SET note = excluded.note",
+            params![series, note],
+        )?;
+        Ok(())
     }
 
     /// Rates a series by its key, or takes its rating away. It stays when the series is gone.
@@ -1145,6 +1224,18 @@ impl Store {
     }
 }
 
+/// Can be repeated, and is at every start.
+fn marks_table(change: &Connection) -> Result<()> {
+    change.execute_batch(
+        "CREATE TABLE IF NOT EXISTS marks(
+             series TEXT PRIMARY KEY COLLATE NOCASE,
+             status TEXT,
+             note TEXT NOT NULL DEFAULT ''
+         ) WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
 /// Can be repeated, and is at every start: builds with different changes may share one file.
 fn ratings_table(change: &Connection) -> Result<()> {
     change.execute_batch(
@@ -1356,6 +1447,36 @@ mod tests {
         assert_eq!(store.ratings().unwrap()[r"d:\manga\a"].halves(), 2);
         store.rate(&[r"D:\manga\a"], None).unwrap();
         assert_eq!(store.ratings().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_status_and_a_note_are_kept_apart() {
+        let mut store = Store::in_memory();
+        assert!(store.marks().unwrap().is_empty());
+        store
+            .set_status(&[r"D:\Manga\A", "online:b"], Some(Status::Dropped))
+            .unwrap();
+        store
+            .set_note(r"d:\manga\a", "Stopped at the time skip")
+            .unwrap();
+        let all = store.marks().unwrap();
+        assert_eq!(
+            all[r"d:\manga\a"],
+            (Some(Status::Dropped), "Stopped at the time skip".into())
+        );
+        assert_eq!(all["online:b"], (Some(Status::Dropped), String::new()));
+        // Taking the status away keeps the note.
+        store.set_status(&[r"d:\manga\A"], None).unwrap();
+        store
+            .set_status(&["online:b"], Some(Status::Planned))
+            .unwrap();
+        let all = store.marks().unwrap();
+        assert_eq!(
+            all[r"d:\manga\a"],
+            (None, "Stopped at the time skip".into())
+        );
+        assert_eq!(all["online:b"].0, Some(Status::Planned));
+        assert_eq!(Status::OnHold.name(), "On hold");
     }
 
     #[test]
