@@ -858,6 +858,59 @@ fn a_controller_is_enough() {
 }
 
 #[test]
+fn a_series_gets_stars() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    window.get_by_label("Akira").click();
+    window.run_steps(4);
+    assert!(window.query_by_label("Not rated").is_some());
+    picture(&mut window, "stars none");
+    let shown = |w: &Harness<'_, App>, words: &str| w.query_by_label(words).is_some();
+    let rate = |window: &mut Harness<'_, App>, button: &str, words: &str| {
+        window.get_by_label(button).click();
+        until(window, words, |w| shown(w, words));
+    };
+    rate(&mut window, "Rate 3.5 stars", "3.5 stars");
+    picture(&mut window, "stars some");
+    rate(&mut window, "Rate 0 stars", "0 stars");
+    assert!(!shown(&window, "Not rated"));
+    picture(&mut window, "stars zero");
+    rate(&mut window, "Remove rating", "Not rated");
+    rate(&mut window, "Rate 4.5 stars", "4.5 stars");
+
+    // On the cover as well, and from there by a right-click.
+    press(&mut window, Modifiers::NONE, Key::Escape);
+    window.get_by_label("Chobits").click_secondary();
+    window.run_steps(4);
+    window.get_by_label_contains("Rating").click();
+    window.run_steps(6);
+    picture(&mut window, "stars menu");
+    window.get_by_label("0 stars").click();
+    window.run_steps(6);
+    press(&mut window, Modifiers::NONE, Key::Escape);
+    window.run_steps(4);
+    window.hover_at(pos2(1100.0, 780.0));
+    window.run_steps(4);
+    picture(&mut window, "stars library");
+
+    // Still there after a restart.
+    drop(window);
+    let mut window = self::window(folder.path(), None, SIZE);
+    until_covers(&mut window, "Chobits");
+    window.get_by_label("Chobits").click();
+    window.run_steps(4);
+    assert!(window.query_by_label("0 stars").is_some());
+    press(&mut window, Modifiers::NONE, Key::Escape);
+    window.get_by_label("Akira").click();
+    window.run_steps(4);
+    assert!(window.query_by_label("4.5 stars").is_some());
+}
+
+#[test]
 fn stats_show_what_was_read() {
     let _one = one_at_a_time();
     let folder = tempfile::tempdir().unwrap();
@@ -909,6 +962,18 @@ fn stats_show_what_was_read() {
     window.get_by_label("12 months").click();
     window.run_steps(4);
     picture(&mut window, "stats months");
+    store
+        .execute(
+            "INSERT INTO sittings(started_at, id, seconds, pages) VALUES (?1, ?2, 9000, 80)",
+            rusqlite::params![now - 800 * 86_400_000, ids[0]],
+        )
+        .unwrap();
+    press(&mut window, Modifiers::NONE, Key::Escape);
+    window.get_by_label("Reading stats").click();
+    window.run_steps(6);
+    window.get_by_label("All time").click();
+    window.run_steps(4);
+    picture(&mut window, "stats all time");
     press(&mut window, Modifiers::NONE, Key::Escape);
     assert!(window.query_by_label("Akira").is_some());
 }
@@ -1105,6 +1170,11 @@ fn a_chapter_is_read_from_an_online_source() {
     press(&mut window, "Add to library");
     window.run_steps(4);
     picture(&mut window, "online-series");
+    press(&mut window, "Rate 4.5 stars");
+    until(&mut window, "the rating", |w| {
+        w.query_by_label("4.5 stars").is_some()
+    });
+    picture(&mut window, "stars online");
     press(&mut window, "Use the cover from Some Site");
     press(&mut window, "Use the cover from AniList");
 

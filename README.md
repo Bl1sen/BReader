@@ -16,10 +16,11 @@ It opens folders of pictures, CBZ, CBR, 7z, PDF and EPUB, and never changes your
 - **Chapter after chapter:** the next chapter is loaded before you reach it, from your files and from online sources, and follows like one more page. Webtoons go on in the same strip, and you can go back the same way. "Continue to the next chapter" in the settings or the display options turns it off.
 
 - **Tabs and windows:** right-click a book to open it in a new tab or window, or click it with the middle mouse button. **M** moves a window to your other screen.
-- **Reading stats:** your time and pages by day and month, and what you read most. They stay on your PC.
+- **Reading stats:** your time and pages by day, by month and of all time, and what you read most. They stay on your PC.
 - **Online sources:** add the link of an extension store, the same kind that Mihon uses, and install sources from it. Search one of them or all at once, read chapters, and add series to your library. Pinned sources come first and can be searched on their own. The app comes without any store or source.
 - **Details of each series:** authors, genres, a description and more, read from your files (ComicInfo.xml and EPUB) and looked up at [AniList](https://anilist.co). Only the titles of your series are sent, one every few seconds. "Look up details" in the settings turns it off. AniList's cover stands in where the first page is not one. Series from online sources use its cover too, and you can change back to the source's on their page.
 - **Search and categories:** `genre:comedy -is:finished year:1990-2005 author:"Some Name"`, with small typing mistakes forgiven. Any search can be saved as a category that fills itself, and a right-click puts a series into one by hand.
+- **Your rating:** up to 5 stars for a series, in halves. 0 stars is a rating too, and not the same as no rating. Sort by it, or search with `stars:>3.5` and `is:unrated`.
 - **Missing and duplicates:** gaps in your volumes and chapters, and books that are there twice. A chapter split into parts, such as 3.1 and 3.2, counts as chapter 3. "Hide" puts an entry away at the end of the page, and "Ignore" removes it from the list for good. Your files are never deleted.
 - **Updates itself:** new versions are downloaded in the background and used from the next start. "Updates" in the settings turns this off.
 - **Your own buttons** for keyboard, mouse and Xbox controller. The library works with a controller too.
@@ -56,7 +57,7 @@ At the first start, the app asks for one folder and keeps everything there. "Cha
 
 | In your folder | Holds |
 |---|---|
-| `manga-reader.db` | Settings, library, progress and reading time |
+| `manga-reader.db` | Settings, library, progress, ratings and reading time |
 | `covers.db` | Covers. It can be deleted; they are then made again |
 | `online` | Installed extensions and their settings |
 

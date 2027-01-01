@@ -827,6 +827,7 @@ impl Page {
                         accent: None,
                         problem: None,
                         finished: false,
+                        stars: None,
                         spare: None,
                     };
                     let rect = grid
@@ -990,6 +991,7 @@ impl Page {
                     if let Some(known) = known {
                         ui.add_space(4.0);
                         let own = format!("Use the cover from {}", series.site);
+                        super::stars::rate(ui, known, around.wish);
                         super::details::cover_chip(ui, known, &own, around.wish);
                     }
                     if let Some(problem) = &opened.problem {

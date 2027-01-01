@@ -406,6 +406,7 @@ fn library(ui: &mut Ui, around: &mut Around<'_>, wish: &mut Wish) {
         (Sort::LastRead, None, "Last read"),
         (Sort::Title, None, "Title"),
         (Sort::Added, None, "Newest"),
+        (Sort::Stars, None, "Rating"),
     ];
     choose(ui, "Sort by", "", &mut around.settings.sort, &sorts);
     toggle(
