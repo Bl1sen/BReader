@@ -3956,6 +3956,45 @@ fn updates_are_listed_by_day() {
     assert!(window.query_by_label_contains("Chapter 1").is_none());
 }
 
+/// A category can ask for new chapters of its series to be downloaded.
+#[test]
+fn a_category_downloads_new_chapters() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let database = folder.path().join("reader.db");
+    let root = small_library(folder.path());
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    window
+        .get_by_role_and_label(Role::Button, "New category")
+        .click();
+    window.run_steps(6);
+    let field = window
+        .get_all_by_role(Role::TextInput)
+        .next()
+        .unwrap()
+        .rect()
+        .center();
+    click(&mut window, field.x, field.y);
+    window.run_steps(2);
+    window.event(eframe::egui::Event::Text("Following".into()));
+    window.run_steps(2);
+    window
+        .get_by_role_and_label(Role::Button, "Download new chapters by themselves")
+        .click();
+    window.run_steps(4);
+    picture(&mut window, "category downloads");
+    window
+        .get_by_role_and_label(Role::Button, "Save category")
+        .click();
+    window.run_steps(6);
+    let settings = Store::open(&database).unwrap().settings().unwrap();
+    let category = &settings.categories[0];
+    assert_eq!(category.name, "Following");
+    assert!(category.auto_download);
+}
+
 /// Selects everything.
 fn select_all(window: &mut Harness<'_, App>) {
     window.key_press_modifiers(Modifiers::COMMAND, Key::A);

@@ -150,6 +150,8 @@ pub struct Category {
     pub picked: BTreeSet<String>,
     /// How its series are read, if that is kept for it.
     pub look: Option<Look>,
+    /// New chapters of its online series are downloaded once they are found.
+    pub auto_download: bool,
 }
 
 /// How pages are shown, as the reader's display options choose it, when it is kept for a series

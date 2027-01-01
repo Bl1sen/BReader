@@ -621,8 +621,14 @@ impl App {
             if !self.library.from_online().any(|s| s.id() == series.id()) {
                 continue;
             }
+            let wanted = categories::to_download(&self.settings.categories, &self.library, series);
             match self.store.save_online(series) {
-                Ok(count) => new += count,
+                Ok(count) => {
+                    new += count;
+                    if !wanted.is_empty() {
+                        self.downloader.add(&series.id(), &wanted);
+                    }
+                }
                 Err(error) => {
                     self.say(
                         ViewportId::ROOT,

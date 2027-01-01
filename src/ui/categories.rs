@@ -196,6 +196,14 @@ impl Edit {
                  year:, score:>80, stars:4-5 and status:completed.",
             );
             ui.add_space(14.0);
+            let auto = &mut self.category.auto_download;
+            let label = "Download new chapters by themselves";
+            if theme::chip(ui, label, *auto).clicked() {
+                *auto = !*auto;
+            }
+            ui.add_space(4.0);
+            faint(ui, "Of its online series, once new chapters are found.");
+            ui.add_space(14.0);
             let filter = Filter::new(&self.category);
             let fitting: Vec<&str> = library
                 .series
@@ -252,9 +260,86 @@ impl Edit {
     }
 }
 
+/// The chapters of `found`, the series as its source has it now, that are new to the library and
+/// to be downloaded because the series is in a category that asks for it. Only those of the
+/// translators chosen, if some are.
+pub fn to_download(
+    categories: &[Category],
+    library: &Library,
+    found: &crate::online::Series,
+) -> Vec<String> {
+    let key = found.id();
+    let Some(series) = library.series.iter().find(|s| s.key == key) else {
+        return Vec::new();
+    };
+    let wanted = categories
+        .iter()
+        .any(|c| c.auto_download && Filter::new(c).fits(series));
+    if !wanted {
+        return Vec::new();
+    }
+    let known: std::collections::HashSet<&str> =
+        series.volumes.iter().map(|v| v.id.as_str()).collect();
+    found
+        .chapters
+        .iter()
+        .filter(|c| series.chosen.is_empty() || series.chosen.contains(c.group()))
+        .map(|c| found.chapter_id(c))
+        .filter(|id| !known.contains(id.as_str()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_chapters_are_downloaded_in_chosen_categories() {
+        use crate::online::{Chapter, Manga, Series as Online};
+        use serde_json::json;
+        let chapter = |n: u32, group: &str| {
+            Chapter(
+                json!({"url": format!("/{n}"), "name": format!("Chapter {n}"), "scanlator": group}),
+            )
+        };
+        let found = Online {
+            source: "7".into(),
+            site: "Site".into(),
+            manga: Manga(json!({"url": "/m", "title": "Some"})),
+            chapters: vec![chapter(1, "A"), chapter(2, "A"), chapter(3, "B")],
+        };
+        let id = |n: usize| found.chapter_id(&found.chapters[n]);
+        let old = crate::store::Volume {
+            id: id(0),
+            label: "Chapter 1".into(),
+            added_at: 0,
+            pages: None,
+            accent: None,
+            size: None,
+            problem: None,
+            progress: None,
+            read_at: 0,
+            translator: "A".into(),
+        };
+        let series = Series::new(found.id(), "Some".into(), 0, vec![old]);
+        let mut library = Library::default();
+        library.series.push(series);
+        let mut picked = Category {
+            name: "Keep".into(),
+            ..Default::default()
+        };
+        picked.picked.insert(found.id());
+        // Not asked to download.
+        assert!(to_download(&[picked.clone()], &library, &found).is_empty());
+        picked.auto_download = true;
+        assert_eq!(
+            to_download(&[picked.clone()], &library, &found),
+            [id(1), id(2)]
+        );
+        // Only those of the translators chosen.
+        library.series[0].chosen = ["A".to_owned()].into();
+        assert_eq!(to_download(&[picked], &library, &found), [id(1)]);
+    }
 
     #[test]
     fn parts_of_a_rule_go_in_and_out() {
