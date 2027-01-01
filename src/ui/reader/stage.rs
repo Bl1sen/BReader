@@ -71,16 +71,21 @@ impl Reader {
         let painter = ui.painter().with_clip_rect(stage);
         if self.layout(settings) == Layout::Strip {
             if self.auto {
-                if self.progress.finished {
-                    self.auto = false;
-                    self.end = true;
+                let by = settings.scroll_speed * 30.0 * step;
+                // Time to read what is in the window at the end.
+                let rest = stage.height() * 0.6 / (settings.scroll_speed * 30.0);
+                if self
+                    .bottom
+                    .is_none_or(|since| now - since < f64::from(rest))
+                {
+                    glide += by;
                 } else {
-                    glide += settings.scroll_speed * 30.0 * step;
-                    ui.ctx().request_repaint();
+                    self.leave(settings);
                 }
+                ui.ctx().request_repaint();
             }
             self.arrive = None;
-            self.scroll_strip(glide, stage, settings);
+            self.scroll_strip(glide, stage, ui.ctx(), settings);
             let placed = self.strip(stage, settings, ui.pixels_per_point());
             self.paint_all(ui, &painter, &placed, stage, settings, Vec2::ZERO, 1.0);
         } else {

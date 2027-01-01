@@ -69,6 +69,8 @@ pub struct Settings {
     pub crop: bool,
     /// One panel after another fills the window.
     pub guided: bool,
+    /// At the end of a book the next one opens by itself.
+    pub carry_on: bool,
     pub scaling: Scaling,
     pub behind: Behind,
     /// Points between two pages.
@@ -108,6 +110,7 @@ impl Default for Settings {
             fit: Fit::Page,
             crop: false,
             guided: false,
+            carry_on: true,
             scaling: Scaling::Sharp,
             behind: Behind::Cover,
             gap: 0.0,

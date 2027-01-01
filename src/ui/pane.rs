@@ -129,12 +129,9 @@ impl Pane {
     }
 
     /// Shows a book that has just been opened.
-    pub fn add(&mut self, mut reader: Reader, place: Place) -> Option<Reader> {
-        match (place, self.active) {
-            (Place::Instead, Some(at)) => {
-                return Some(std::mem::replace(&mut self.tabs[at], reader));
-            }
-            (Place::Behind, _) => {
+    pub fn add(&mut self, mut reader: Reader, place: Place) {
+        match place {
+            Place::Behind => {
                 self.toast
                     .say(format!("“{}” is open in a tab.", reader.book.title));
                 reader.rest();
@@ -145,7 +142,23 @@ impl Pane {
                 self.show_tab(Some(self.tabs.len() - 1));
             }
         }
-        None
+    }
+
+    /// The tab that waits for the book after this one, unless it was closed or paged back.
+    pub fn leaving(&self, id: &str) -> Option<usize> {
+        let mut tabs = self.tabs.iter();
+        tabs.position(|r| r.is_leaving() && r.book.id == id)
+    }
+
+    /// Goes on in the same tab. Returns the book that was there.
+    pub fn replace(&mut self, at: usize, mut reader: Reader) -> Reader {
+        reader.take_over(&self.tabs[at]);
+        if self.active == Some(at) {
+            self.toast.say(reader.book.title.clone());
+        } else {
+            reader.rest();
+        }
+        std::mem::replace(&mut self.tabs[at], reader)
     }
 
     pub fn show_tab(&mut self, tab: Option<usize>) {
@@ -160,7 +173,8 @@ impl Pane {
 
     /// Takes a tab out. Shows the library after a single book, and otherwise a neighbour.
     fn take(&mut self, at: usize, home: bool) -> Box<Reader> {
-        let reader = self.tabs.remove(at);
+        let mut reader = self.tabs.remove(at);
+        reader.settle();
         self.active = match self.active {
             Some(now) if now == at => {
                 (!home && !self.tabs.is_empty()).then(|| at.min(self.tabs.len() - 1))

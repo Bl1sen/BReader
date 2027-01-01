@@ -1,6 +1,6 @@
 //! The bars, the display options, and the cards that open over the pages.
 
-use super::{PANEL, Reader, Wish, centered};
+use super::{Leaving, PANEL, PAUSE, Reader, Wish, centered};
 use crate::{
     book::Direction,
     pairing::Spread,
@@ -354,6 +354,7 @@ impl Reader {
                     self.go(self.page);
                 }
             }
+            theme::switch(ui, "Continue to the next chapter", &mut settings.carry_on);
             theme::switch(ui, "Crop borders", &mut settings.crop);
             theme::switch(ui, "Magnifier", &mut self.lens);
             theme::switch(
@@ -402,6 +403,7 @@ impl Reader {
                 *settings = Settings {
                     direction: settings.direction,
                     layout: settings.layout,
+                    carry_on: settings.carry_on,
                     follow: settings.follow,
                     look_up: settings.look_up,
                     categories: std::mem::take(&mut settings.categories),
@@ -417,6 +419,29 @@ impl Reader {
                 self.go(self.page);
             }
         });
+    }
+
+    /// While it is scrolled beyond the end of a strip: what will come.
+    pub fn coming(&self, ui: &Ui, stage: Rect, settings: &Settings) {
+        let (past, at) = self.pushed;
+        let now = ui.input(|i| i.time);
+        let Some(next) = self.next.as_ref().filter(|_| settings.carry_on) else {
+            return;
+        };
+        if past == 0.0 || now - at > PAUSE || self.is_leaving() {
+            return;
+        }
+        let words = format!("Keep scrolling for {}", next.name);
+        let room = (stage.width() - 80.0).min(460.0);
+        let words = theme::one_line(ui, &words, theme::text(15.0), theme::TEXT, room);
+        let size = words.size() + vec2(36.0, 20.0);
+        let middle = pos2(stage.center().x, stage.bottom() - 16.0 - size.y / 2.0);
+        let area = Rect::from_center_size(middle, size);
+        theme::glass(ui.painter(), area, 20, true);
+        ui.painter()
+            .galley(area.min + vec2(18.0, 10.0), words, theme::TEXT);
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(200));
     }
 
     /// Shown at the end of the book.
@@ -454,10 +479,9 @@ impl Reader {
         ui.label(words);
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            if let Some(next) = &self.next
-                && theme::button(ui, None, "Read the next one", true).clicked()
-            {
-                wish = Some(Wish::Open(next.path.clone()));
+            if self.next.is_some() && theme::button(ui, None, "Read the next one", true).clicked() {
+                self.end = false;
+                self.leaving = Leaving::Ask;
             }
             if theme::button(ui, None, "Close book", false).clicked() {
                 wish = Some(Wish::Close);

@@ -97,6 +97,8 @@ struct Opened {
 struct Opening {
     window: ViewportId,
     place: Place,
+    /// The book whose tab it takes, for `Place::Instead`.
+    after: Option<String>,
     result: Receiver<Result<Opened>>,
 }
 
@@ -276,6 +278,10 @@ impl App {
     }
 
     fn open(&mut self, path: PathBuf, place: Place, window: ViewportId, ctx: &Context) {
+        let after = (place == Place::Instead)
+            .then(|| self.panes.iter().find(|p| p.id == window)?.reader())
+            .flatten()
+            .map(|reader| reader.book.id.clone());
         let (send, result) = channel();
         let ctx = ctx.clone();
         let id = path.to_string_lossy().into_owned();
@@ -303,11 +309,12 @@ impl App {
         if place != Place::Behind {
             // Only the last one chosen, after several clicks.
             self.opening
-                .retain(|o| o.window != window || o.place == Place::Behind);
+                .retain(|o| o.window != window || o.place == Place::Behind || o.after != after);
         }
         self.opening.push(Opening {
             window,
             place,
+            after,
             result,
         });
     }
@@ -390,12 +397,20 @@ impl App {
                     continue;
                 }
                 Ok(Ok(opened)) => {
-                    let Opening { window, place, .. } = self.opening.remove(at);
-                    self.start(opened, place, window, ctx);
+                    let Opening {
+                        window,
+                        place,
+                        after,
+                        ..
+                    } = self.opening.remove(at);
+                    self.start(opened, place, after.as_deref(), window, ctx);
                 }
                 Ok(Err(error)) => {
-                    let window = self.opening.remove(at).window;
+                    let Opening { window, after, .. } = self.opening.remove(at);
                     self.say(window, format!("{error:#}"));
+                    if let Some((pane, tab)) = self.leaving(window, after.as_deref()) {
+                        self.panes[pane].tabs[tab].stay();
+                    }
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.opening.remove(at);
@@ -475,7 +490,25 @@ impl App {
         self.updates = Some(updates);
     }
 
-    fn start(&mut self, mut opened: Opened, place: Place, window: ViewportId, ctx: &Context) {
+    /// The window and the tab of a book that waits for the one after it.
+    fn leaving(&self, window: ViewportId, after: Option<&str>) -> Option<(usize, usize)> {
+        let pane = self.panes.iter().position(|p| p.id == window)?;
+        Some((pane, self.panes[pane].leaving(after?)?))
+    }
+
+    fn start(
+        &mut self,
+        mut opened: Opened,
+        place: Place,
+        after: Option<&str>,
+        window: ViewportId,
+        ctx: &Context,
+    ) {
+        let leaving = self.leaving(window, after);
+        if place == Place::Instead && leaving.is_none() {
+            // Closed or paged back in the meantime.
+            return;
+        }
         if let Some((series, at)) = self.library.find(&opened.book.id) {
             let label = &series.volumes[at].label;
             if *label != series.title {
@@ -510,8 +543,11 @@ impl App {
             None
         });
         let reader = Reader::new(opened.book, opened.next, progress.unwrap_or_default(), ctx);
-        if let Some(mut old) = self.panes[at].add(reader, place) {
+        if let Some((pane, tab)) = leaving {
+            let mut old = self.panes[pane].replace(tab, reader);
             self.save(&mut old, true, window);
+        } else {
+            self.panes[at].add(reader, place);
         }
     }
 
