@@ -2,6 +2,7 @@
 //! them to this program, started a second time with `--webviews`, as one line of JSON each. Here
 //! each web view is a WebView2 in a window nobody sees, unless the extension shows it.
 
+mod requests;
 mod scripts;
 mod view;
 
@@ -10,12 +11,13 @@ use std::{
     collections::HashMap,
     io::{BufRead, Write},
     path::PathBuf,
+    time::{Duration, Instant},
 };
 use view::View;
 use winit::{
     application::ApplicationHandler,
     event::WindowEvent,
-    event_loop::{ActiveEventLoop, EventLoop},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     window::WindowId,
 };
 use wry::WebContext;
@@ -135,6 +137,19 @@ impl ApplicationHandler<Msg> for Browser {
                 events.exit();
             }
         }
+    }
+
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        // Requests that waited too long go ahead, so the loop wakes while any wait.
+        let now = Instant::now();
+        let waiting = self
+            .views
+            .values()
+            .fold(false, |any, view| view.expire(now) || any);
+        events.set_control_flow(match waiting {
+            true => ControlFlow::WaitUntil(now + Duration::from_millis(500)),
+            false => ControlFlow::Wait,
+        });
     }
 
     fn window_event(&mut self, _: &ActiveEventLoop, window: WindowId, event: WindowEvent) {

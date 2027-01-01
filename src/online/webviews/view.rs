@@ -1,9 +1,13 @@
 //! One web view of an extension: a hidden window with a WebView2 in it.
 
-use super::{scripts, send};
+use super::{
+    requests::{self, Requests, Shared},
+    scripts, send,
+};
 use crate::online::{browser::host, window::BROWSER_ARGS};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
+use std::time::Instant;
 use webview2_com::{
     Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
@@ -33,8 +37,7 @@ pub struct View {
     window: Window,
     /// Whether the user sees it.
     shown: bool,
-    /// Whether pictures load, as the extension set it.
-    pub images: bool,
+    requests: Shared,
 }
 
 impl View {
@@ -62,20 +65,31 @@ impl View {
             .with_ipc_handler(move |request| from_page(id, request.body()))
             .build(&window)?;
         let page = webview.webview();
+        let requests = Requests::new(id, webview.environment());
         // SAFETY: Calls to the view that was just made, on the thread that made it.
-        unsafe { listen(id, &page)? };
+        unsafe {
+            listen(id, &page, &requests)?;
+            requests::listen(&page, &requests)?;
+        }
         Ok(Self {
             id,
             webview,
             page,
             window,
             shown: false,
-            images: true,
+            requests,
         })
     }
 
     pub fn window(&self) -> WindowId {
         self.window.id()
+    }
+
+    /// Lets go the requests that waited too long. Says whether any still wait.
+    pub fn expire(&self, now: Instant) -> bool {
+        let (old, waiting) = self.requests.borrow_mut().expired(now);
+        old.into_iter().for_each(requests::Pending::go_on);
+        waiting
     }
 
     /// Does what a line of the runner says.
@@ -84,7 +98,7 @@ impl View {
         match op {
             "settings" => {
                 if let Some(images) = line["images"].as_bool() {
-                    self.images = images;
+                    self.requests.borrow_mut().images = images;
                 }
                 let agent = text("userAgent");
                 if !agent.is_empty() {
@@ -109,13 +123,28 @@ impl View {
                     false => self.webview.load_url_with_headers(text("url"), headers)?,
                 }
             }
-            "loadHtml" => self.webview.load_html(text("html"))?,
+            "loadHtml" => match text("baseUrl") {
+                "" | "about:blank" => self.webview.load_html(text("html"))?,
+                // Given by the handler of requests, when the page asks for it.
+                base => {
+                    self.requests.borrow_mut().html = Some((base.into(), text("html").into()));
+                    self.webview.load_url(base)?
+                }
+            },
+            "answer" => {
+                let taken = self.requests.borrow_mut().take(text("id"));
+                if let Some((pending, env)) = taken {
+                    pending.finish(&line["response"], &env)?;
+                }
+            }
             // SAFETY: A call to this view, on its own thread.
             "stop" => unsafe { self.page.Stop()? },
             "resize" => {
                 let width = line["width"].as_f64().unwrap_or(1.0).max(1.0);
                 let height = line["height"].as_f64().unwrap_or(1.0).max(1.0);
-                let _ = self.window.request_inner_size(LogicalSize::new(width, height));
+                let _ = self
+                    .window
+                    .request_inner_size(LogicalSize::new(width, height));
             }
             "eval" | "read" => {
                 let script = text("script");
@@ -141,7 +170,9 @@ impl View {
         self.window.set_title(host(&url));
         self.window.set_decorations(true);
         self.window.set_skip_taskbar(false);
-        let _ = self.window.request_inner_size(LogicalSize::new(620.0, 760.0));
+        let _ = self
+            .window
+            .request_inner_size(LogicalSize::new(620.0, 760.0));
         self.window.set_visible(true);
         self.window.focus_window();
         self.shown = true;
@@ -167,7 +198,8 @@ impl View {
 ///
 /// # Safety
 /// `page` must belong to this thread.
-unsafe fn listen(id: i64, page: &ICoreWebView2) -> Result<()> {
+unsafe fn listen(id: i64, page: &ICoreWebView2, requests: &Shared) -> Result<()> {
+    let going = requests.clone();
     let mut token = 0;
     // SAFETY: As the caller promised.
     unsafe {
@@ -177,6 +209,9 @@ unsafe fn listen(id: i64, page: &ICoreWebView2) -> Result<()> {
                     let mut uri = PWSTR::null();
                     args.Uri(&mut uri)?;
                     let url = take_pwstr(uri);
+                    if let Ok(mut going) = going.try_borrow_mut() {
+                        going.navigating = Some(url.clone());
+                    }
                     send(json!({"wvEvent": "pageStarted", "view": id, "url": url}));
                 }
                 Ok(())

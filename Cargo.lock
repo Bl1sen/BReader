@@ -2726,6 +2726,7 @@ name = "manga-reader"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "eframe",
  "egui_kittest",
  "fast_image_resize",
@@ -2743,6 +2744,7 @@ dependencies = [
  "unrar",
  "ureq",
  "webview2-com",
+ "windows",
  "windows-core",
  "windows-sys 0.61.2",
  "winit",

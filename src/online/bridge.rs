@@ -161,8 +161,14 @@ pub(super) fn open_browser(program: PathBuf, folder: PathBuf, log: PathBuf) -> O
         let mut child = command
             .spawn()
             .context("The hidden browser could not be started")?;
-        let input = child.stdin.take().context("The hidden browser has no input")?;
-        let output = child.stdout.take().context("The hidden browser has no output")?;
+        let input = child
+            .stdin
+            .take()
+            .context("The hidden browser has no input")?;
+        let output = child
+            .stdout
+            .take()
+            .context("The hidden browser has no output")?;
         // It ends by itself when its input closes, and is waited for so that it leaves nothing.
         std::thread::spawn(move || child.wait());
         let input: Box<dyn Write + Send> = Box::new(input);
@@ -228,7 +234,8 @@ mod tests {
                 }
             }
         });
-        let to_runner: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(Box::new(to_runner)));
+        let to_runner: Arc<Mutex<Box<dyn Write + Send>>> =
+            Arc::new(Mutex::new(Box::new(to_runner)));
         Setup {
             bridge: Bridge::new(open, to_runner),
             opened,
@@ -298,7 +305,8 @@ mod tests {
     #[test]
     fn lines_for_no_browser_are_dropped() {
         let s = setup(false);
-        s.bridge.to_browser(br#"{"wv":"answer","view":1,"id":"1-1","response":null}"#);
+        s.bridge
+            .to_browser(br#"{"wv":"answer","view":1,"id":"1-1","response":null}"#);
         assert_eq!(s.opened.load(Ordering::SeqCst), 0);
     }
 

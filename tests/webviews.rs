@@ -139,11 +139,18 @@ fn serve(
     }
 }
 
+/// How the stand-in runner answers a `request` or `call` event: with the `answer` line's
+/// `response` or `value`, or not at all.
+pub type Answerer = Box<dyn Fn(&Value) -> Option<Value>>;
+
 /// The hidden browser, with its events as they come.
 pub struct Browser {
     pub child: Child,
     input: Option<ChildStdin>,
     pub events: Receiver<Value>,
+    /// Every request and call seen, in order.
+    pub seen: Vec<Value>,
+    pub answer: Answerer,
     _folder: tempfile::TempDir,
 }
 
@@ -179,6 +186,9 @@ impl Browser {
             child,
             input,
             events,
+            seen: Vec::new(),
+            // Like an extension that lets every request go ahead.
+            answer: Box::new(|_| Some(Value::Null)),
             _folder: folder,
         }
     }
@@ -189,30 +199,61 @@ impl Browser {
         input.flush().unwrap();
     }
 
+    /// The next event within `left`, after answering it if it asks.
+    fn next(&mut self, left: Duration) -> Option<Value> {
+        let event = self.events.recv_timeout(left).ok()?;
+        if event["wvEvent"] == "request" || event["wvEvent"] == "call" {
+            self.seen.push(event.clone());
+            if let Some(answer) = (self.answer)(&event) {
+                let key = if event["wvEvent"] == "request" {
+                    "response"
+                } else {
+                    "value"
+                };
+                let line =
+                    json!({"wv": "answer", "view": event["view"], "id": event["id"], key: answer});
+                self.send(line);
+            }
+        }
+        Some(event)
+    }
+
     /// The first event that `matches`, passing over others.
-    pub fn wait(&self, matches: impl Fn(&Value) -> bool, secs: u64) -> Value {
+    pub fn wait(&mut self, matches: impl Fn(&Value) -> bool, secs: u64) -> Value {
         let end = Instant::now() + Duration::from_secs(secs);
         loop {
             let left = end.saturating_duration_since(Instant::now());
-            match self.events.recv_timeout(left) {
-                Ok(event) if matches(&event) => return event,
-                Ok(_) => {}
-                Err(_) => panic!("no such event in {secs} s"),
+            match self.next(left) {
+                Some(event) if matches(&event) => return event,
+                Some(_) => {}
+                None => panic!("no such event in {secs} s"),
             }
         }
     }
 
     /// Whether an event that `matches` comes within `secs`.
-    pub fn comes(&self, matches: impl Fn(&Value) -> bool, secs: u64) -> bool {
+    pub fn comes(&mut self, matches: impl Fn(&Value) -> bool, secs: u64) -> bool {
         let end = Instant::now() + Duration::from_secs(secs);
         loop {
             let left = end.saturating_duration_since(Instant::now());
-            match self.events.recv_timeout(left) {
-                Ok(event) if matches(&event) => return true,
-                Ok(_) => {}
-                Err(_) => return false,
+            match self.next(left) {
+                Some(event) if matches(&event) => return true,
+                Some(_) => {}
+                None => return false,
             }
         }
+    }
+
+    /// Answers what comes until `done`, for at most `secs`. Says whether `done` happened.
+    pub fn serve_until(&mut self, mut done: impl FnMut() -> bool, secs: u64) -> bool {
+        let end = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < end {
+            if done() {
+                return true;
+            }
+            self.next(Duration::from_millis(50));
+        }
+        done()
     }
 
     /// Makes web view `view` and waits for its first page to finish.
@@ -310,7 +351,10 @@ fn describe(hwnd: isize) -> String {
 /// lets everything through.
 fn seen_windows(process: u32) -> Vec<isize> {
     let winit = |hwnd: &isize| describe(*hwnd).starts_with("Winit Thread Event Target ");
-    visible_windows(process).into_iter().filter(|h| !winit(h)).collect()
+    visible_windows(process)
+        .into_iter()
+        .filter(|h| !winit(h))
+        .collect()
 }
 
 fn close_window(hwnd: isize) {
@@ -343,13 +387,18 @@ fn a_page_loads_hidden() {
     assert_eq!(finished["url"], site.url("/a"));
     browser.send(json!({"wv": "eval", "view": 1, "script": "document.title", "cb": 5}));
     let answer = browser.wait(|e| e["wvEvent"] == "eval", 20);
-    assert_eq!(answer, json!({"wvEvent": "eval", "view": 1, "cb": 5, "value": "\"A\""}));
-    let seen: Vec<String> = seen_windows(browser.child.id()).into_iter().map(describe).collect();
+    assert_eq!(
+        answer,
+        json!({"wvEvent": "eval", "view": 1, "cb": 5, "value": "\"A\""})
+    );
+    let seen: Vec<String> = seen_windows(browser.child.id())
+        .into_iter()
+        .map(describe)
+        .collect();
     assert_eq!(seen, Vec::<String>::new());
 }
 
 #[test]
-#[ignore = "serving HTML at its base comes with the handling of requests"]
 fn html_loads_with_its_base() {
     let site = Site::new();
     let mut browser = Browser::start();
@@ -437,4 +486,139 @@ fn a_check_window_and_hidden_views_share_the_folder() {
     assert_eq!(browser.eval(1, "document.title"), "\"A\"");
     let _ = check.kill();
     let _ = check.wait();
+}
+
+/// A response for the `answer` line.
+fn response(status: u16, headers: Value, body: &str) -> Value {
+    use base64::Engine;
+    let body = base64::engine::general_purpose::STANDARD.encode(body);
+    json!({"status": status, "reason": "OK", "headers": headers, "body": body})
+}
+
+fn ends(event: &Value, path: &str) -> bool {
+    event["url"].as_str().is_some_and(|u| u.ends_with(path))
+}
+
+#[test]
+fn every_request_is_reported_with_its_headers() {
+    let site = Site::new();
+    site.page(
+        "/p",
+        html(
+            "<script src=/s.js></script><img src=/i.png>\
+              <script>fetch('/f', {headers: {'X-T': '1'}})</script>",
+        ),
+    );
+    let mut browser = Browser::start();
+    browser.open(1, &site.url("/p"));
+    assert!(browser.serve_until(|| site.was_asked("/f").is_some(), 20));
+    let seen = |path: &str| {
+        browser
+            .seen
+            .iter()
+            .find(|e| ends(e, path))
+            .cloned()
+            .unwrap_or_else(|| panic!("{path} not seen"))
+    };
+    assert_eq!(seen("/p")["main"], true);
+    assert_eq!(seen("/p")["method"], "GET");
+    for path in ["/s.js", "/i.png", "/f"] {
+        assert_eq!(seen(path)["main"], false, "{path}");
+    }
+    let f = seen("/f");
+    let header = f["headers"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("x-t"));
+    assert_eq!(header.map(|(_, v)| v.clone()), Some(json!("1")));
+    for path in ["/p", "/s.js", "/i.png"] {
+        assert!(site.was_asked(path).is_some(), "{path}");
+    }
+}
+
+#[test]
+fn an_answer_replaces_the_response() {
+    let site = Site::new();
+    site.page(
+        "/p",
+        html("<script>fetch('/f').then(r => r.text()).then(t => window.r = t)</script>"),
+    );
+    let mut browser = Browser::start();
+    browser.answer = Box::new(|e| {
+        Some(match ends(e, "/f") {
+            true => response(200, json!({"Content-Type": "text/plain"}), "swapped"),
+            false => Value::Null,
+        })
+    });
+    browser.open(1, &site.url("/p"));
+    browser.eval_until(1, "window.r", "\"swapped\"", 20);
+    assert!(site.was_asked("/f").is_none());
+}
+
+#[test]
+fn an_unanswered_request_goes_on_after_20_seconds() {
+    let site = Site::new();
+    site.page("/p", html("<script>fetch('/slow-check')</script>"));
+    let mut browser = Browser::start();
+    browser.answer = Box::new(|e| (!ends(e, "/slow-check")).then_some(Value::Null));
+    browser.open(1, &site.url("/p"));
+    browser.wait(|e| e["wvEvent"] == "request" && ends(e, "/slow-check"), 20);
+    let asked_at = Instant::now();
+    assert!(browser.serve_until(|| site.was_asked("/slow-check").is_some(), 30));
+    let waited = asked_at.elapsed().as_secs_f64();
+    assert!((19.0..25.0).contains(&waited), "went on after {waited} s");
+}
+
+#[test]
+fn many_requests_do_not_pile_up() {
+    let site = Site::new();
+    let pictures: String = (0..200).map(|n| format!("<img src=/img?n={n}>")).collect();
+    site.page("/p", html(&pictures));
+    let mut browser = Browser::start();
+    let start = Instant::now();
+    browser.open(1, &site.url("/p"));
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "took {:?}",
+        start.elapsed()
+    );
+    assert_eq!(
+        browser
+            .seen
+            .iter()
+            .filter(|e| e["url"].as_str().unwrap().contains("/img?"))
+            .count(),
+        200
+    );
+}
+
+#[test]
+fn a_late_answer_is_dropped() {
+    let site = Site::new();
+    site.page("/p", html("<script>fetch('/hang')</script>"));
+    site.page("/a", html("a"));
+    let mut browser = Browser::start();
+    browser.answer = Box::new(|e| (!ends(e, "/hang")).then_some(Value::Null));
+    browser.open(1, &site.url("/p"));
+    let hang = browser.wait(|e| e["wvEvent"] == "request" && ends(e, "/hang"), 20);
+    browser.open(2, &site.url("/a"));
+    browser.send(json!({"wv": "destroy", "view": 1}));
+    browser.send(json!({"wv": "answer", "view": 1, "id": hang["id"], "response": null}));
+    assert_eq!(browser.eval(2, "1 + 1"), "2");
+    assert!(browser.child.try_wait().unwrap().is_none());
+}
+
+#[test]
+fn images_can_be_blocked() {
+    let site = Site::new();
+    site.page("/p", html("<img src=/i.png>"));
+    let mut browser = Browser::start();
+    browser.send(json!({"wv": "create", "view": 1, "width": 800, "height": 600}));
+    browser.send(json!({"wv": "settings", "view": 1, "userAgent": "", "images": false}));
+    browser.send(json!({"wv": "load", "view": 1, "url": site.url("/p"), "headers": {}}));
+    browser.wait(|e| is(e, "pageFinished", 1), 30);
+    browser.serve_until(|| false, 1);
+    assert!(site.was_asked("/i.png").is_none());
+    assert!(!browser.seen.iter().any(|e| ends(e, "/i.png")));
 }

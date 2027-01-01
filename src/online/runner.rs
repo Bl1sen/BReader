@@ -366,7 +366,11 @@ mod tests {
         // The runner: says to make a web view, then answers requests, and keeps what it reads.
         let (events_send, events) = channel();
         std::thread::spawn(move || {
-            writeln!(answers, r#"{{"wv":"create","view":1,"width":1,"height":1}}"#).unwrap();
+            writeln!(
+                answers,
+                r#"{{"wv":"create","view":1,"width":1,"height":1}}"#
+            )
+            .unwrap();
             for line in BufReader::new(requests).lines() {
                 let line = line.unwrap();
                 let request: Value = serde_json::from_str(&line).unwrap();
@@ -379,15 +383,25 @@ mod tests {
             }
         });
         let runner = Runner::over(output, input, open);
-        let reads = browser_reads.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+        let reads = browser_reads
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
         let mut line = String::new();
         BufReader::new(reads).read_line(&mut line).unwrap();
-        assert_eq!(line.trim_end(), r#"{"wv":"create","view":1,"width":1,"height":1}"#);
+        assert_eq!(
+            line.trim_end(),
+            r#"{"wv":"create","view":1,"width":1,"height":1}"#
+        );
         let mut to = browser_out.recv_timeout(Duration::from_secs(5)).unwrap();
         writeln!(to, r#"{{"wvEvent":"gone","view":1,"crashed":false}}"#).unwrap();
         let event = events.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(event, r#"{"wvEvent":"gone","view":1,"crashed":false}"#);
-        assert_eq!(runner.call("x", json!({}), &|| false).unwrap(), json!("fine"));
+        assert_eq!(
+            runner.call("x", json!({}), &|| false).unwrap(),
+            json!("fine")
+        );
     }
 
     #[test]
