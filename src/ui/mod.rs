@@ -32,7 +32,7 @@ use crate::{
     downloads::{self, Downloader},
     home::{COVERS, ONLINE},
     library::{Ask, Librarian, Library},
-    online::{Online, Series, browser::Challenge, chapter_title, series_of},
+    online::{Online, Reason, Series, browser::Challenge, chapter_title, series_of},
     scout::{self, Job, Scout},
     store::{Settings, Store},
     update::{self, Updater},
@@ -450,7 +450,7 @@ impl App {
                 Picking::Folder | Picking::Library => window.pick_folder(),
                 Picking::File => window
                     .add_filter(
-                        "Books and pictures",
+                        "Chapters and pictures",
                         &[
                             "cbz", "zip", "cbr", "rar", "cb7", "7z", "pdf", "epub", "jpg", "jpeg",
                             "png", "webp", "gif", "bmp",
@@ -625,7 +625,7 @@ impl App {
             let found: Vec<Series> = all
                 .iter()
                 .filter_map(|series| {
-                    crate::no_panic(|| online.update(series, true))
+                    crate::no_panic(|| online.update(series, Reason::Background))
                         .inspect_err(|error| check |= error.is::<Challenge>())
                         .ok()
                 })
@@ -818,7 +818,7 @@ impl App {
                 }
                 self.reload();
             }
-            Wish::Import(backup, way) => self.import(backup, way, window, ctx),
+            Wish::Import(backup, way, new) => self.import(backup, way, new, window, ctx),
             Wish::Restore(copy) => self.restore(copy, window, ctx),
             Wish::MoveHome => self.leaving = true,
             Wish::Update => {
@@ -830,7 +830,7 @@ impl App {
                 ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Close);
             }
             Wish::Scan => {
-                self.say(window, "Looking for new books.");
+                self.say(window, "Looking for new chapters.");
                 self.librarian.ask(Ask::Scan);
                 self.update_online(|_| true, ctx);
             }

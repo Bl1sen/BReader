@@ -1,4 +1,4 @@
-//! Selecting several series, books or chapters, and what can be done with all of them at once.
+//! Selecting several series, volumes or chapters, and what can be done with all of them at once.
 
 use super::{icons, theme};
 use eframe::egui::{

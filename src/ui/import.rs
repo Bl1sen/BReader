@@ -6,6 +6,7 @@ use crate::{
     library::{Ask, ONLINE},
     mihon::{Backup, Needed},
     mine::{Gone, Mine},
+    profiles::Profile,
     store::{
         Settings, Store,
         import::{Imported, Restored, Way},
@@ -28,6 +29,8 @@ pub struct Importing {
     window: ViewportId,
     mine: Mine,
     gone: Gone,
+    /// The profile that was open before one was made for the backup.
+    before: Option<u32>,
     task: Task<Done>,
 }
 
@@ -61,12 +64,14 @@ impl Importing {
     }
 }
 
-fn describe(done: &Done) -> String {
+/// `new` is the name of the profile that was made for the backup.
+fn describe(done: &Done, new: Option<&str>) -> String {
     let Done::Imported(way, done, _) = done else {
         return "Your library is as it was before.".to_owned();
     };
     let all = done.series.len();
     let mut text = match way {
+        _ if let Some(new) = new => format!("{all} series came into the new profile “{new}”."),
         Way::Replace => format!("Your library was replaced. It has {all} series now."),
         Way::Union if done.new == all => format!("{all} series were added."),
         Way::Union => format!(
@@ -95,13 +100,28 @@ impl App {
         &mut self,
         backup: Arc<Backup>,
         way: Way,
+        new: Option<String>,
         window: ViewportId,
         ctx: &Context,
     ) {
+        if self.importing.is_some() {
+            return;
+        }
+        // It is open and empty, so the backup cannot change what the others have, and going back
+        // empties it again.
+        let before = new.map(|name| {
+            let before = self.settings.profile;
+            let id = self.settings.add_profile(&name);
+            self.settings.open_profile(id);
+            before
+        });
         self.change(window, ctx, move |store, mine, gone, copies| {
             let done = store.import(&backup, way, mine, gone, copies)?;
             Ok(Done::Imported(way, done, backup.needed()))
         });
+        if let Some(importing) = &mut self.importing {
+            importing.before = before;
+        }
     }
 
     pub(super) fn restore(&mut self, copy: PathBuf, window: ViewportId, ctx: &Context) {
@@ -137,6 +157,7 @@ impl App {
             window,
             mine,
             gone,
+            before: None,
             task,
         });
         for pane in &mut self.panes {
@@ -166,7 +187,11 @@ impl App {
                 self.reload();
                 // Folders that came back may hold something else by now.
                 self.librarian.ask(Ask::Scan);
-                let text = describe(&done);
+                let made = importing.before.and_then(|_| {
+                    let mut all = self.settings.profiles.iter();
+                    all.find(|p| p.id == importing.mine.profile)
+                });
+                let text = describe(&done, made.map(Profile::title));
                 let needed = match done {
                     Done::Imported(_, done, needed) => {
                         empty = done.empty > 0;
@@ -176,7 +201,17 @@ impl App {
                 };
                 Ok((text, needed))
             }
-            Err(error) => Err(format!("{error:#}.")),
+            Err(error) => {
+                if let Some(before) = importing.before {
+                    if self.settings.profile == importing.mine.profile {
+                        self.settings.open_profile(before);
+                    }
+                    self.settings.remove_profile(importing.mine.profile);
+                    self.save_settings();
+                    self.reload();
+                }
+                Err(format!("{error:#}."))
+            }
         };
         let mut told = false;
         for pane in &mut self.panes {

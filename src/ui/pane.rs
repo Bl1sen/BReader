@@ -73,7 +73,8 @@ pub enum Wish {
     /// Shows a file in its folder.
     Reveal(PathBuf),
     /// Brings a backup into the library.
-    Import(Arc<Backup>, Way),
+    /// With a name, into a new profile that is called so.
+    Import(Arc<Backup>, Way, Option<String>),
     /// Goes back to a copy of the library.
     Restore(PathBuf),
     /// Asks again where everything is saved.

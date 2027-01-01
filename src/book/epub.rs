@@ -83,7 +83,7 @@ pub fn open(zip: Zipped) -> Result<(Zipped, Option<Direction>)> {
         only_text += usize::from(pages.len() == before);
     }
     if only_text > pages.len() {
-        bail!("This EPUB is mostly text. This app shows books made of pictures.");
+        bail!("This EPUB is mostly text. This app shows chapters made of pictures.");
     }
     Ok((zip.with_pages(pages), direction))
 }

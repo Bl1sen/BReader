@@ -5,7 +5,10 @@ use crate::{
     home::COPIES,
     mihon::{self, Backup, Needed},
     mine::Mine,
-    store::import::{self, Copy, Way},
+    store::{
+        Settings,
+        import::{self, Copy, Way},
+    },
     ui::{
         Picking, icons,
         online::{self, Task, take, trouble},
@@ -27,6 +30,10 @@ enum Step {
     Choose {
         backup: Arc<Backup>,
         way: Way,
+        /// It goes into a new profile instead.
+        apart: bool,
+        /// The name of that one.
+        name: String,
         /// "Replace" was clicked, and has to be confirmed.
         sure: bool,
     },
@@ -147,6 +154,8 @@ impl Import {
                 Ok(backup) => Step::Choose {
                     backup: Arc::new(backup),
                     way: Way::Union,
+                    apart: false,
+                    name: free_name(around.settings),
                     sure: false,
                 },
                 Err(error) => Step::Failed(format!("{error:#}.")),
@@ -159,7 +168,9 @@ impl Import {
             Step::Nothing => {}
             Step::Reading(_) => wait(ui, "Reading the backup."),
             Step::Working => wait(ui, "Changing your library. Keep the app open."),
-            Step::Choose { backup, way, sure } if *sure => {
+            Step::Choose {
+                backup, way, sure, ..
+            } if *sure => {
                 let mine = Mine::of(around.library, around.settings);
                 let whose = match mine.name.is_empty() {
                     true => "your library".to_owned(),
@@ -191,16 +202,26 @@ impl Import {
                         *sure = false;
                     }
                     if theme::button(ui, None, "Yes, replace my library", true).clicked() {
-                        *wish = Wish::Ask(pane::Wish::Import(backup.clone(), *way));
+                        *wish = Wish::Ask(pane::Wish::Import(backup.clone(), *way, None));
                     }
                 });
             }
-            Step::Choose { backup, way, sure } => {
+            Step::Choose {
+                backup,
+                way,
+                apart,
+                name: new,
+                sure,
+            } => {
                 online::words(ui, &contents(backup));
                 if around.settings.has_profiles() {
                     ui.add_space(4.0);
                     let name = around.settings.profile_title();
-                    online::words(ui, &format!("It goes into the open profile, “{name}”."));
+                    let text = match apart {
+                        true => "It goes into a new profile.".to_owned(),
+                        false => format!("It goes into the open profile, “{name}”."),
+                    };
+                    online::words(ui, &text);
                 }
                 ui.add_space(14.0);
                 for (one, name, note) in [
@@ -217,9 +238,27 @@ impl Import {
                          in the backup. Your files stay on the disk.",
                     ),
                 ] {
-                    if super::option(ui, name, note, *way == one).clicked() {
-                        *way = one;
+                    if super::option(ui, name, note, !*apart && *way == one).clicked() {
+                        (*way, *apart) = (one, false);
                     }
+                }
+                let note = "Makes a profile that holds only what is in the backup, and opens it. \
+                            Your other profiles keep their manga and categories. Your places are \
+                            shared, so where both have a chapter, the one read further counts.";
+                if super::option(ui, "New profile", note, *apart).clicked() {
+                    (*way, *apart) = (Way::Union, true);
+                }
+                if *apart {
+                    ui.add_space(8.0);
+                    let width = ui.available_width().min(300.0);
+                    online::field(
+                        ui,
+                        "backup profile",
+                        new,
+                        "Name of the profile",
+                        width,
+                        true,
+                    );
                 }
                 ui.add_space(14.0);
                 ui.horizontal_wrapped(|ui| {
@@ -227,13 +266,18 @@ impl Import {
                         next = Some(Step::Nothing);
                     }
                     let label = match way {
+                        _ if *apart => "Import as a new profile",
                         Way::Union => "Combine with my library",
                         Way::Replace => "Replace my library",
                     };
-                    if theme::button(ui, None, label, true).clicked() {
+                    let ready = !*apart || !new.trim().is_empty();
+                    let go = ui
+                        .add_enabled_ui(ready, |ui| theme::button(ui, None, label, true).clicked());
+                    if go.inner {
                         match way {
                             Way::Union => {
-                                let ask = pane::Wish::Import(backup.clone(), *way);
+                                let name = apart.then(|| new.clone());
+                                let ask = pane::Wish::Import(backup.clone(), *way, name);
                                 *wish = Wish::Ask(ask);
                             }
                             Way::Replace => *sure = true,
@@ -288,6 +332,18 @@ impl Import {
             self.step = next;
         }
     }
+}
+
+/// For the profile of a backup, and not taken yet.
+fn free_name(settings: &Settings) -> String {
+    let taken = |name: &str| settings.profiles.iter().any(|p| p.title() == name);
+    let mut name = "Mihon".to_owned();
+    let mut number = 2;
+    while taken(&name) {
+        name = format!("Mihon {number}");
+        number += 1;
+    }
+    name
 }
 
 fn wait(ui: &mut Ui, text: &str) {

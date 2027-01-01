@@ -21,7 +21,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -212,7 +212,7 @@ fn the_place_is_remembered_and_the_next_volume_follows() {
     window.run_steps(4);
     picture(&mut window, "end");
     assert!(window.query_by_label("Read the next one").is_none());
-    assert!(window.query_by_label("Close book").is_some());
+    assert!(window.query_by_label("Close chapter").is_some());
 }
 
 #[test]
@@ -337,7 +337,7 @@ fn a_webtoon_opens_as_a_strip_and_stops_at_its_end() {
     assert_eq!(page_at(&image, 600, 700), Some(2));
     window.key_press(Key::Space);
     window.run_steps(4);
-    assert!(window.query_by_label("Close book").is_some());
+    assert!(window.query_by_label("Close chapter").is_some());
 }
 
 #[test]
@@ -1253,6 +1253,100 @@ fn a_chapter_is_read_from_an_online_source() {
     }
     press(&mut window, "Continue Manga 1");
     until_page(&mut window, 0);
+}
+
+/// The same site, which puts up one more chapter each time the user asks what is new, and then
+/// shows none at all.
+struct Growing(Site, AtomicUsize);
+
+impl Answers for Growing {
+    fn call(
+        &self,
+        what: &str,
+        with: serde_json::Value,
+        stop: &dyn Fn() -> bool,
+    ) -> anyhow::Result<serde_json::Value> {
+        let fresh = with["fresh"] == true;
+        let mut answer = self.0.call(what, with, stop)?;
+        if what == "update" {
+            let asked =
+                self.1.fetch_add(usize::from(fresh), Ordering::Relaxed) + usize::from(fresh);
+            let chapters = answer["chapters"].as_array_mut().unwrap();
+            match asked {
+                0 => {}
+                1 | 2 => chapters.insert(
+                    0,
+                    serde_json::json!({"url": "/c/4", "name": "Chapter 4", "chapterNumber": 4, "scanlator": "Some Group"}),
+                ),
+                _ => chapters.clear(),
+            }
+        }
+        Ok(answer)
+    }
+
+    fn is_running(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn new_chapters_are_looked_for_with_a_button() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let list = serde_json::json!({"installed": [{
+        "package": "a.b", "name": "Some Site", "version": "1.6.2", "code": 1, "key": "ab",
+        "icon": "", "adult": false, "sources": [{"id": "7", "name": "Some Site", "lang": "en"}],
+    }]});
+    std::fs::write(folder.path().join("online.json"), list.to_string()).unwrap();
+    let database = folder.path().join("reader.db");
+    let (place, stored) = (folder.path().to_owned(), database.clone());
+    let mut window = Harness::builder()
+        .with_size(SIZE)
+        .with_step_dt(0.05)
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(move |cc| {
+            let files = place.clone();
+            let online = Online::with(place, move |_| {
+                let site = Growing(Site(files.clone()), AtomicUsize::new(0));
+                Ok(std::sync::Arc::new(site))
+            })
+            .asking(Box::new(|_| anyhow::bail!("offline")));
+            App::with(cc, &database, None, online)
+        });
+    window.run_steps(3);
+    let has =
+        |w: &Harness<'_, App>, name: &str| w.query_by_role_and_label(Role::Button, name).is_some();
+    let press = |window: &mut Harness<'_, App>, name: &str| {
+        until(window, name, |w| has(w, name));
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(4);
+    };
+    let check = "Check for new chapters";
+    for name in ["Online", "Some Site", "Manga 1", "Add to library"] {
+        press(&mut window, name);
+    }
+    until(&mut window, "the button", |w| has(w, check));
+    assert!(has(&window, "Chapter 3") && !has(&window, "Chapter 4"));
+
+    press(&mut window, check);
+    until(&mut window, "the new chapter", |w| has(w, "Chapter 4"));
+    picture(&mut window, "new chapters");
+    let saved = Store::open(&stored).unwrap().online().unwrap();
+    assert_eq!(saved[0].0.chapters.len(), 4);
+
+    press(&mut window, check);
+    until(&mut window, "the same again", |w| has(w, check));
+    window.run_steps(4);
+    picture(&mut window, "no new chapters");
+    assert!(has(&window, "Chapter 4"));
+
+    // A site that is broken does not empty the list.
+    press(&mut window, check);
+    until(&mut window, "the problem", |w| {
+        w.query_by_label_contains("sent no chapters").is_some()
+    });
+    assert!(has(&window, "Chapter 4") && has(&window, "Try again") && !has(&window, check));
 }
 
 #[test]
@@ -2599,6 +2693,101 @@ fn a_backup_goes_into_the_open_profile() {
         assert!(settings.categories.is_empty());
         assert!(settings.has_folder(1));
     }
+}
+
+#[test]
+fn a_backup_becomes_a_new_profile() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let file = folder.path().join("app.mihon.tachibk");
+    std::fs::write(&file, backup::sample()).unwrap();
+    let stored = || Store::open(&folder.path().join("reader.db")).unwrap();
+    let mine = manga_reader::store::Category {
+        name: "Best".into(),
+        ..Default::default()
+    };
+    {
+        let mut store = stored();
+        store.add_folder(&root).unwrap();
+        let mut settings = Settings::default();
+        settings.categories.push(mine.clone());
+        store.save_settings(&settings).unwrap();
+    }
+    let mut window = window(folder.path(), None, SIZE);
+    window.run_steps(4);
+    let press = |window: &mut Harness<'_, App>, role: Role, name: &str| {
+        until(window, name, |w| {
+            w.query_by_role_and_label(role, name).is_some()
+        });
+        window.run_steps(4);
+        window.get_by_role_and_label(role, name).click();
+        window.run_steps(4);
+    };
+    // The second one gets the same series, and shares them with the first.
+    for (id, name) in [(2, "Mihon"), (3, "Mihon 2")] {
+        let ctx = window.ctx.clone();
+        window.state_mut().import_backup(&file, &ctx);
+        press(&mut window, Role::RadioButton, "New profile");
+        picture(&mut window, &format!("import as profile {id}"));
+        press(&mut window, Role::Button, "Import as a new profile");
+        until(&mut window, "the end", |w| {
+            w.query_by_role_and_label(Role::Button, "Done").is_some()
+        });
+        window.run_steps(4);
+        picture(&mut window, &format!("imported as profile {id}"));
+        press(&mut window, Role::Button, "Done");
+
+        let store = stored();
+        let (mut settings, all) = (store.settings().unwrap(), store.online().unwrap());
+        assert_eq!(settings.profiles.len(), id as usize);
+        assert_eq!((settings.profile, settings.profile_title()), (id, name));
+        assert!(!settings.has_folder(1));
+        assert_eq!(all.len(), 2);
+        assert_eq!(settings.categories.len(), 2);
+        for open in 2..=id {
+            settings.open_profile(open);
+            for (series, _) in &all {
+                assert!(settings.has_series(&series.id(), 0));
+            }
+        }
+        settings.open_profile(1);
+        assert!(settings.has_folder(1));
+        assert_eq!(settings.categories, std::slice::from_ref(&mine));
+        for (series, _) in &all {
+            assert!(!settings.has_series(&series.id(), 0));
+        }
+    }
+}
+
+#[test]
+fn a_backup_that_fails_leaves_no_profile() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("app.mihon.tachibk");
+    std::fs::write(&file, backup::sample()).unwrap();
+    // No copy can be saved here.
+    std::fs::write(folder.path().join("library-copies"), "").unwrap();
+    let mut window = window(folder.path(), None, SIZE);
+    window.run_steps(4);
+    let ctx = window.ctx.clone();
+    window.state_mut().import_backup(&file, &ctx);
+    for (role, name) in [
+        (Role::RadioButton, "New profile"),
+        (Role::Button, "Import as a new profile"),
+        (Role::Button, "Close"),
+    ] {
+        until(&mut window, name, |w| {
+            w.query_by_role_and_label(role, name).is_some()
+        });
+        window.run_steps(4);
+        window.get_by_role_and_label(role, name).click();
+        window.run_steps(4);
+    }
+    let store = Store::open(&folder.path().join("reader.db")).unwrap();
+    let settings = store.settings().unwrap();
+    assert_eq!((settings.profiles.len(), settings.profile), (1, 1));
+    assert!(store.online().unwrap().is_empty());
 }
 
 /// Opens or closes the settings.
