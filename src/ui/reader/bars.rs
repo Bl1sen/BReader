@@ -141,6 +141,18 @@ impl Reader {
             *wish = Some(Action::NewTab);
         }
         left.min.x = row.min_rect().right() + 14.0;
+        if !self.all_measured
+            && let Some(percent) = self.book.arriving()
+        {
+            let words = format!("Loading {percent}%");
+            let words = ui
+                .painter()
+                .layout_no_wrap(words, theme::text(14.0), theme::SOFT);
+            // Always as wide, or the title would jump about.
+            left.max.x -= 110.0;
+            let at = pos2(left.right(), left.center().y - words.size().y / 2.0);
+            ui.painter().galley(at, words, theme::SOFT);
+        }
         let title = theme::one_line(
             ui,
             &self.book.title,

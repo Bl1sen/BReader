@@ -8,7 +8,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
 };
 use tempfile::TempDir;
@@ -23,6 +23,8 @@ struct Pages {
     folder: TempDir,
     /// Whether a page has been loaded. Locked while it is, so nobody loads it twice.
     loaded: Vec<Mutex<bool>>,
+    /// How far each page is, in percent.
+    percent: Vec<AtomicU8>,
     stop: AtomicBool,
     /// The user closed the check of the site without passing it, so the other pages do not ask.
     refused: AtomicBool,
@@ -44,12 +46,14 @@ impl Online {
             bail!("The source has no pages for this chapter");
         }
         let loaded = pages.iter().map(|_| Mutex::new(false)).collect();
+        let percent = pages.iter().map(|_| AtomicU8::new(0)).collect();
         let pages = Pages {
             online: self.clone(),
             source: series.source.clone(),
             pages,
             folder: crate::book::temporary_folder()?,
             loaded,
+            percent,
             stop: AtomicBool::new(false),
             refused: AtomicBool::new(false),
         };
@@ -86,10 +90,11 @@ impl Files for Pages {
             tries += 1;
             let with = json!({"page": self.pages[page]});
             let (online, source) = (&self.online, &self.source);
-            let file = match self.refused.load(Ordering::Relaxed) {
-                true => online.ask(source, "download", with, &stop),
-                false => online.ask_checked(source, "download", with, &stop),
-            };
+            let checked = !self.refused.load(Ordering::Relaxed);
+            // It is there only once it has been stored, so 100 is kept for that.
+            let told = |percent: u8| self.percent[page].store(percent.min(99), Ordering::Relaxed);
+            told(0);
+            let file = online.load_picture(source, with, checked, &stop, &told);
             match file.and_then(|file| take_file(&file)) {
                 Ok(bytes) => break bytes,
                 Err(error) if error.is::<Challenge>() => {
@@ -102,7 +107,12 @@ impl Files for Pages {
         };
         std::fs::write(self.file(page), &bytes)?;
         *loaded = true;
+        self.percent[page].store(100, Ordering::Relaxed);
         Ok(bytes)
+    }
+
+    fn loaded(&self, page: usize) -> Option<u8> {
+        Some(self.percent.get(page)?.load(Ordering::Relaxed))
     }
 
     fn cancel(&self) {

@@ -524,9 +524,9 @@ impl Reader {
             } else if ready.is_empty() {
                 painter.rect_filled(rect, 2, theme::white(0.05));
                 if now - self.fitted.1 > 0.3 || self.opened.elapsed().as_secs_f32() > 1.0 {
-                    let area =
-                        Rect::from_center_size(rect.intersect(stage).center(), Vec2::splat(34.0));
-                    Spinner::new().color(theme::FAINT).paint_at(ui, area);
+                    // All of it has arrived once it is being decoded.
+                    let percent = self.book.loaded(page).filter(|p| *p < 100);
+                    theme::loading(ui, rect.intersect(stage), percent);
                 }
             }
             for (texture, area) in ready {

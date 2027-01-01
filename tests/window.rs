@@ -1235,6 +1235,217 @@ fn a_source_goes_on_once_its_check_is_passed() {
     picture(&mut window, "online-checked");
 }
 
+/// Many sites: one finds nothing, one fails, two are behind the same check, and one is slow.
+struct Many {
+    site: Site,
+    passed: AtomicBool,
+    /// The slow one and the pages wait for this.
+    go: std::sync::Arc<AtomicBool>,
+    asked: std::sync::Arc<Mutex<Vec<String>>>,
+}
+
+const MANY: [&str; 7] = [
+    "Plain",
+    "Other",
+    "Empty",
+    "Broken",
+    "Guarded",
+    "Guarded 2",
+    "Slow",
+];
+
+impl Many {
+    fn wait(&self, stop: &dyn Fn() -> bool) -> anyhow::Result<()> {
+        while !self.go.load(Ordering::Relaxed) {
+            anyhow::ensure!(!stop(), "Cancelled");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+}
+
+impl Answers for Many {
+    fn call(
+        &self,
+        what: &str,
+        with: serde_json::Value,
+        stop: &dyn Fn() -> bool,
+    ) -> anyhow::Result<serde_json::Value> {
+        use serde_json::json;
+        let source = with["source"].as_str().unwrap_or_default().to_owned();
+        match what {
+            "load" => {
+                let jar = with["jar"].as_str().unwrap();
+                let name = MANY.iter().find(|n| jar.ends_with(&format!("{n}-1.jar")));
+                let name = name.unwrap();
+                return Ok(json!([{"id": name, "name": name, "lang": "en"}]));
+            }
+            "session" => {
+                self.passed.store(true, Ordering::Relaxed);
+                return Ok(json!(true));
+            }
+            "search" => self.asked.lock().unwrap().push(source.clone()),
+            _ => return self.site.call(what, with, stop),
+        }
+        match &source[..] {
+            "Empty" => return Ok(json!({"mangas": []})),
+            "Broken" => anyhow::bail!("The source says: We are closed"),
+            "Slow" => self.wait(stop)?,
+            "Guarded" | "Guarded 2" if !self.passed.load(Ordering::Relaxed) => {
+                anyhow::bail!(Challenge {
+                    url: "https://guarded.test/list".into(),
+                    again: false
+                })
+            }
+            _ => {}
+        }
+        let count = if source == "Plain" { 12 } else { 2 };
+        let mut found = self.site.call("popular", with, stop)?;
+        found["mangas"].as_array_mut().unwrap().truncate(count);
+        Ok(found)
+    }
+
+    fn follow(
+        &self,
+        what: &str,
+        with: serde_json::Value,
+        stop: &dyn Fn() -> bool,
+        told: &dyn Fn(u8),
+    ) -> anyhow::Result<serde_json::Value> {
+        told(45);
+        self.wait(stop)?;
+        self.call(what, with, stop)
+    }
+
+    fn is_running(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn many_sources_are_searched_at_once() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let installed = MANY.map(|name| {
+        serde_json::json!({
+            "package": name, "name": name, "version": "1", "code": 1, "key": "ab", "icon": "",
+            "adult": false, "sources": [{"id": name, "name": name, "lang": "en"}],
+        })
+    });
+    let list = serde_json::json!({ "installed": installed });
+    std::fs::write(folder.path().join("online.json"), list.to_string()).unwrap();
+    let database = folder.path().join("reader.db");
+    let place = folder.path().to_owned();
+    let go = std::sync::Arc::new(AtomicBool::new(false));
+    let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let opened = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let many = std::sync::Arc::new(Many {
+        site: Site(place.clone()),
+        passed: AtomicBool::new(false),
+        go: go.clone(),
+        asked: asked.clone(),
+    });
+    let windows = opened.clone();
+    let mut window = Harness::builder()
+        .with_size(SIZE)
+        .with_step_dt(0.05)
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(move |cc| {
+            let online = Online::with(place, move |_| Ok(many.clone()))
+                .asking(Box::new(|_| anyhow::bail!("offline")))
+                .browsing(move |_, _| {
+                    windows.fetch_add(1, Ordering::Relaxed);
+                    Ok(Session {
+                        agent: String::new(),
+                        cookies: Vec::new(),
+                    })
+                });
+            App::with(cc, &database, None, online)
+        });
+    let press = |window: &mut Harness<'_, App>, role: Role, name: &str| {
+        until(window, name, |w| {
+            w.query_by_role_and_label(role, name).is_some()
+        });
+        window.get_by_role_and_label(role, name).click();
+        window.run_steps(4);
+    };
+    let search = |window: &mut Harness<'_, App>, words: &str| {
+        window.key_press_modifiers(Modifiers::COMMAND, Key::F);
+        window.run_steps(2);
+        window.event(eframe::egui::Event::Text(words.into()));
+        window.run_steps(2);
+        window.key_press(Key::Enter);
+        window.run_steps(2);
+    };
+    let says = |window: &mut Harness<'_, App>, text: &str| {
+        until(window, text, |w| w.query_by_label_contains(text).is_some());
+    };
+    window.run_steps(3);
+    press(&mut window, Role::Button, "Online");
+    press(&mut window, Role::Button, "Pin Other");
+    picture(&mut window, "online-pinned");
+
+    // The slow one is the last. The sites with a check do not open a window by themselves.
+    search(&mut window, "manga");
+    says(&mut window, "85%, 6 of 7 sources");
+    says(&mut window, "Waiting for Slow");
+    says(&mut window, "Nothing found in Empty");
+    assert_eq!(opened.load(Ordering::Relaxed), 0);
+    assert_eq!(asked.lock().unwrap().len(), MANY.len());
+    std::thread::sleep(Duration::from_millis(500));
+    window.run_steps(10);
+    picture(&mut window, "online-everywhere");
+
+    // Once one check is passed, the other source of the same site goes on by itself.
+    let checks = |w: &Harness<'_, App>| w.query_all_by_label("Complete check").count();
+    assert_eq!(checks(&window), 2);
+    window
+        .query_all_by_label("Complete check")
+        .next()
+        .unwrap()
+        // It is further down than the window reaches.
+        .click_accesskit();
+    until(&mut window, "both", |w| checks(w) == 0);
+    says(&mut window, "85%, 6 of 7 sources");
+    assert_eq!(opened.load(Ordering::Relaxed), 1);
+
+    // Only the pinned one, which has been asked already.
+    let before = asked.lock().unwrap().len();
+    press(&mut window, Role::RadioButton, "Pinned sources");
+    says(&mut window, "Searched 1 source for “manga”");
+    picture(&mut window, "online-everywhere-pinned");
+    assert_eq!(asked.lock().unwrap().len(), before);
+    search(&mut window, " again");
+    says(&mut window, "Searched 1 source for “manga again”");
+    assert_eq!(asked.lock().unwrap()[before..], ["Other"]);
+
+    // What was found opens, and shows how far its pages are.
+    press(&mut window, Role::Button, "Manga 1");
+    press(&mut window, Role::Button, "Chapter 2");
+    until(&mut window, "the chapter", |w| {
+        w.state().reading().is_some()
+    });
+    std::thread::sleep(Duration::from_millis(1200));
+    window.run_steps(10);
+    picture(&mut window, "online-loading");
+    go.store(true, Ordering::Relaxed);
+    until_page(&mut window, 0);
+    window.key_press(Key::Escape);
+    window.run_steps(10);
+
+    // Everything of one source, which starts with what is known.
+    press(&mut window, Role::Button, "Search");
+    press(&mut window, Role::RadioButton, "All sources");
+    says(&mut window, "Searched 7 sources for “manga again”");
+    press(&mut window, Role::Button, "Show all");
+    until(&mut window, "all of it", |w| {
+        w.query_by_role_and_label(Role::Button, "Manga 11")
+            .is_some()
+    });
+    says(&mut window, "Search");
+}
+
 /// A catalogue that knows two series.
 fn catalogue(question: &serde_json::Value) -> anyhow::Result<Reply> {
     use serde_json::json;

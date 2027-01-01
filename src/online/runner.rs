@@ -23,8 +23,13 @@ const PATIENCE: Duration = Duration::from_secs(150);
 const STOPPED: &str = "The program that runs the extensions has stopped. Try again";
 
 type Answer = Result<Value>;
+/// What arrives for a request: how far it is, in percent, and its answer at the end.
+enum News {
+    Percent(u8),
+    Done(Answer),
+}
 /// `None` once no more answers will come.
-type Waiting = Arc<Mutex<Option<HashMap<u64, Sender<Answer>>>>>;
+type Waiting = Arc<Mutex<Option<HashMap<u64, Sender<News>>>>>;
 
 pub struct Runner {
     input: Mutex<Box<dyn Write + Send>>,
@@ -104,14 +109,21 @@ impl Runner {
                 let Ok(mut line) = serde_json::from_slice::<Value>(&line) else {
                     continue;
                 };
+                if let Some(id) = line["progress"].as_u64() {
+                    let percent = line["pct"].as_u64().unwrap_or(0).min(100) as u8;
+                    if let Some(to) = lock(&answers).as_ref().and_then(|all| all.get(&id)) {
+                        let _ = to.send(News::Percent(percent));
+                    }
+                    continue;
+                }
                 let to = line["id"]
                     .as_u64()
                     .and_then(|id| lock(&answers).as_mut()?.remove(&id));
                 if let Some(to) = to {
-                    let _ = to.send(match why(&line) {
+                    let _ = to.send(News::Done(match why(&line) {
                         Some(why) => Err(why),
                         None => Ok(line["result"].take()),
-                    });
+                    }));
                 }
             }
             // Whoever still waits is told by this.
@@ -130,8 +142,32 @@ impl Runner {
     }
 
     /// Asks and waits for the answer, or until `stop` says that nobody wants it any more.
-    pub fn call(&self, what: &str, mut with: Value, stop: &dyn Fn() -> bool) -> Result<Value> {
+    pub fn call(&self, what: &str, with: Value, stop: &dyn Fn() -> bool) -> Result<Value> {
+        self.ask(what, with, stop, None)
+    }
+
+    /// Like `call`, and says how far a download is, in percent, if its site tells.
+    pub fn follow(
+        &self,
+        what: &str,
+        with: Value,
+        stop: &dyn Fn() -> bool,
+        told: &dyn Fn(u8),
+    ) -> Result<Value> {
+        self.ask(what, with, stop, Some(told))
+    }
+
+    fn ask(
+        &self,
+        what: &str,
+        mut with: Value,
+        stop: &dyn Fn() -> bool,
+        told: Option<&dyn Fn(u8)>,
+    ) -> Result<Value> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
+        if told.is_some() {
+            with["progress"] = id.into();
+        }
         with["id"] = id.into();
         with["op"] = what.into();
         let (send, answer) = channel();
@@ -149,7 +185,15 @@ impl Runner {
                 break Err(anyhow!(STOPPED));
             }
             match answer.recv_timeout(Duration::from_millis(100)) {
-                Ok(answer) => return answer,
+                Ok(News::Done(answer)) => return answer,
+                Ok(News::Percent(percent)) => {
+                    if let Some(told) = told {
+                        told(percent);
+                    }
+                    if stop() {
+                        break Err(anyhow!("Cancelled"));
+                    }
+                }
                 Err(RecvTimeoutError::Disconnected) => break Err(anyhow!(STOPPED)),
                 Err(RecvTimeoutError::Timeout) if stop() => break Err(anyhow!("Cancelled")),
                 Err(RecvTimeoutError::Timeout) if start.elapsed() > PATIENCE => {
@@ -244,6 +288,33 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn downloads_say_how_far_they_are() {
+        let (requests, input) = std::io::pipe().unwrap();
+        let (output, mut answers) = std::io::pipe().unwrap();
+        std::thread::spawn(move || {
+            for line in BufReader::new(requests).lines() {
+                let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                if let Some(token) = request["progress"].as_u64() {
+                    // The one for nobody is passed over.
+                    for (token, pct) in [(token, 30), (999, 50), (token, 100)] {
+                        writeln!(answers, "{}", json!({"progress": token, "pct": pct})).unwrap();
+                    }
+                }
+                let answer = json!({"id": request["id"], "result": request["progress"]});
+                writeln!(answers, "{answer}").unwrap();
+            }
+        });
+        let runner = Runner::over(output, input);
+        let told = Mutex::new(Vec::new());
+        let note = |percent| lock(&told).push(percent);
+        let answer = runner.follow("download", json!({}), &|| false, &note);
+        assert_eq!(answer.unwrap(), json!(1));
+        assert_eq!(*lock(&told), [30, 100]);
+        let answer = runner.call("download", json!({}), &|| false).unwrap();
+        assert_eq!(answer, Value::Null, "nobody wants to know");
     }
 
     #[test]

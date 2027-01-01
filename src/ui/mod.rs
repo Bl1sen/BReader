@@ -3,6 +3,7 @@
 mod categories;
 mod controls;
 mod details;
+mod everywhere;
 mod finder;
 mod graphics;
 mod home;

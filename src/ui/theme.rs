@@ -409,6 +409,37 @@ pub fn switch(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
     response
 }
 
+/// Something in `area` is on its way, and so many percent of it are there if that is known.
+pub fn loading(ui: &Ui, area: Rect, percent: Option<u8>) {
+    let spinner = egui::Spinner::new().color(FAINT);
+    // Nothing has come yet, or the site does not say how much there is.
+    let Some(percent) = percent.filter(|p| *p > 0) else {
+        spinner.paint_at(ui, Rect::from_center_size(area.center(), Vec2::splat(34.0)));
+        return;
+    };
+    let painter = ui.painter();
+    painter.circle_filled(area.center(), 32.0, Color32::from_black_alpha(150));
+    let ring = |share: f32| -> Vec<Pos2> {
+        let steps = (share * 64.0).ceil().max(1.0);
+        let turn = |step: f32| (step / steps * share - 0.25) * std::f32::consts::TAU;
+        (0..=steps as usize)
+            .map(|step| area.center() + Vec2::angled(turn(step as f32)) * 26.0)
+            .collect()
+    };
+    painter.add(Shape::line(ring(1.0), Stroke::new(4.0, white(0.2))));
+    let share = f32::from(percent) / 100.0;
+    painter.add(Shape::line(ring(share), Stroke::new(4.0, accent(ui.ctx()))));
+    painter.text(
+        area.center(),
+        Align2::CENTER_CENTER,
+        format!("{percent}%"),
+        text(14.0),
+        TEXT,
+    );
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(50));
+}
+
 /// The switch itself, at the right end of `rect`.
 pub fn knob(ui: &Ui, rect: Rect, response: &Response, on: bool) {
     let way = ui.ctx().animate_bool_responsive(response.id, on);
