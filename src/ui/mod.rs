@@ -961,6 +961,22 @@ impl App {
                 }
                 self.show_history(window);
             }
+            Wish::Bookmark(id, note) => {
+                if let Err(error) = self.store.bookmark(&id, note.as_deref()) {
+                    self.say(
+                        window,
+                        format!("The bookmark could not be saved: {error:#}"),
+                    );
+                }
+                let key = id.to_lowercase();
+                for library in std::iter::once(&mut self.library).chain(&mut self.shown) {
+                    let all = std::sync::Arc::make_mut(&mut library.bookmarks);
+                    match &note {
+                        Some(note) => _ = all.insert(key.clone(), note.clone()),
+                        None => _ = all.remove(&key),
+                    }
+                }
+            }
             Wish::History => {
                 self.save_all(true);
                 self.show_history(window);

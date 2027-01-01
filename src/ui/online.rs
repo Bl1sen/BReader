@@ -918,6 +918,7 @@ impl Page {
                         stars: None,
                         spare: None,
                         badges: (0, 0),
+                        bookmark: None,
                     };
                     let rect = grid
                         .rect(place)

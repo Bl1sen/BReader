@@ -62,6 +62,8 @@ pub enum Wish {
     Note(String, String),
     /// Opens the history.
     History,
+    /// Bookmarks a book or chapter by id with a note, or takes the bookmark away.
+    Bookmark(String, Option<String>),
     /// Takes a book out of the history.
     Forget(String),
     Mark(Vec<Volume>, bool),

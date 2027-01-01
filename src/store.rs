@@ -527,7 +527,11 @@ impl Store {
         ratings_table(&change)?;
         marks_table(&change)?;
         change.execute_batch(
-            "CREATE TABLE IF NOT EXISTS forgotten(
+            "CREATE TABLE IF NOT EXISTS bookmarks(
+                 id TEXT PRIMARY KEY COLLATE NOCASE,
+                 note TEXT NOT NULL
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS forgotten(
                  id TEXT PRIMARY KEY COLLATE NOCASE,
                  read_at INTEGER NOT NULL
              ) WITHOUT ROWID;",
@@ -1283,6 +1287,30 @@ impl Store {
         Ok(())
     }
 
+    /// The notes of bookmarked books and chapters, by their ids in small letters. A note can be
+    /// empty.
+    pub fn bookmarks(&self) -> Result<HashMap<String, String>> {
+        let mut query = self.db.prepare_cached("SELECT id, note FROM bookmarks")?;
+        let rows = query.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?.to_lowercase(), r.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Bookmarks a book or chapter with a note, or takes the bookmark away with `None`.
+    pub fn bookmark(&self, id: &str, note: Option<&str>) -> Result<()> {
+        match note {
+            Some(note) => self.db.execute(
+                "INSERT OR REPLACE INTO bookmarks VALUES(?1, ?2)",
+                params![id, note],
+            )?,
+            None => self
+                .db
+                .execute("DELETE FROM bookmarks WHERE id = ?1", [id])?,
+        };
+        Ok(())
+    }
+
     /// Today and yesterday, as `Seen::day` writes them.
     pub fn today(&self) -> Result<(String, String)> {
         Ok(self.db.query_row(
@@ -1597,6 +1625,22 @@ mod tests {
         assert_eq!(store.pace().unwrap(), None, "60 pages say too little");
         sit(2, 900, 90);
         assert_eq!(store.pace().unwrap(), Some(10.0));
+    }
+
+    #[test]
+    fn bookmarks_have_notes_that_can_be_left_out() {
+        let store = Store::in_memory();
+        assert!(store.bookmarks().unwrap().is_empty());
+        store.bookmark(r"D:\Manga\A\1.cbz", Some("")).unwrap();
+        store.bookmark("online:b|c", Some("The big fight")).unwrap();
+        let all = store.bookmarks().unwrap();
+        assert_eq!(all[r"d:\manga\a\1.cbz"], "");
+        assert_eq!(all["online:b|c"], "The big fight");
+        store.bookmark("online:B|c", Some("Better")).unwrap();
+        store.bookmark(r"d:\manga\a\1.CBZ", None).unwrap();
+        let all = store.bookmarks().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all["online:b|c"], "Better");
     }
 
     #[test]

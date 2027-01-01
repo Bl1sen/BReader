@@ -102,6 +102,8 @@ pub struct Library {
     pub online: Arc<HashMap<String, (Progress, i64)>>,
     /// The files of downloaded chapters, by the ids of these.
     pub downloads: Arc<HashMap<String, PathBuf>>,
+    /// The notes of bookmarked books and chapters, by their ids in small letters.
+    pub bookmarks: Arc<HashMap<String, String>>,
     /// The books read last, newest first.
     recent: Arc<Vec<(String, Progress)>>,
     /// Places of series and volume by id, in small letters.
@@ -372,6 +374,7 @@ struct Same {
     online: Arc<HashMap<String, (Progress, i64)>>,
     downloads: Arc<HashMap<String, PathBuf>>,
     recent: Arc<Vec<(String, Progress)>>,
+    bookmarks: Arc<HashMap<String, String>>,
 }
 
 impl Library {
@@ -453,6 +456,7 @@ impl Library {
         let same = Same {
             online: Arc::new(online),
             downloads: Arc::new(downloads),
+            bookmarks: Arc::new(store.bookmarks()?),
             recent: Arc::new(store.recent(RECENT)?),
         };
         let mut library = Self::of(folders, series, empty, same);
@@ -473,6 +477,7 @@ impl Library {
             online,
             downloads,
             recent,
+            bookmarks,
         } = same;
         let mut places = HashMap::new();
         for (s, one) in series.iter().enumerate() {
@@ -492,6 +497,7 @@ impl Library {
             online,
             downloads,
             recent,
+            bookmarks,
         };
         library.findings = finder::look(&library);
         library
@@ -513,6 +519,7 @@ impl Library {
         let same = Same {
             online: self.online.clone(),
             downloads: self.downloads.clone(),
+            bookmarks: self.bookmarks.clone(),
             recent: self.recent.clone(),
         };
         let mut library = Self::of(folders, series, empty, same);

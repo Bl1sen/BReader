@@ -238,6 +238,8 @@ pub struct Card<'a> {
     pub spare: Option<&'a str>,
     /// Chapters unread and downloaded, to show on the cover.
     pub badges: (usize, usize),
+    /// The note of its bookmark, if it has one.
+    pub bookmark: Option<&'a str>,
 }
 
 /// Asks whether to look for the words in the online sources: in all of them, or in the pinned ones
@@ -442,7 +444,7 @@ impl Page {
                     self.matcher = None;
                 }
             } else if let Some(series) = series {
-                self.volumes(ui, series, library.pace, width, settings, &mut wish);
+                self.volumes(ui, series, library, width, settings, &mut wish);
             } else {
                 self.all(ui, library, width, settings, &mut wish);
             }
@@ -1044,6 +1046,7 @@ impl Page {
                                 0
                             },
                         ),
+                        bookmark: None,
                         spare: (series.online.is_none() && id != series.volumes[0].id)
                             .then_some(&series.volumes[0].id),
                     };
@@ -1209,7 +1212,7 @@ impl Page {
         &mut self,
         ui: &mut Ui,
         series: &Series,
-        pace: Option<f64>,
+        library: &Library,
         width: f32,
         settings: &Settings,
         wish: &mut Wish,
@@ -1258,7 +1261,7 @@ impl Page {
                         .max_rect(words)
                         .layout(Layout::bottom_up(Align::Min)),
                 );
-                self.head(&mut words, series, pace, wish);
+                self.head(&mut words, series, library.pace, wish);
 
                 let size = vec2(width.min(860.0), f32::INFINITY);
                 let area = Rect::from_min_size(origin + vec2(0.0, below), size);
@@ -1306,7 +1309,7 @@ impl Page {
                         under: match one_state(volume) {
                             // Begun, so how long the rest takes is worth saying.
                             state if state.starts_with("Page ") => {
-                                let left = time_left(pages_left(volume), pace);
+                                let left = time_left(pages_left(volume), library.pace);
                                 let state = match left {
                                     Some(left) => format!("{state}, {left} left"),
                                     None => state,
@@ -1328,6 +1331,10 @@ impl Page {
                         stars: None,
                         spare: None,
                         badges: (0, 0),
+                        bookmark: library
+                            .bookmarks
+                            .get(&volume.id.to_lowercase())
+                            .map(String::as_str),
                     };
                     let rect = grid
                         .rect(place)
@@ -1346,11 +1353,18 @@ impl Page {
                         continue;
                     }
                     let one = std::slice::from_ref(volume);
+                    let note = library.bookmarks.get(&volume.id.to_lowercase());
+                    let mut marked = Wish::Nothing;
                     menu(&response, volume, one, wish, |ui| {
                         if !self.books.has(&volume.id) && ui.button("Select").clicked() {
                             self.books.add(&volume.id);
                         }
+                        ui.separator();
+                        bookmark_menu(ui, &volume.id, note.map(String::as_str), &mut marked);
                     });
+                    if !matches!(marked, Wish::Nothing) {
+                        *wish = marked;
+                    }
                 }
             });
         select::bar(ui, page, &mut self.books, &names, &acts, &mut |_, read| {
@@ -1363,7 +1377,6 @@ impl Page {
         }
     }
 
-    /// Title and buttons beside the cover, from the bottom up.
     /// Your note on a series, saved as it is typed.
     fn note(&mut self, ui: &mut Ui, series: &Series, wish: &mut Wish) {
         let id = ui.scope_id().with(("note", &series.key));
@@ -1390,6 +1403,7 @@ impl Page {
         ui.data_mut(|d| d.insert_temp(id, text));
     }
 
+    /// Title and buttons beside the cover, from the bottom up.
     fn head(&mut self, ui: &mut Ui, series: &Series, pace: Option<f64>, wish: &mut Wish) {
         let state = series.state();
         let size = vec2(ui.available_width(), 42.0);
@@ -1524,6 +1538,11 @@ pub fn card(
     if downloaded > 0 {
         told.push(format!("{downloaded} downloaded"));
     }
+    match card.bookmark {
+        Some("") => told.push("Bookmarked".to_owned()),
+        Some(note) => told.push(format!("Bookmarked: {note}")),
+        None => {}
+    }
     if !told.is_empty() {
         let told = told.join(", ");
         ui.ctx()
@@ -1571,6 +1590,13 @@ pub fn card(
         let at = picture.right_top() + vec2(-8.0, 8.0);
         badge(ui, at, Some(icons::DOWN), downloaded, false, card, settings);
     }
+    if card.bookmark.is_some() {
+        ribbon(
+            ui,
+            picture.right_top() + vec2(-14.0, 0.0),
+            color(card.accent, settings),
+        );
+    }
     // Where the unread ones are counted, as none are.
     if card.finished {
         let middle = picture.left_top() + vec2(18.0, 18.0);
@@ -1599,9 +1625,61 @@ pub fn card(
         );
         progress(ui, line, card.share, color(card.accent, settings));
     }
-    match card.problem {
-        Some(why) => response.on_hover_text(why),
-        None => response,
+    match (card.problem, card.bookmark) {
+        (Some(why), _) => response.on_hover_text(why),
+        (None, Some(note)) if !note.is_empty() => response.on_hover_text(note),
+        _ => response,
+    }
+}
+
+/// The sign of a bookmark, hanging from `top`, the middle of its upper end.
+fn ribbon(ui: &Ui, top: Pos2, fill: Color32) {
+    let (w, h) = (14.0, 24.0);
+    let points = vec![
+        top + vec2(-w / 2.0, 0.0),
+        top + vec2(w / 2.0, 0.0),
+        top + vec2(w / 2.0, h),
+        top + vec2(0.0, h - 6.0),
+        top + vec2(-w / 2.0, h),
+    ];
+    let shape = egui::Shape::convex_polygon(points, fill, egui::Stroke::NONE);
+    ui.painter().add(shape);
+}
+
+/// What a right-click on a book offers for its bookmark.
+fn bookmark_menu(ui: &mut Ui, id: &str, note: Option<&str>, wish: &mut Wish) {
+    let Some(note) = note else {
+        if ui.button("Bookmark").clicked() {
+            *wish = Wish::ask(pane::Wish::Bookmark(id.to_owned(), Some(String::new())));
+            ui.close();
+        }
+        return;
+    };
+    let key = ui.scope_id().with(("bookmark", id));
+    // Typing in it must not close it, as a click in a menu does.
+    let stays = egui::containers::menu::MenuConfig::new()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    egui::containers::menu::SubMenuButton::new("Edit note")
+        .config(stays)
+        .ui(ui, |ui| {
+            let mut text = ui
+                .data(|d| d.get_temp::<String>(key))
+                .unwrap_or_else(|| note.to_owned());
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .hint_text("Why, if you like")
+                    .desired_width(220.0),
+            );
+            field.widget_info(|| WidgetInfo::labeled(egui::Role::TextInput, true, "Bookmark note"));
+            if field.changed() {
+                *wish = Wish::ask(pane::Wish::Bookmark(id.to_owned(), Some(text.clone())));
+            }
+            ui.data_mut(|d| d.insert_temp(key, text));
+        });
+    if ui.button("Remove bookmark").clicked() {
+        *wish = Wish::ask(pane::Wish::Bookmark(id.to_owned(), None));
+        ui.data_mut(|d| d.remove::<String>(key));
+        ui.close();
     }
 }
 

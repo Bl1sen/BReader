@@ -279,6 +279,7 @@ impl Everywhere {
                         stars: None,
                         spare: None,
                         badges: (0, 0),
+                        bookmark: None,
                     };
                     let rect = grid.rect(place).translate(area.min.to_vec2());
                     let response = ui

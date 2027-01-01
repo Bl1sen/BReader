@@ -3373,6 +3373,56 @@ fn a_series_says_how_long_the_rest_takes() {
     });
 }
 
+/// A chapter is bookmarked from a right-click, with a note or without.
+#[test]
+fn a_chapter_is_bookmarked_with_a_note() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let database = folder.path().join("reader.db");
+    let root = small_library(folder.path());
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    window.get_by_role_and_label(Role::Button, "Akira").click();
+    window.run_steps(6);
+    let said = |window: &Harness<'_, App>| {
+        let by = egui_kittest::kittest::By::new()
+            .role(Role::Button)
+            .label("Volume 1");
+        let node = window.query_all(by).next();
+        node.and_then(|n| n.accesskit_node().description())
+    };
+    let marks = || Store::open(&database).unwrap().bookmarks().unwrap();
+    let right_click = |window: &mut Harness<'_, App>| {
+        window
+            .get_by_role_and_label(Role::Button, "Volume 1")
+            .click_secondary();
+        window.run_steps(4);
+    };
+    right_click(&mut window);
+    from_menu(&mut window, "Bookmark");
+    assert_eq!(marks().values().collect::<Vec<_>>(), [""]);
+    assert_eq!(said(&window).as_deref(), Some("Bookmarked"));
+
+    right_click(&mut window);
+    window.get_by_label("Edit note").click();
+    window.run_steps(4);
+    window.get_by_label("Bookmark note").click();
+    window.run_steps(2);
+    window.event(eframe::egui::Event::Text("Good part".into()));
+    window.run_steps(4);
+    picture(&mut window, "bookmark note");
+    window.key_press(Key::Escape);
+    window.run_steps(6);
+    assert_eq!(marks().values().collect::<Vec<_>>(), ["Good part"]);
+    assert_eq!(said(&window).as_deref(), Some("Bookmarked: Good part"));
+
+    right_click(&mut window);
+    from_menu(&mut window, "Remove bookmark");
+    assert!(marks().is_empty());
+    assert_eq!(said(&window), None);
+}
+
 /// Selects everything.
 fn select_all(window: &mut Harness<'_, App>) {
     window.key_press_modifiers(Modifiers::COMMAND, Key::A);
