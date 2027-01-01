@@ -1099,7 +1099,16 @@ impl Answers for Site {
                     .suffix(".png")
                     .tempfile_in(&self.0)?;
                 let (_, file) = file.keep()?;
-                image::RgbImage::from_pixel(size.0, size.1, image::Rgb(shade(page))).save(&file)?;
+                // A cover ends in a green stripe, to see that it is shown whole.
+                let stripe = if size == PAGE {
+                    size.1
+                } else {
+                    size.1 * 9 / 10
+                };
+                image::RgbImage::from_fn(size.0, size.1, |_, y| {
+                    image::Rgb(if y < stripe { shade(page) } else { [0, 255, 0] })
+                })
+                .save(&file)?;
                 json!(file)
             }
             _ => anyhow::bail!("{what}?"),
@@ -1224,7 +1233,24 @@ fn a_chapter_is_read_from_an_online_source() {
     press(&mut window, "Library");
     std::thread::sleep(Duration::from_millis(300));
     window.run_steps(10);
-    picture(&mut window, "online-library");
+    // The same cover is there twice, in two shapes, and both stay as they are.
+    for _ in 0..6 {
+        std::thread::sleep(Duration::from_millis(50));
+        window.run_steps(1);
+        let image = picture(&mut window, "online-library");
+        let tile = window.get_by_role_and_label(Role::Button, "Manga 1").rect();
+        let green = |y: f32| {
+            let [r, g, b, _] = image.get_pixel(tile.center().x as u32, y as u32).0;
+            g > 200 && r < 60 && b < 60
+        };
+        // Its title is below the cover.
+        let rows = (tile.top() as u32..tile.bottom() as u32).filter(|y| green(*y as f32));
+        let share = rows.count() as f32 / (tile.width() / 0.7);
+        assert!(
+            (0.07..0.13).contains(&share),
+            "{share} of the cover is its end"
+        );
+    }
     press(&mut window, "Continue Manga 1");
     until_page(&mut window, 0);
 }

@@ -819,7 +819,7 @@ impl Page {
             let texture = self
                 .pictures
                 .get(&book.id, What::Page(book.page), size, &ctx)
-                .or_else(|| self.pictures.get(&book.cover, What::Cover, size, &ctx));
+                .or_else(|| self.pictures.get(&book.cover, What::Wide, size, &ctx));
             cover(ui, rect, texture, 20);
             let edge = if response.hovered() { 0.6 } else { 0.24 };
             outline(ui, rect, 20, edge, &response);
