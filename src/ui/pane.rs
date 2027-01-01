@@ -12,8 +12,9 @@ use super::{
 };
 use crate::{
     library::Library,
+    mihon::{self, Backup},
     online::Series,
-    store::{Looked, Settings, Volume},
+    store::{Looked, Settings, Volume, import::Way},
     ui::icons,
     update::Now,
 };
@@ -22,7 +23,7 @@ use eframe::egui::{
     Sense, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportCommand, ViewportId, WidgetInfo, pos2,
     vec2,
 };
-use std::{path::PathBuf, time::Instant};
+use std::{path::PathBuf, sync::Arc, time::Instant};
 
 const NAME: &str = "Manga Reader";
 const STRIP: f32 = 46.0;
@@ -63,6 +64,10 @@ pub enum Wish {
     Look(String, Box<Looked>),
     /// Shows a file in its folder.
     Reveal(PathBuf),
+    /// Brings a backup into the library.
+    Import(Arc<Backup>, Way),
+    /// Goes back to a copy of the library.
+    Restore(PathBuf),
     /// Asks again where everything is saved.
     MoveHome,
     /// Looks for a new version of the app.
@@ -184,7 +189,11 @@ impl Pane {
             let files = i.raw.dropped_files.iter();
             files.filter_map(start::dropped_path).collect::<Vec<_>>()
         }) {
-            wishes.push(Wish::Open(path, Place::Here));
+            if mihon::is_backup(&path) {
+                self.card.read_backup(&path, &ctx);
+            } else {
+                wishes.push(Wish::Open(path, Place::Here));
+            }
         }
 
         let asleep = self.card.is_open();
@@ -276,9 +285,12 @@ impl Pane {
         };
         match self.card.show(ui, window, around) {
             settings::Wish::Nothing => {}
-            settings::Wish::Stores => {
+            page @ (settings::Wish::Stores | settings::Wish::Sources) => {
                 self.card.close();
                 self.page.stores();
+                if matches!(page, settings::Wish::Sources) {
+                    self.page.online.open();
+                }
                 if self.active.is_some() {
                     self.show_tab(None);
                     wishes.push(Wish::Home);

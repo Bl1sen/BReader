@@ -18,6 +18,8 @@ pub const DATABASE: &str = "manga-reader.db";
 pub const COVERS: &str = "covers.db";
 /// The extensions and their settings.
 pub const ONLINE: &str = "online";
+/// The library as it was before each import.
+pub const COPIES: &str = "library-copies";
 /// What the browser window keeps, inside of `ONLINE`.
 const SESSIONS: &str = "online/browser";
 /// The name of the folder itself, and the library while it is being copied.
@@ -144,10 +146,12 @@ impl Home {
             .and_then(|()| tempfile::tempfile_in(folder).map(drop))
             .with_context(|| format!("Nothing can be saved in {}", folder.display()))?;
         // Or it would be cleared away together with what it was copied from.
-        if let (Ok(new), Ok(online)) = (folder.canonicalize(), old.join(ONLINE).canonicalize())
-            && new.starts_with(online)
-        {
-            bail!("This folder belongs to your extensions. Choose another one");
+        for (name, whose) in [(ONLINE, "extensions"), (COPIES, "older libraries")] {
+            if let (Ok(new), Ok(ours)) = (folder.canonicalize(), old.join(name).canonicalize())
+                && new.starts_with(ours)
+            {
+                bail!("This folder belongs to your {whose}. Choose another one");
+            }
         }
         let plan = self.plan(folder);
         if matches!(plan, Plan::Begin | Plan::Move) {
@@ -156,7 +160,7 @@ impl Home {
                 clear(folder);
             }
             // Something else by these names must not be written over, nor cleared away.
-            for name in [COVERS, ONLINE] {
+            for name in [COVERS, ONLINE, COPIES] {
                 if folder.join(name).exists() && !same(&old, folder) {
                     bail!("There is something else called \"{name}\" in this folder already");
                 }
@@ -267,8 +271,10 @@ fn settle(folder: &Path) -> Result<()> {
 
 /// The library comes last and gets its name at the end, as its name says that all is there.
 fn copy(from: &Path, to: &Path) -> Result<()> {
-    if from.join(ONLINE).is_dir() {
-        copy_folder(&from.join(ONLINE), &to.join(ONLINE))?;
+    for name in [ONLINE, COPIES] {
+        if from.join(name).is_dir() {
+            copy_folder(&from.join(name), &to.join(name))?;
+        }
     }
     if from.join(COVERS).is_file() {
         copy_file(&from.join(COVERS), &to.join(COVERS))?;
@@ -330,7 +336,10 @@ fn cleared(folder: &Path) -> bool {
         Ok(()) => true,
         Err(error) => error.kind() == ErrorKind::NotFound,
     };
-    let mut all = gone(fs::remove_dir_all(folder.join(ONLINE)));
+    let mut all = true;
+    for name in [ONLINE, COPIES] {
+        all &= gone(fs::remove_dir_all(folder.join(name)));
+    }
     for name in [DATABASE, PART, COVERS] {
         for end in ["", "-wal", "-shm", "-journal"] {
             all &= gone(fs::remove_file(folder.join(format!("{name}{end}"))));

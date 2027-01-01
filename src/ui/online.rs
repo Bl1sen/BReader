@@ -29,6 +29,8 @@ use std::{
     },
 };
 
+mod missing;
+
 const ROW: f32 = 60.0;
 /// Languages offered first, by how much there is in them. The rest follows by its short name.
 const LANGUAGES: [(&str, &str); 18] = [
@@ -86,6 +88,18 @@ impl<T: Send + 'static> Task<T> {
         });
         Self(receive)
     }
+}
+
+impl<T> Task<T> {
+    /// Waits for it, for as long as it takes.
+    pub fn wait(self) -> Option<Result<T>> {
+        self.0.recv().ok()
+    }
+}
+
+/// The result, once it is there.
+pub fn try_take<T>(task: &Task<T>) -> Option<Result<T>> {
+    task.0.try_recv().ok()
 }
 
 /// Takes the result out once it is there.
@@ -434,7 +448,7 @@ impl Page {
         self.refresh = Some(Task::new(ctx, move || online.refresh()));
     }
 
-    fn sources(&mut self, ui: &mut Ui, around: Around<'_>) -> Option<Go> {
+    fn sources(&mut self, ui: &mut Ui, mut around: Around<'_>) -> Option<Go> {
         let state = self.online.state();
         let ctx = ui.ctx().clone();
         let mut go = None;
@@ -489,6 +503,9 @@ impl Page {
                     go = Some(Go::To(View::Browse(Box::new(browse))));
                 }
                 around.first.get_or_insert(row.id);
+            }
+            if let Some(found) = self.missing(ui, &state, &mut around) {
+                go = Some(found);
             }
         });
         go
@@ -833,7 +850,7 @@ impl Page {
                 Volume {
                     label: chapter.name(),
                     added_at: 0,
-                    pages: progress.as_ref().map(|p| p.pages),
+                    pages: progress.as_ref().map(|p| p.pages).filter(|n| *n > 0),
                     accent: None,
                     size: None,
                     problem: None,

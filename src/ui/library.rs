@@ -828,6 +828,8 @@ impl Page {
                 vec2(inside.width(), 4.0),
             );
             let done = (book.page + usize::from(book.page > 0)) as f32 / book.pages.max(1) as f32;
+            // Not known yet.
+            let done = if book.pages == 0 { done.min(0.5) } else { done };
             progress(ui, line, done, color(book.accent, settings));
             if response.clicked() {
                 *wish = Wish::open(&book.id, place_for(ui));
@@ -1108,9 +1110,10 @@ pub fn one_state(volume: &Volume) -> String {
     match &volume.progress {
         _ if volume.problem.is_some() => "Cannot be opened".to_owned(),
         Some(p) if p.finished => "Read".to_owned(),
-        Some(p) if p.page > 0 || p.within > 0.0 => {
-            format!("Page {} of {}", p.page + 1, pages.unwrap_or(p.pages))
-        }
+        Some(p) if p.page > 0 || p.within > 0.0 => match pages.unwrap_or(p.pages) {
+            0 => format!("Page {}", p.page + 1),
+            pages => format!("Page {} of {pages}", p.page + 1),
+        },
         _ => pages.map_or(String::new(), |n| {
             format!("{n} {}", if n == 1 { "page" } else { "pages" })
         }),

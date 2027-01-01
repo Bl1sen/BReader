@@ -7,6 +7,7 @@ mod finder;
 mod graphics;
 mod home;
 mod icons;
+mod import;
 mod library;
 mod online;
 mod pad;
@@ -25,9 +26,10 @@ use crate::{
     covers::Covers,
     home::{COVERS, ONLINE},
     library::{Ask, Librarian, Library},
+    mihon::Needed,
     online::{Online, Series, browser::Challenge, series_of},
     scout::{self, Job, Scout},
-    store::{Settings, Store},
+    store::{Category, Settings, Store},
     update::{self, Updater},
 };
 use anyhow::{Context as _, Result};
@@ -117,6 +119,8 @@ enum Picking {
     Folder,
     /// A folder for the library.
     Library,
+    /// A backup of Mihon.
+    Backup,
 }
 
 /// What looking for new chapters found.
@@ -125,6 +129,16 @@ struct Updates {
     failed: usize,
     /// Some failed because their site wants to check its visitor.
     check: bool,
+}
+
+/// What an import, or going back to a copy, has changed.
+struct Changed {
+    categories: Vec<Category>,
+    text: String,
+    /// The sources that the new series use.
+    needed: Vec<Needed>,
+    /// Some series have no chapters yet.
+    empty: bool,
 }
 
 type Picked = (ViewportId, Picking, Receiver<Option<PathBuf>>);
@@ -147,12 +161,15 @@ pub struct App {
     /// What the scout was asked last.
     jobs: Vec<Job>,
     library: Library,
+    database: PathBuf,
     covers: PathBuf,
     online: Arc<Online>,
     /// Online series that a chapter was opened from, by id.
     reading: HashMap<String, Arc<Series>>,
     /// Looks for new chapters.
     updates: Option<Receiver<Updates>>,
+    /// Brings a backup in, or an older copy of the library back, for this window.
+    importing: Option<(ViewportId, online::Task<Changed>)>,
     /// How many checks of sites there had been when covers were last tried again.
     checks: usize,
     /// Covers made and to make.
@@ -230,10 +247,12 @@ impl App {
             windows: 1,
             opening: Vec::new(),
             picking: None,
+            database: database.to_owned(),
             covers,
             online,
             reading: HashMap::new(),
             updates: None,
+            importing: None,
             checks: 0,
             pad: Pad::new(ctx),
             updater: Updater::of_this_build(),
@@ -290,6 +309,11 @@ impl App {
             }
             Err(error) => self.say(ViewportId::ROOT, format!("{error:#}.")),
         }
+    }
+
+    /// For tests, which cannot use the file window.
+    pub fn import_backup(&mut self, file: &Path, ctx: &Context) {
+        self.read_backup(file, ViewportId::ROOT, ctx);
     }
 
     /// Shows a message in this window, or in the main one if it is closed by now.
@@ -373,6 +397,10 @@ impl App {
                     )
                     .add_filter("All files", &["*"])
                     .pick_file(),
+                Picking::Backup => window
+                    .add_filter("Backups from Mihon", &["tachibk", "gz"])
+                    .add_filter("All files", &["*"])
+                    .pick_file(),
             };
             let _ = send.send(chosen);
             ctx.request_repaint();
@@ -390,6 +418,7 @@ impl App {
                 self.picking = None;
                 match chosen {
                     Some(path) if what == Picking::Library => self.add_folder(&path),
+                    Some(path) if what == Picking::Backup => self.read_backup(&path, window, ctx),
                     Some(path) => self.open(path, Place::Here, window, ctx),
                     None => {}
                 }
@@ -404,6 +433,14 @@ impl App {
             }
             Some(Err(TryRecvError::Disconnected)) => self.updates = None,
             _ => {}
+        }
+        let ready = self.importing.as_mut().and_then(|(window, task)| {
+            let result = online::try_take(task)?;
+            Some((*window, result))
+        });
+        if let Some((window, result)) = ready {
+            self.importing = None;
+            self.finish_import(window, result, Some(ctx));
         }
         let checks = self.online.checks();
         let again = checks != std::mem::replace(&mut self.checks, checks);
@@ -484,7 +521,7 @@ impl App {
         let mut new = 0;
         for series in &updates.found {
             // It may have been taken out of the library meanwhile.
-            if !self.library.series.iter().any(|s| s.key == series.id()) {
+            if !self.library.from_online().any(|s| s.id() == series.id()) {
                 continue;
             }
             match self.store.save_online(series) {
@@ -513,13 +550,15 @@ impl App {
         self.reload();
     }
 
-    /// Asks the sources of all online series for new chapters, one after another.
-    fn update_online(&mut self, ctx: &Context) {
+    /// Asks the sources of these online series for new chapters, one after another. Those whose
+    /// source is not installed have nobody to ask.
+    fn update_online(&mut self, which: impl Fn(&Series) -> bool, ctx: &Context) {
+        let sources = self.online.state();
         let all: Vec<_> = self
             .library
-            .series
-            .iter()
-            .filter_map(|s| s.online.clone())
+            .from_online()
+            .filter(|s| which(s) && sources.source(&s.source).is_some())
+            .cloned()
             .collect();
         if all.is_empty() || self.updates.is_some() {
             return;
@@ -713,6 +752,8 @@ impl App {
                 }
                 self.reload();
             }
+            Wish::Import(backup, way) => self.import(backup, way, window, ctx),
+            Wish::Restore(copy) => self.restore(copy, window, ctx),
             Wish::MoveHome => self.leaving = true,
             Wish::Update => {
                 let wake = ctx.clone();
@@ -725,7 +766,7 @@ impl App {
             Wish::Scan => {
                 self.say(window, "Looking for new books.");
                 self.librarian.ask(Ask::Scan);
-                self.update_online(ctx);
+                self.update_online(|_| true, ctx);
             }
             Wish::Follow(series) => {
                 let known = self.library.series.iter().any(|s| s.key == series.id());
@@ -887,6 +928,12 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        // Half an import would be a library without its categories.
+        if let Some((window, task)) = self.importing.take()
+            && let Some(result) = task.wait()
+        {
+            self.finish_import(window, result, None);
+        }
         self.save_all(true);
         self.save_settings();
         for pane in &mut self.panes {

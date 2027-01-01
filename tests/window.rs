@@ -1,5 +1,7 @@
 //! The real window, drawn without opening one. Screenshots go to `target/tmp/screens`.
 
+mod backup;
+
 use eframe::egui::{Key, Modifiers, PointerButton, Vec2, accesskit::Role, pos2, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use manga_reader::{
@@ -1742,4 +1744,95 @@ fn settings_fit_a_small_window() {
         window.run_steps(6);
         picture(&mut window, &format!("settings small {section}"));
     }
+}
+
+#[test]
+fn a_backup_replaces_the_library_and_can_be_undone() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let file = folder.path().join("app.mihon.tachibk");
+    std::fs::write(&file, backup::sample()).unwrap();
+    // One of its two sources is installed.
+    let online = folder.path().join("online");
+    std::fs::create_dir(&online).unwrap();
+    let list = serde_json::json!({"installed": [{
+        "package": "a.b", "name": "Site", "version": "1", "code": 1, "key": "ab", "icon": "",
+        "adult": false, "sources": [{"id": "7", "name": "Site", "lang": "en"}],
+    }]});
+    std::fs::write(online.join("online.json"), list.to_string()).unwrap();
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    let wait = |window: &mut Harness<'_, App>, name: &str| {
+        until(window, name, |w| {
+            w.query_by_role_and_label(Role::Button, name).is_some()
+        });
+        window.run_steps(4);
+    };
+    let press = |window: &mut Harness<'_, App>, name: &str| {
+        wait(window, name);
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(4);
+    };
+    let stored = || Store::open(&folder.path().join("reader.db")).unwrap();
+
+    let ctx = window.ctx.clone();
+    window.state_mut().import_backup(&file, &ctx);
+    wait(&mut window, "Combine with my library");
+    assert!(window.query_by_label("Missing sources").is_some());
+    picture(&mut window, "import");
+    window
+        .get_by_role_and_label(Role::RadioButton, "Replace")
+        .click();
+    window.run_steps(4);
+    press(&mut window, "Replace my library");
+    picture(&mut window, "import sure");
+    assert_eq!(stored().folders().unwrap().len(), 1, "nothing happened yet");
+    press(&mut window, "Yes, replace my library");
+    wait(&mut window, "Done");
+    picture(&mut window, "import done");
+    assert!(stored().folders().unwrap().is_empty());
+    assert!(root.join("Akira/Volume 1/0.png").exists());
+    let names = |settings: Settings| -> Vec<String> {
+        settings.categories.into_iter().map(|c| c.name).collect()
+    };
+    assert_eq!(names(stored().settings().unwrap()), ["Best", "Later"]);
+
+    // What is missing can be seen later too.
+    press(&mut window, "Show in Online sources");
+    assert!(window.query_by_label("Missing sources").is_some());
+    wait(&mut window, "Find");
+    picture(&mut window, "missing sources");
+    press(&mut window, "Library");
+    wait(&mut window, "Blue Sea");
+    picture(&mut window, "imported");
+
+    press_keys(&mut window);
+    window.get_by_role_and_label(Role::Tab, "Library").click();
+    window.run_steps(4);
+    picture(&mut window, "import copies");
+    window
+        .get_by_role_and_label(Role::Button, "Go back")
+        .scroll_to_me();
+    window.run_steps(10);
+    picture(&mut window, "import copies");
+    press(&mut window, "Go back");
+    press(&mut window, "Yes, go back");
+    press(&mut window, "Done");
+    assert_eq!(stored().folders().unwrap().len(), 1);
+    assert!(names(stored().settings().unwrap()).is_empty());
+    press_keys(&mut window);
+    until_covers(&mut window, "Chobits");
+    assert!(
+        window
+            .query_by_role_and_label(Role::Button, "Blue Sea")
+            .is_none()
+    );
+}
+
+/// Opens or closes the settings.
+fn press_keys(window: &mut Harness<'_, App>) {
+    press(window, Modifiers::COMMAND, Key::Comma);
+    window.run_steps(4);
 }

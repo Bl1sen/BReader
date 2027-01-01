@@ -86,6 +86,8 @@ pub struct Library {
     pub going: Vec<Going>,
     /// Duplicates, and what is missing.
     pub findings: Findings,
+    /// Online series without any chapters yet, which only happens to those from a backup.
+    pub empty: Vec<Arc<online::Series>>,
     /// The progress in online chapters by id, also of series that are not in the library.
     pub online: HashMap<String, (Progress, i64)>,
     /// Places of series and volume by id, in small letters.
@@ -100,6 +102,8 @@ pub fn is_finished(volume: &Volume) -> bool {
 pub fn share(progress: Option<&Progress>) -> f32 {
     match progress {
         Some(p) if p.finished => 1.0,
+        // From a backup, which does not say how many pages there are.
+        Some(p) if p.page > 0 && p.pages == 0 => 0.5,
         // The first page alone is hardly a start.
         Some(p) if p.page > 0 || p.within > 0.0 => {
             ((p.page + 1) as f32 / p.pages.max(1) as f32).min(1.0)
@@ -214,7 +218,7 @@ impl Series {
                 Volume {
                     label: chapter.name(),
                     added_at,
-                    pages: progress.as_ref().map(|p| p.pages),
+                    pages: progress.as_ref().map(|p| p.pages).filter(|n| *n > 0),
                     accent: None,
                     size: None,
                     problem: None,
@@ -286,8 +290,11 @@ impl Library {
             series.push(one);
         }
         let online = store.online_progress()?;
+        let mut empty = Vec::new();
         for (one, added) in store.online()? {
-            if !one.chapters.is_empty() {
+            if one.chapters.is_empty() {
+                empty.push(Arc::new(one));
+            } else {
                 let mut one = Series::from_online(one, &added, &online);
                 // Only for its cover. The source knows the rest.
                 one.looked = looked.remove(&one.key.to_lowercase());
@@ -307,6 +314,7 @@ impl Library {
             series,
             going: Vec::new(),
             findings: Findings::default(),
+            empty,
             online,
         };
         library.findings = finder::look(&library);
@@ -365,6 +373,12 @@ impl Library {
     pub fn find(&self, id: &str) -> Option<(&Series, usize)> {
         let &(series, volume) = self.places.get(&id.to_lowercase())?;
         Some((&self.series[series], volume))
+    }
+
+    /// Every series from the internet.
+    pub fn from_online(&self) -> impl Iterator<Item = &Arc<online::Series>> {
+        let shown = self.series.iter().filter_map(|s| s.online.as_ref());
+        shown.chain(&self.empty)
     }
 
     /// Places in `series` of those that `fits`, in the chosen order.

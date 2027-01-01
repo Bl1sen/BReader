@@ -1,5 +1,7 @@
 //! The card with all settings. It lies over the library or a book, so nothing has to be closed.
 
+mod import;
+
 use super::{
     Picking, Toast, icons, online,
     pad::Button,
@@ -53,6 +55,8 @@ pub enum Wish {
     Nothing,
     /// The page with extension stores.
     Stores,
+    /// The page with online sources.
+    Sources,
     /// Something only the app can do.
     Ask(pane::Wish),
 }
@@ -76,6 +80,7 @@ pub struct Card {
     open: bool,
     section: Section,
     shortcuts: Shortcuts,
+    pub import: import::Import,
     /// The name of the section shown, where moving with keys or a controller begins.
     first: Option<Id>,
     /// The control the keyboard is on.
@@ -109,6 +114,15 @@ impl Card {
     pub fn close(&mut self) {
         self.open = false;
         self.shortcuts.forget();
+        self.import.forget();
+    }
+
+    /// Shows what can be done with a backup.
+    pub fn read_backup(&mut self, file: &Path, ctx: &egui::Context) {
+        self.open = true;
+        self.section = Section::Library;
+        self.shortcuts.forget();
+        self.import.read(file, ctx);
     }
 
     /// Opens the section, or whichever was open last. Closes the card if that is shown already.
@@ -249,7 +263,10 @@ impl Card {
             match self.section {
                 Section::Reading => reading(ui, around.settings, sliding),
                 Section::Look => look(ui, around.settings, sliding),
-                Section::Library => library(ui, &mut around, &mut wish),
+                Section::Library if self.import.is_open() => {
+                    self.import.show(ui, &around, &mut wish);
+                }
+                Section::Library => library(ui, &mut around, &mut self.import, &mut wish),
                 Section::Online => sources(ui, &mut around, &mut wish),
                 Section::Updates => updates(ui, &mut around, &mut wish),
                 Section::Shortcuts => {}
@@ -362,7 +379,7 @@ fn look(ui: &mut Ui, settings: &mut Settings, sliding: &mut Sliding) {
     }
 }
 
-fn library(ui: &mut Ui, around: &mut Around<'_>, wish: &mut Wish) {
+fn library(ui: &mut Ui, around: &mut Around<'_>, import: &mut import::Import, wish: &mut Wish) {
     heading(ui, "Manga folders");
     if around.library.folders.is_empty() {
         words(ui, "No folders yet. Add the one that holds your manga.");
@@ -414,6 +431,9 @@ fn library(ui: &mut Ui, around: &mut Around<'_>, wish: &mut Wish) {
         "Sends the titles of your series to AniList, one by one, and keeps the answers on this PC.",
         &mut around.settings.look_up,
     );
+
+    ui.add_space(18.0);
+    import.line(ui, around, wish);
 
     ui.add_space(18.0);
     heading(ui, "Save folder");
@@ -596,6 +616,19 @@ fn choose<T: PartialEq + Copy>(
     line(ui, label, note, CONTROL, |ui| {
         theme::choice(ui, label, value, options, Room::All(CONTROL));
     });
+}
+
+/// One of several lines, of which one is chosen.
+fn option(ui: &mut Ui, label: &str, note: &str, on: bool) -> Response {
+    let (end, response) = row(ui, label, note, 44.0, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, label));
+    let painter = ui.painter();
+    painter.circle_stroke(end.center(), 9.0, egui::Stroke::new(1.5, theme::SOFT));
+    if on {
+        painter.circle_filled(end.center(), 5.0, theme::accent(ui.ctx()));
+    }
+    theme::focus(ui, &response, 12);
+    response
 }
 
 /// The whole line can be clicked.
