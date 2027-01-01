@@ -54,6 +54,23 @@ pub fn size(bytes: &[u8]) -> Result<(u32, u32)> {
     Ok(if sideways { (h, w) } else { (w, h) })
 }
 
+/// What the name of this picture as a file ends with. Fails if it is none.
+pub fn ending(bytes: &[u8]) -> Result<&'static str> {
+    let start = &bytes[..bytes.len().min(32)];
+    let known = |mark: &[u8]| start.windows(mark.len()).any(|w| w == mark);
+    // These cannot be shown yet, but other programs can.
+    if known(b"ftypavif") || known(b"ftypavis") {
+        return Ok("avif");
+    }
+    if start.starts_with(b"\xff\x0a") || known(b"JXL ") {
+        return Ok("jxl");
+    }
+    let reader = reader(bytes)?;
+    let format = reader.format().context("This page is not a picture")?;
+    size(bytes)?;
+    Ok(format.extensions_str().first().copied().unwrap_or("jpg"))
+}
+
 pub fn decode(bytes: &[u8]) -> Result<Picture> {
     let mut decoder = reader(bytes)?
         .into_decoder()

@@ -3,10 +3,12 @@
 use crate::{
     about::About,
     book::Direction,
+    downloads,
     online::{self, Chapter},
     pairing::Fixes,
     picture::Scaling,
-    shelf::Found,
+    profiles::{Homes, Profile},
+    shelf::{self, Found},
 };
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -17,7 +19,11 @@ use std::{
     time::Duration,
 };
 
-const VERSION: i32 = 4;
+pub mod import;
+
+/// Changes of version 5 are made by functions that can run again and again, and that run at every
+/// start. So it does not matter in which order versions with only some of them were used.
+const VERSION: i32 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Layout {
@@ -46,6 +52,37 @@ pub enum Sort {
     LastRead,
     Title,
     Added,
+    /// The best first, and those without a rating last.
+    Stars,
+}
+
+/// Your own rating of a series, from 0 to 5 stars in halves. Not rated is something else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Stars(u8);
+
+impl Stars {
+    pub const NONE: Self = Self(0);
+    pub const MOST: Self = Self(10);
+
+    pub fn of_halves(halves: u8) -> Self {
+        Self(halves).min(Self::MOST)
+    }
+
+    pub const fn halves(self) -> u8 {
+        self.0
+    }
+
+    /// "4" or "4.5"
+    pub fn number(self) -> String {
+        (f32::from(self.0) / 2.0).to_string()
+    }
+}
+
+impl std::fmt::Display for Stars {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let word = if self.0 == 2 { "star" } else { "stars" };
+        write!(f, "{} {word}", self.number())
+    }
 }
 
 /// A shelf that fills itself with everything that fits its rule.
@@ -88,15 +125,29 @@ pub struct Settings {
     pub sort: Sort,
     /// Online sources in this language are offered, or all of them if it is empty.
     pub language: String,
+    /// Ids of online sources that are shown first and can be searched on their own.
+    pub pinned: BTreeSet<String>,
+    /// A search in many sources asks only the pinned ones.
+    pub only_pinned: bool,
     /// Offers extensions for adults too.
     pub adult: bool,
     /// Looks up details of series by their titles.
     pub look_up: bool,
     /// Gets new versions of the app by itself.
     pub auto_update: bool,
+    /// Those of the open profile. The others keep theirs themselves.
     pub categories: Vec<Category>,
-    /// Gaps and duplicates that are not to be shown again.
+    /// Never empty.
+    pub profiles: Vec<Profile>,
+    /// The open one, by its id.
+    pub profile: u32,
+    pub homes: Homes,
+    /// Whose translations are shown, by the key of the series. All of them if it is not here.
+    pub translators: BTreeMap<String, BTreeSet<String>>,
+    /// Gaps and duplicates that are put away, but can still be looked at.
     pub hidden: BTreeSet<String>,
+    /// Gaps and duplicates that are never listed again.
+    pub ignored: BTreeSet<String>,
     /// Shortcuts that differ from the usual ones, as action and key names.
     pub keys: BTreeMap<String, String>,
     pub mouse: BTreeMap<String, String>,
@@ -124,11 +175,18 @@ impl Default for Settings {
             cover_size: 180.0,
             sort: Sort::LastRead,
             language: "en".into(),
+            pinned: BTreeSet::new(),
+            only_pinned: false,
             adult: false,
             look_up: true,
             auto_update: true,
             categories: Vec::new(),
+            profiles: vec![Profile::main()],
+            profile: 1,
+            homes: Homes::default(),
+            translators: BTreeMap::new(),
             hidden: BTreeSet::new(),
+            ignored: BTreeSet::new(),
             keys: BTreeMap::new(),
             mouse: BTreeMap::new(),
             pad: BTreeMap::new(),
@@ -221,6 +279,8 @@ pub struct Volume {
     pub progress: Option<Progress>,
     /// In milliseconds since 1970, or 0.
     pub read_at: i64,
+    /// Who translated or uploaded it, if that is known.
+    pub translator: String,
 }
 
 pub struct Row {
@@ -231,7 +291,7 @@ pub struct Row {
     pub volume: Volume,
 }
 
-/// The reading of one day or month.
+/// The reading of one day, month or year.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bucket {
     pub label: String,
@@ -244,6 +304,8 @@ pub struct Stats {
     /// The last 30 days and 12 months, oldest first.
     pub days: Vec<Bucket>,
     pub months: Vec<Bucket>,
+    /// From the first sitting to now, by month or, after some years, by year.
+    pub all: Vec<Bucket>,
     pub seconds: u64,
     pub pages: u64,
     /// Days in a row with some reading, up to today or yesterday.
@@ -251,6 +313,9 @@ pub struct Stats {
     /// Id, title and seconds of every book.
     pub books: Vec<(String, String, u64)>,
 }
+
+/// Months in the chart of all time, before it goes by years.
+const MOST_MONTHS: i64 = 60;
 
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -267,6 +332,39 @@ pub struct Sitting {
 
 pub struct Store {
     db: Connection,
+    /// Downloads are in there. `None` in memory.
+    folder: Option<PathBuf>,
+}
+
+/// For chapters that were downloaded, or are to be. Their paths begin at the save folder.
+fn downloads_table(change: &Connection) -> Result<()> {
+    change.execute_batch(
+        "CREATE TABLE IF NOT EXISTS downloads(
+             chapter TEXT PRIMARY KEY,
+             series TEXT NOT NULL,
+             -- Nothing until it is there.
+             path TEXT,
+             added_at INTEGER NOT NULL
+         );",
+    )?;
+    Ok(())
+}
+
+/// Who translated a book, by what is in its file.
+fn translator_column(change: &Connection) -> Result<()> {
+    let known: bool = change.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('volumes') WHERE name = 'translator')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !known {
+        // Books that describe themselves are opened once more, as they may say it.
+        change.execute_batch(
+            "ALTER TABLE volumes ADD COLUMN translator TEXT;
+             UPDATE volumes SET size = NULL WHERE about IS NOT NULL;",
+        )?;
+    }
+    Ok(())
 }
 
 impl Store {
@@ -275,8 +373,12 @@ impl Store {
             std::fs::create_dir_all(folder)
                 .with_context(|| format!("{} could not be created", folder.display()))?;
         }
-        Self::prepare(Connection::open(path)?)
-            .with_context(|| format!("{} could not be opened", path.display()))
+        let store = Self::prepare(Connection::open(path)?)
+            .with_context(|| format!("{} could not be opened", path.display()))?;
+        Ok(Self {
+            folder: path.parent().map(crate::book::whole_path),
+            ..store
+        })
     }
 
     /// For when the real one cannot be opened: reading still works, but nothing is remembered.
@@ -366,9 +468,12 @@ impl Store {
                  ) WITHOUT ROWID;",
             )?;
         }
+        ratings_table(&change)?;
+        downloads_table(&change)?;
+        translator_column(&change)?;
         change.pragma_update(None, "user_version", VERSION)?;
         change.commit()?;
-        Ok(Self { db })
+        Ok(Self { db, folder: None })
     }
 
     pub fn settings(&self) -> Result<Settings> {
@@ -516,12 +621,14 @@ impl Store {
                     size,
                     about,
                 }) => {
+                    let translator = about.as_ref().map(|a| &a.translator);
+                    let translator = translator.filter(|name| !name.is_empty());
                     let about = about.as_ref().map(serde_json::to_string).transpose()?;
                     let accent = accent.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b]));
                     change.execute(
                         "UPDATE volumes SET pages = ?2, accent = ?3, size = ?4, about = ?5,
-                             problem = NULL WHERE id = ?1",
-                        params![id, *pages as i64, accent, *size as i64, about],
+                             translator = ?6, problem = NULL WHERE id = ?1",
+                        params![id, *pages as i64, accent, *size as i64, about, translator],
                     )?
                 }
                 Err(why) => change.execute(
@@ -538,20 +645,24 @@ impl Store {
     pub fn volumes(&self) -> Result<Vec<Row>> {
         let mut query = self.db.prepare_cached(
             "SELECT v.id, v.folder, v.series, v.series_title, v.label, v.added_at, v.pages,
-                    v.accent, v.problem, b.progress, coalesce(b.read_at, 0), v.size, v.about
+                    v.accent, v.problem, b.progress, coalesce(b.read_at, 0), v.size, v.about,
+                    v.translator
              FROM volumes v LEFT JOIN books b ON b.id = v.id",
         )?;
         let rows = query.query_map([], |r| {
             let accent: Option<u32> = r.get(7)?;
             let progress: Option<String> = r.get(9)?;
             let about: Option<String> = r.get(12)?;
+            let translator: Option<String> = r.get(13)?;
+            let id: String = r.get(0)?;
             Ok(Row {
                 folder: r.get(1)?,
                 series: r.get(2)?,
                 series_title: r.get(3)?,
                 about: about.and_then(|a| serde_json::from_str(&a).ok()),
                 volume: Volume {
-                    id: r.get(0)?,
+                    translator: translator.unwrap_or_else(|| shelf::translator_of(&id)),
+                    id,
                     label: r.get(4)?,
                     added_at: r.get(5)?,
                     pages: r.get::<_, Option<i64>>(6)?.map(|n| n as usize),
@@ -614,6 +725,32 @@ impl Store {
         Ok(())
     }
 
+    /// The series with a rating, by their keys in small letters.
+    pub fn ratings(&self) -> Result<HashMap<String, Stars>> {
+        let mut query = self
+            .db
+            .prepare_cached("SELECT series, half_stars FROM ratings")?;
+        let rows = query.query_map([], |r| {
+            let key = r.get::<_, String>(0)?.to_lowercase();
+            Ok((key, Stars::of_halves(r.get(1)?)))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Rates a series by its key, or takes its rating away. It stays when the series is gone.
+    pub fn rate(&self, series: &str, stars: Option<Stars>) -> Result<()> {
+        match stars {
+            Some(stars) => self.db.execute(
+                "INSERT OR REPLACE INTO ratings VALUES(?1, ?2)",
+                params![series, stars.halves()],
+            )?,
+            None => self
+                .db
+                .execute("DELETE FROM ratings WHERE series = ?1", [series])?,
+        };
+        Ok(())
+    }
+
     /// Puts an online series into the library, or stores what is new about it. Returns how many
     /// chapters are new.
     pub fn save_online(&mut self, series: &online::Series) -> Result<usize> {
@@ -621,6 +758,21 @@ impl Store {
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let id = series.id();
+        let mut series = series.clone();
+        let old: Vec<String> = change
+            .prepare("SELECT value FROM chapters WHERE series = ?1 ORDER BY place")?
+            .query_map([&id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let old: Vec<Chapter> = old
+            .iter()
+            .filter_map(|c| serde_json::from_str(c).ok())
+            .collect();
+        let downloaded: BTreeSet<String> = change
+            .prepare("SELECT chapter FROM downloads WHERE series = ?1 AND path IS NOT NULL")?
+            .query_map([&id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        series.keep(&old, |chapter| downloaded.contains(chapter));
+        let series = &series;
         change.execute(
             "INSERT INTO online VALUES(?1, ?2, unixepoch())
              ON CONFLICT(id) DO UPDATE SET value = excluded.value",
@@ -648,8 +800,12 @@ impl Store {
         Ok(new)
     }
 
-    /// Takes an online series out of the library. Reading progress stays.
+    /// Takes an online series out of the library. Reading progress and downloaded files stay.
     pub fn remove_online(&self, id: &str) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM downloads WHERE series = ?1 AND path IS NULL",
+            [id],
+        )?;
         self.db.execute("DELETE FROM online WHERE id = ?1", [id])?;
         Ok(())
     }
@@ -678,6 +834,101 @@ impl Store {
             found.push((series, times));
         }
         Ok(found)
+    }
+
+    /// One online series of the library, if it is there.
+    pub fn online_series(&self, id: &str) -> Result<Option<online::Series>> {
+        let text: Option<String> = self
+            .db
+            .prepare_cached("SELECT value FROM online WHERE id = ?1")?
+            .query_row([id], |r| r.get(0))
+            .optional()?;
+        let Some(text) = text else { return Ok(None) };
+        let mut series: online::Series = serde_json::from_str(&text)?;
+        let mut query = self
+            .db
+            .prepare_cached("SELECT value FROM chapters WHERE series = ?1 ORDER BY place")?;
+        let mut rows = query.query([id])?;
+        while let Some(row) = rows.next()? {
+            let chapter = serde_json::from_str(&row.get::<_, String>(0)?)?;
+            series.chapters.push(chapter);
+        }
+        Ok(Some(series))
+    }
+
+    /// Remembers chapters that are to be downloaded, in this order.
+    pub fn want(&mut self, series: &str, chapters: &[String]) -> Result<()> {
+        let change = self.db.transaction()?;
+        for chapter in chapters {
+            change.execute(
+                "INSERT INTO downloads VALUES(?1, ?2, NULL, unixepoch())
+                 ON CONFLICT(chapter) DO NOTHING",
+                [chapter, series],
+            )?;
+        }
+        change.commit()?;
+        Ok(())
+    }
+
+    /// The series and ids of chapters that are still to be downloaded.
+    pub fn wanted(&self) -> Result<Vec<(String, String)>> {
+        let mut query = self.db.prepare_cached(
+            "SELECT series, chapter FROM downloads WHERE path IS NULL ORDER BY rowid",
+        )?;
+        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// `path` begins at the save folder, and has `/` between its parts.
+    pub fn save_download(&self, series: &str, chapter: &str, path: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO downloads VALUES(?1, ?2, ?3, unixepoch())
+             ON CONFLICT(chapter) DO UPDATE SET path = excluded.path, added_at = excluded.added_at",
+            [chapter, series, path],
+        )?;
+        Ok(())
+    }
+
+    pub fn forget_download(&self, chapter: &str) -> Result<()> {
+        self.db
+            .execute("DELETE FROM downloads WHERE chapter = ?1", [chapter])?;
+        Ok(())
+    }
+
+    /// The series and paths of all files, as `save_download` got them.
+    pub fn download_paths(&self) -> Result<Vec<(String, String)>> {
+        let mut query = self
+            .db
+            .prepare_cached("SELECT series, path FROM downloads WHERE path IS NOT NULL")?;
+        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The files of downloaded chapters, by the ids of these.
+    pub fn downloads(&self) -> Result<HashMap<String, PathBuf>> {
+        let Some(folder) = &self.folder else {
+            return Ok(HashMap::new());
+        };
+        let mut query = self
+            .db
+            .prepare_cached("SELECT chapter, path FROM downloads WHERE path IS NOT NULL")?;
+        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
+        let mut all = HashMap::new();
+        for row in rows {
+            let (chapter, path) = row?;
+            all.insert(chapter, downloads::whole(folder, &path));
+        }
+        Ok(all)
+    }
+
+    /// Forgets files that the user has deleted or moved.
+    pub fn forget_lost_downloads(&self) -> Result<()> {
+        for (chapter, file) in self.downloads()? {
+            if !file.is_file() {
+                self.forget_download(&chapter)?;
+            }
+        }
+        Ok(())
     }
 
     /// The progress in every online chapter, with when it was read.
@@ -753,7 +1004,12 @@ impl Store {
     /// Counts days by the clock of this PC.
     pub fn stats(&self) -> Result<Stats> {
         // `ago` counts back from now, so that days without reading are there too.
-        let buckets = |most: i64, unit: &str, start: &str, form: &str| -> Result<Vec<Bucket>> {
+        let buckets = |most: i64,
+                       unit: &str,
+                       start: &str,
+                       form: &str,
+                       with_year: bool|
+         -> Result<Vec<Bucket>> {
             let mut query = self.db.prepare(&format!(
                 "WITH RECURSIVE n(ago) AS (SELECT {most} UNION ALL SELECT ago - 1 FROM n WHERE ago > 0),
                  times AS (
@@ -777,24 +1033,43 @@ impl Store {
             })?;
             rows.map(|row| {
                 let (time, seconds, pages) = row?;
-                let mut parts = time
-                    .split('-')
-                    .skip(1)
-                    .filter_map(|p| p.parse::<usize>().ok());
-                let month = parts.next().map_or("", |m| MONTHS[(m - 1).min(11)]);
                 Ok(Bucket {
-                    label: match parts.next() {
-                        Some(day) => format!("{month} {day}"),
-                        None => month.to_owned(),
-                    },
+                    label: label(&time, with_year),
                     seconds: seconds as u64,
                     pages: pages as u64,
                 })
             })
             .collect()
         };
-        let days = buckets(29, "days", "start of day", "%Y-%m-%d")?;
-        let months = buckets(11, "months", "start of month", "%Y-%m")?;
+        let days = buckets(29, "days", "start of day", "%Y-%m-%d", false)?;
+        let months = buckets(11, "months", "start of month", "%Y-%m", false)?;
+        // Months and years that began since the first sitting.
+        let (past_months, past_years): (i64, i64) = self.db.query_row(
+            "WITH ends AS (
+                 SELECT date('now', 'localtime') AS now,
+                        coalesce(date(min(started_at) / 1000, 'unixepoch', 'localtime'),
+                                 date('now', 'localtime')) AS first
+                 FROM sittings
+             ),
+             years AS (
+                 SELECT strftime('%Y', now) - strftime('%Y', first) AS years,
+                        strftime('%m', now) - strftime('%m', first) AS months FROM ends
+             )
+             SELECT years * 12 + months, years FROM years",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let all = if past_months < MOST_MONTHS {
+            buckets(
+                past_months.max(11),
+                "months",
+                "start of month",
+                "%Y-%m",
+                true,
+            )?
+        } else {
+            buckets(past_years, "years", "start of year", "%Y", false)?
+        };
         let (seconds, pages): (i64, i64) = self.db.query_row(
             "SELECT coalesce(sum(seconds), 0), coalesce(sum(pages), 0) FROM sittings",
             [],
@@ -831,6 +1106,7 @@ impl Store {
         Ok(Stats {
             days,
             months,
+            all,
             seconds: seconds as u64,
             pages: pages as u64,
             streak,
@@ -855,6 +1131,31 @@ impl Store {
             }
         }
         Ok(found)
+    }
+}
+
+/// Can be repeated, and is at every start: builds with different changes may share one file.
+fn ratings_table(change: &Connection) -> Result<()> {
+    change.execute_batch(
+        "CREATE TABLE IF NOT EXISTS ratings(
+             series TEXT PRIMARY KEY COLLATE NOCASE,
+             half_stars INTEGER NOT NULL CHECK(half_stars BETWEEN 0 AND 10)
+         ) WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
+/// "Jan 5", "Jan" or "2027", from "2027-01-05", "2027-01" or "2027". A month can have its year,
+/// for when the same one comes more than once.
+fn label(time: &str, with_year: bool) -> String {
+    let mut parts = time.split('-');
+    let year = parts.next().unwrap_or_default();
+    let mut parts = parts.filter_map(|p| p.parse::<usize>().ok());
+    match (parts.next().map(|m| MONTHS[(m - 1).min(11)]), parts.next()) {
+        (Some(month), Some(day)) => format!("{month} {day}"),
+        (Some(month), None) if with_year => format!("{month} {year}"),
+        (Some(month), None) => month.to_owned(),
+        (None, _) => year.to_owned(),
     }
 }
 
@@ -1027,6 +1328,84 @@ mod tests {
     }
 
     #[test]
+    fn no_stars_are_not_the_same_as_no_rating() {
+        let store = Store::in_memory();
+        assert!(store.ratings().unwrap().is_empty());
+        store.rate(r"D:\Manga\A", Some(Stars::NONE)).unwrap();
+        store.rate("online:b", Some(Stars::of_halves(9))).unwrap();
+        let all = store.ratings().unwrap();
+        assert_eq!(all[r"d:\manga\a"], Stars::NONE);
+        assert_eq!(all["online:b"].to_string(), "4.5 stars");
+        // The same series again, and then not rated any more.
+        store
+            .rate(r"d:\manga\a", Some(Stars::of_halves(2)))
+            .unwrap();
+        assert_eq!(store.ratings().unwrap()[r"d:\manga\a"].halves(), 2);
+        store.rate(r"D:\manga\a", None).unwrap();
+        assert_eq!(store.ratings().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn stars_are_written_like_people_do() {
+        let words: Vec<String> = [0, 1, 2, 3, 10, 99]
+            .map(|n| Stars::of_halves(n).to_string())
+            .into();
+        let expected = [
+            "0 stars",
+            "0.5 stars",
+            "1 star",
+            "1.5 stars",
+            "5 stars",
+            "5 stars",
+        ];
+        assert_eq!(words, expected);
+    }
+
+    fn months_ago(store: &Store, months: u32) -> i64 {
+        let start = "strftime('%s', 'now', 'localtime', 'start of month', ?1, '+10 days', 'utc')";
+        store
+            .db
+            .query_row(
+                &format!("SELECT CAST({start} AS INTEGER) * 1000"),
+                [format!("-{months} months")],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    fn sit(store: &Store, started_at: i64, seconds: u64) {
+        let sitting = Sitting {
+            started_at,
+            time: Duration::from_secs(seconds),
+            pages: 1,
+        };
+        store.save_sitting("a", &sitting).unwrap();
+    }
+
+    #[test]
+    fn all_time_goes_back_to_the_first_sitting() {
+        let store = Store::in_memory();
+        // A year at least, so that the first days are not one lonely bar.
+        assert_eq!(store.stats().unwrap().all.len(), 12);
+        sit(&store, months_ago(&store, 0), 7);
+        sit(&store, months_ago(&store, 20), 50);
+        let all = store.stats().unwrap().all;
+        assert_eq!(all.len(), 21);
+        assert_eq!((all[0].seconds, all[20].seconds), (50, 7));
+        // With the year, since a month comes more than once.
+        let (month, year) = all[0].label.split_once(' ').unwrap();
+        assert!(MONTHS.contains(&month) && year.parse::<u32>().unwrap() > 2000);
+
+        // Many years are counted by year, and nothing is left out.
+        sit(&store, months_ago(&store, 120), 300);
+        let all = store.stats().unwrap().all;
+        assert_eq!(all.len(), 11);
+        assert_eq!(all[0].seconds, 300);
+        assert!(all.iter().all(|y| y.label.parse::<u32>().is_ok()));
+        assert_eq!(all.iter().map(|y| y.seconds).sum::<u64>(), 357);
+    }
+
+    #[test]
     fn a_file_from_the_first_version_is_upgraded() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("reader.db");
@@ -1044,6 +1423,120 @@ mod tests {
         let store = Store::open(&file).unwrap();
         assert_eq!(store.recent(5).unwrap()[0].1.page, 3);
         assert!(store.folders().unwrap().is_empty());
+        store.rate("a", Some(Stars::NONE)).unwrap();
+        assert_eq!(store.ratings().unwrap().len(), 1);
+    }
+
+    fn online_series(chapters: &[&str]) -> online::Series {
+        let chapter = |url: &&str| Chapter(serde_json::json!({"url": url, "name": url}));
+        online::Series {
+            source: "7".into(),
+            site: "Site".into(),
+            manga: online::Manga(serde_json::json!({"url": "/m", "title": "M"})),
+            chapters: chapters.iter().map(chapter).collect(),
+        }
+    }
+
+    #[test]
+    fn downloads_are_kept_beside_the_library() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = crate::book::whole_path(folder.path());
+        let mut store = Store::open(&folder.path().join("reader.db")).unwrap();
+        let series = online_series(&["a", "b"]);
+        store.save_online(&series).unwrap();
+        let ids: Vec<String> = series
+            .chapters
+            .iter()
+            .map(|c| series.chapter_id(c))
+            .collect();
+        store.want(&series.id(), &ids).unwrap();
+        store.want(&series.id(), &ids).unwrap();
+        assert_eq!(
+            store.wanted().unwrap(),
+            [(series.id(), ids[0].clone()), (series.id(), ids[1].clone())]
+        );
+        store
+            .save_download(&series.id(), &ids[0], "Site/M/a.cbz")
+            .unwrap();
+        assert_eq!(store.wanted().unwrap().len(), 1);
+        let there = root.join("Site").join("M").join("a.cbz");
+        assert_eq!(store.downloads().unwrap()[&ids[0]], there);
+        // Asking for it again changes nothing.
+        store.want(&series.id(), &ids[..1]).unwrap();
+        assert_eq!(store.downloads().unwrap().len(), 1);
+
+        // Files that are gone are forgotten, and those that are there are not.
+        std::fs::create_dir_all(there.parent().unwrap()).unwrap();
+        std::fs::write(&there, b"x").unwrap();
+        store.forget_lost_downloads().unwrap();
+        assert_eq!(store.downloads().unwrap().len(), 1);
+        std::fs::remove_file(&there).unwrap();
+        store.forget_lost_downloads().unwrap();
+        assert!(store.downloads().unwrap().is_empty());
+        assert_eq!(
+            store.wanted().unwrap().len(),
+            1,
+            "what is still to come stays"
+        );
+        store.forget_download(&ids[1]).unwrap();
+        assert!(store.wanted().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_downloaded_chapter_stays_when_its_site_drops_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&folder.path().join("reader.db")).unwrap();
+        let old = online_series(&["a", "b", "c", "d"]);
+        store.save_online(&old).unwrap();
+        for at in [0, 2] {
+            let id = old.chapter_id(&old.chapters[at]);
+            store.save_download(&old.id(), &id, "x.cbz").unwrap();
+        }
+        store.save_online(&online_series(&["b", "d", "e"])).unwrap();
+        let (now, _) = store.online().unwrap().pop().unwrap();
+        let urls: Vec<&str> = now.chapters.iter().map(Chapter::url).collect();
+        assert_eq!(urls, ["a", "b", "c", "d", "e"]);
+    }
+
+    #[test]
+    fn translators_of_known_books_are_read_once_more() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("reader.db");
+        let details = |by: &str| Details {
+            pages: 3,
+            accent: None,
+            size: 5,
+            about: Some(About {
+                year: Some(2000),
+                translator: by.into(),
+                ..Default::default()
+            }),
+        };
+        let size = |store: &Store| store.volumes().unwrap()[0].volume.size;
+        {
+            let mut store = Store::open(&file).unwrap();
+            store.add_folder(Path::new("/manga")).unwrap();
+            store.save_found(1, &[found("[Name] 1.cbz", 1)]).unwrap();
+            assert_eq!(store.volumes().unwrap()[0].volume.translator, "Name");
+            store
+                .save_details(&[("[Name] 1.cbz".into(), Ok(details("")))])
+                .unwrap();
+            // As an older version has left it.
+            store.db.execute_batch("ALTER TABLE volumes DROP COLUMN translator; DROP TABLE downloads; PRAGMA user_version = 4;").unwrap();
+        }
+        let mut store = Store::open(&file).unwrap();
+        assert_eq!(size(&store), None, "it is opened again");
+        store
+            .save_details(&[("[Name] 1.cbz".into(), Ok(details("File")))])
+            .unwrap();
+        drop(store);
+        let store = Store::open(&file).unwrap();
+        assert_eq!(size(&store), Some(5), "only once");
+        assert_eq!(
+            store.volumes().unwrap()[0].volume.translator,
+            "File",
+            "the file knows better"
+        );
     }
 
     #[test]

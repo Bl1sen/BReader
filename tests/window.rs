@@ -1,5 +1,7 @@
 //! The real window, drawn without opening one. Screenshots go to `target/tmp/screens`.
 
+mod backup;
+
 use eframe::egui::{Key, Modifiers, PointerButton, Vec2, accesskit::Role, pos2, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use manga_reader::{
@@ -858,6 +860,59 @@ fn a_controller_is_enough() {
 }
 
 #[test]
+fn a_series_gets_stars() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    window.get_by_label("Akira").click();
+    window.run_steps(4);
+    assert!(window.query_by_label("Not rated").is_some());
+    picture(&mut window, "stars none");
+    let shown = |w: &Harness<'_, App>, words: &str| w.query_by_label(words).is_some();
+    let rate = |window: &mut Harness<'_, App>, button: &str, words: &str| {
+        window.get_by_label(button).click();
+        until(window, words, |w| shown(w, words));
+    };
+    rate(&mut window, "Rate 3.5 stars", "3.5 stars");
+    picture(&mut window, "stars some");
+    rate(&mut window, "Rate 0 stars", "0 stars");
+    assert!(!shown(&window, "Not rated"));
+    picture(&mut window, "stars zero");
+    rate(&mut window, "Remove rating", "Not rated");
+    rate(&mut window, "Rate 4.5 stars", "4.5 stars");
+
+    // On the cover as well, and from there by a right-click.
+    press(&mut window, Modifiers::NONE, Key::Escape);
+    window.get_by_label("Chobits").click_secondary();
+    window.run_steps(4);
+    window.get_by_label_contains("Rating").click();
+    window.run_steps(6);
+    picture(&mut window, "stars menu");
+    window.get_by_label("0 stars").click();
+    window.run_steps(6);
+    press(&mut window, Modifiers::NONE, Key::Escape);
+    window.run_steps(4);
+    window.hover_at(pos2(1100.0, 780.0));
+    window.run_steps(4);
+    picture(&mut window, "stars library");
+
+    // Still there after a restart.
+    drop(window);
+    let mut window = self::window(folder.path(), None, SIZE);
+    until_covers(&mut window, "Chobits");
+    window.get_by_label("Chobits").click();
+    window.run_steps(4);
+    assert!(window.query_by_label("0 stars").is_some());
+    press(&mut window, Modifiers::NONE, Key::Escape);
+    window.get_by_label("Akira").click();
+    window.run_steps(4);
+    assert!(window.query_by_label("4.5 stars").is_some());
+}
+
+#[test]
 fn stats_show_what_was_read() {
     let _one = one_at_a_time();
     let folder = tempfile::tempdir().unwrap();
@@ -909,6 +964,18 @@ fn stats_show_what_was_read() {
     window.get_by_label("12 months").click();
     window.run_steps(4);
     picture(&mut window, "stats months");
+    store
+        .execute(
+            "INSERT INTO sittings(started_at, id, seconds, pages) VALUES (?1, ?2, 9000, 80)",
+            rusqlite::params![now - 800 * 86_400_000, ids[0]],
+        )
+        .unwrap();
+    press(&mut window, Modifiers::NONE, Key::Escape);
+    window.get_by_label("Reading stats").click();
+    window.run_steps(6);
+    window.get_by_label("All time").click();
+    window.run_steps(4);
+    picture(&mut window, "stats all time");
     press(&mut window, Modifiers::NONE, Key::Escape);
     assert!(window.query_by_label("Akira").is_some());
 }
@@ -1003,7 +1070,13 @@ impl Answers for Site {
                     json!({"url": format!("/c/{n}"), "name": format!("Chapter {n}"),
                            "chapterNumber": n, "scanlator": "Some Group"})
                 };
-                json!({"manga": with["manga"], "chapters": [chapter(3), chapter(2), chapter(1)]})
+                let mut all = vec![chapter(3), chapter(2), chapter(1)];
+                if with["manga"]["url"] == "/manga/5" {
+                    let mut other = chapter(2);
+                    (other["url"], other["scanlator"]) = ("/other".into(), "Other Group".into());
+                    all.insert(1, other);
+                }
+                json!({"manga": with["manga"], "chapters": all})
             }
             "pages" => json!([{"index": 0}, {"index": 1}, {"index": 2}]),
             "settings" => json!([
@@ -1105,6 +1178,11 @@ fn a_chapter_is_read_from_an_online_source() {
     press(&mut window, "Add to library");
     window.run_steps(4);
     picture(&mut window, "online-series");
+    press(&mut window, "Rate 4.5 stars");
+    until(&mut window, "the rating", |w| {
+        w.query_by_label("4.5 stars").is_some()
+    });
+    picture(&mut window, "stars online");
     press(&mut window, "Use the cover from Some Site");
     press(&mut window, "Use the cover from AniList");
 
@@ -1149,6 +1227,129 @@ fn a_chapter_is_read_from_an_online_source() {
     picture(&mut window, "online-library");
     press(&mut window, "Continue Manga 1");
     until_page(&mut window, 0);
+}
+
+#[test]
+fn chapters_are_downloaded_and_chosen_by_translator() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let list = serde_json::json!({"installed": [{
+        "package": "a.b", "name": "Some Site", "version": "1.6.2", "code": 1, "key": "ab",
+        "icon": "", "adult": false, "sources": [{"id": "7", "name": "Some Site", "lang": "en"}],
+    }]});
+    std::fs::write(folder.path().join("online.json"), list.to_string()).unwrap();
+    let database = folder.path().join("reader.db");
+    // Another profile than the first one is open.
+    let stored = {
+        let database = database.clone();
+        move || Store::open(&database).unwrap().settings().unwrap()
+    };
+    let mut settings = stored();
+    let second = settings.add_profile("Second");
+    settings.open_profile(second);
+    let store = Store::open(&database).unwrap();
+    store.save_settings(&settings).unwrap();
+    drop(store);
+    let place = folder.path().to_owned();
+    let mut window = Harness::builder()
+        .with_size(SIZE)
+        .with_step_dt(0.05)
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(move |cc| {
+            let files = place.clone();
+            let online = Online::with(place, move |_| Ok(std::sync::Arc::new(Site(files.clone()))))
+                .asking(Box::new(|_| anyhow::bail!("offline")));
+            App::with(cc, &database, None, online)
+        });
+    window.run_steps(3);
+    let press = |window: &mut Harness<'_, App>, name: &str| {
+        until(window, name, |w| {
+            w.query_by_role_and_label(Role::Button, name).is_some()
+        });
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(4);
+    };
+    for name in ["Online sources", "Some Site", "Manga 5", "All translators"] {
+        press(&mut window, name);
+    }
+    window.get_by_label("Other Group (1)").click();
+    window.run_steps(4);
+    picture(&mut window, "translators");
+    window.key_press(Key::Escape);
+    until(&mut window, "one chapter", |w| {
+        w.query_by_role_and_label(Role::Button, "Chapter 2")
+            .is_some()
+            && w.query_by_role_and_label(Role::Button, "Chapter 3")
+                .is_none()
+    });
+    press(&mut window, "Download Chapter 2");
+    until(&mut window, "the file", |w| {
+        let label = "Chapter 2 is downloaded";
+        w.query_by_role_and_label(Role::Button, label).is_some()
+    });
+    let series = folder.path().join("Some Site/Manga 5");
+    assert!(series.join("Chapter2 [Other Group].cbz").is_file());
+    let homes = stored().homes.series.into_values().next().unwrap();
+    assert!(homes.contains(&second) && homes.len() == 1, "{homes:?}");
+
+    press(&mut window, "Other Group");
+    window.get_by_label("All translators").click();
+    window.run_steps(4);
+    window.key_press(Key::Escape);
+    window.run_steps(4);
+    press(&mut window, "Download");
+    press(&mut window, "All chapters (2)");
+    until(&mut window, "the files", |w| {
+        let all = ["Chapter 1 is downloaded", "Chapter 3 is downloaded"];
+        all.iter()
+            .all(|name| w.query_by_role_and_label(Role::Button, name).is_some())
+    });
+    picture(&mut window, "downloads");
+    assert!(series.join("Chapter1.cbz").is_file() && series.join("Chapter3.cbz").is_file());
+
+    // The file is read, without its site.
+    std::fs::write(folder.path().join("online.json"), "{}").unwrap();
+    press(&mut window, "Chapter 3");
+    until_page(&mut window, 0);
+    assert_eq!(window.state().title(), Some("Manga 5, chapter 3"));
+    window.key_press(Key::Escape);
+    window.run_steps(6);
+
+    press(&mut window, "Chapter 3 is downloaded");
+    press(&mut window, "Delete the file");
+    until(&mut window, "no file", |w| {
+        w.query_by_role_and_label(Role::Button, "Download Chapter 3")
+            .is_some()
+    });
+    assert!(!series.join("Chapter3.cbz").exists() && series.join("Chapter1.cbz").is_file());
+}
+
+#[test]
+fn books_are_chosen_by_translator() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let series = folder.path().join("Manga/Akira");
+    std::fs::create_dir_all(&series).unwrap();
+    for name in ["Chapter 1 [Ash]", "Chapter 1 [Birch]", "Chapter 2 [Birch]"] {
+        book(&series, name, &[PAGE; 2]);
+    }
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&folder.path().join("Manga"));
+    until_covers(&mut window, "Akira");
+    window.get_by_role_and_label(Role::Button, "Akira").click();
+    window.run_steps(4);
+    window
+        .get_by_role_and_label(Role::Button, "All translators")
+        .click();
+    window.run_steps(4);
+    window.get_by_label("Ash (1)").click();
+    window.run_steps(4);
+    window.key_press(Key::Escape);
+    window.run_steps(6);
+    picture(&mut window, "translators-local");
+    let has = |name: &str| window.query_by_role_and_label(Role::Button, name).is_some();
+    assert!(has("Chapter 1") && !has("Chapter 2"));
 }
 
 /// The same site, once the user has passed its check.
@@ -1235,6 +1436,217 @@ fn a_source_goes_on_once_its_check_is_passed() {
     picture(&mut window, "online-checked");
 }
 
+/// Many sites: one finds nothing, one fails, two are behind the same check, and one is slow.
+struct Many {
+    site: Site,
+    passed: AtomicBool,
+    /// The slow one and the pages wait for this.
+    go: std::sync::Arc<AtomicBool>,
+    asked: std::sync::Arc<Mutex<Vec<String>>>,
+}
+
+const MANY: [&str; 7] = [
+    "Plain",
+    "Other",
+    "Empty",
+    "Broken",
+    "Guarded",
+    "Guarded 2",
+    "Slow",
+];
+
+impl Many {
+    fn wait(&self, stop: &dyn Fn() -> bool) -> anyhow::Result<()> {
+        while !self.go.load(Ordering::Relaxed) {
+            anyhow::ensure!(!stop(), "Cancelled");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+}
+
+impl Answers for Many {
+    fn call(
+        &self,
+        what: &str,
+        with: serde_json::Value,
+        stop: &dyn Fn() -> bool,
+    ) -> anyhow::Result<serde_json::Value> {
+        use serde_json::json;
+        let source = with["source"].as_str().unwrap_or_default().to_owned();
+        match what {
+            "load" => {
+                let jar = with["jar"].as_str().unwrap();
+                let name = MANY.iter().find(|n| jar.ends_with(&format!("{n}-1.jar")));
+                let name = name.unwrap();
+                return Ok(json!([{"id": name, "name": name, "lang": "en"}]));
+            }
+            "session" => {
+                self.passed.store(true, Ordering::Relaxed);
+                return Ok(json!(true));
+            }
+            "search" => self.asked.lock().unwrap().push(source.clone()),
+            _ => return self.site.call(what, with, stop),
+        }
+        match &source[..] {
+            "Empty" => return Ok(json!({"mangas": []})),
+            "Broken" => anyhow::bail!("The source says: We are closed"),
+            "Slow" => self.wait(stop)?,
+            "Guarded" | "Guarded 2" if !self.passed.load(Ordering::Relaxed) => {
+                anyhow::bail!(Challenge {
+                    url: "https://guarded.test/list".into(),
+                    again: false
+                })
+            }
+            _ => {}
+        }
+        let count = if source == "Plain" { 12 } else { 2 };
+        let mut found = self.site.call("popular", with, stop)?;
+        found["mangas"].as_array_mut().unwrap().truncate(count);
+        Ok(found)
+    }
+
+    fn follow(
+        &self,
+        what: &str,
+        with: serde_json::Value,
+        stop: &dyn Fn() -> bool,
+        told: &dyn Fn(u8),
+    ) -> anyhow::Result<serde_json::Value> {
+        told(45);
+        self.wait(stop)?;
+        self.call(what, with, stop)
+    }
+
+    fn is_running(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn many_sources_are_searched_at_once() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let installed = MANY.map(|name| {
+        serde_json::json!({
+            "package": name, "name": name, "version": "1", "code": 1, "key": "ab", "icon": "",
+            "adult": false, "sources": [{"id": name, "name": name, "lang": "en"}],
+        })
+    });
+    let list = serde_json::json!({ "installed": installed });
+    std::fs::write(folder.path().join("online.json"), list.to_string()).unwrap();
+    let database = folder.path().join("reader.db");
+    let place = folder.path().to_owned();
+    let go = std::sync::Arc::new(AtomicBool::new(false));
+    let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let opened = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let many = std::sync::Arc::new(Many {
+        site: Site(place.clone()),
+        passed: AtomicBool::new(false),
+        go: go.clone(),
+        asked: asked.clone(),
+    });
+    let windows = opened.clone();
+    let mut window = Harness::builder()
+        .with_size(SIZE)
+        .with_step_dt(0.05)
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(move |cc| {
+            let online = Online::with(place, move |_| Ok(many.clone()))
+                .asking(Box::new(|_| anyhow::bail!("offline")))
+                .browsing(move |_, _| {
+                    windows.fetch_add(1, Ordering::Relaxed);
+                    Ok(Session {
+                        agent: String::new(),
+                        cookies: Vec::new(),
+                    })
+                });
+            App::with(cc, &database, None, online)
+        });
+    let press = |window: &mut Harness<'_, App>, role: Role, name: &str| {
+        until(window, name, |w| {
+            w.query_by_role_and_label(role, name).is_some()
+        });
+        window.get_by_role_and_label(role, name).click();
+        window.run_steps(4);
+    };
+    let search = |window: &mut Harness<'_, App>, words: &str| {
+        window.key_press_modifiers(Modifiers::COMMAND, Key::F);
+        window.run_steps(2);
+        window.event(eframe::egui::Event::Text(words.into()));
+        window.run_steps(2);
+        window.key_press(Key::Enter);
+        window.run_steps(2);
+    };
+    let says = |window: &mut Harness<'_, App>, text: &str| {
+        until(window, text, |w| w.query_by_label_contains(text).is_some());
+    };
+    window.run_steps(3);
+    press(&mut window, Role::Button, "Online");
+    press(&mut window, Role::Button, "Pin Other");
+    picture(&mut window, "online-pinned");
+
+    // The slow one is the last. The sites with a check do not open a window by themselves.
+    search(&mut window, "manga");
+    says(&mut window, "85%, 6 of 7 sources");
+    says(&mut window, "Waiting for Slow");
+    says(&mut window, "Nothing found in Empty");
+    assert_eq!(opened.load(Ordering::Relaxed), 0);
+    assert_eq!(asked.lock().unwrap().len(), MANY.len());
+    std::thread::sleep(Duration::from_millis(500));
+    window.run_steps(10);
+    picture(&mut window, "online-everywhere");
+
+    // Once one check is passed, the other source of the same site goes on by itself.
+    let checks = |w: &Harness<'_, App>| w.query_all_by_label("Complete check").count();
+    assert_eq!(checks(&window), 2);
+    window
+        .query_all_by_label("Complete check")
+        .next()
+        .unwrap()
+        // It is further down than the window reaches.
+        .click_accesskit();
+    until(&mut window, "both", |w| checks(w) == 0);
+    says(&mut window, "85%, 6 of 7 sources");
+    assert_eq!(opened.load(Ordering::Relaxed), 1);
+
+    // Only the pinned one, which has been asked already.
+    let before = asked.lock().unwrap().len();
+    press(&mut window, Role::RadioButton, "Pinned sources");
+    says(&mut window, "Searched 1 source for “manga”");
+    picture(&mut window, "online-everywhere-pinned");
+    assert_eq!(asked.lock().unwrap().len(), before);
+    search(&mut window, " again");
+    says(&mut window, "Searched 1 source for “manga again”");
+    assert_eq!(asked.lock().unwrap()[before..], ["Other"]);
+
+    // What was found opens, and shows how far its pages are.
+    press(&mut window, Role::Button, "Manga 1");
+    press(&mut window, Role::Button, "Chapter 2");
+    until(&mut window, "the chapter", |w| {
+        w.state().reading().is_some()
+    });
+    std::thread::sleep(Duration::from_millis(1200));
+    window.run_steps(10);
+    picture(&mut window, "online-loading");
+    go.store(true, Ordering::Relaxed);
+    until_page(&mut window, 0);
+    window.key_press(Key::Escape);
+    window.run_steps(10);
+
+    // Everything of one source, which starts with what is known.
+    press(&mut window, Role::Button, "Search");
+    press(&mut window, Role::RadioButton, "All sources");
+    says(&mut window, "Searched 7 sources for “manga again”");
+    press(&mut window, Role::Button, "Show all");
+    until(&mut window, "all of it", |w| {
+        w.query_by_role_and_label(Role::Button, "Manga 11")
+            .is_some()
+    });
+    says(&mut window, "Search");
+}
+
 /// A catalogue that knows two series.
 fn catalogue(question: &serde_json::Value) -> anyhow::Result<Reply> {
     use serde_json::json;
@@ -1271,7 +1683,10 @@ fn series_are_described_sorted_into_categories_and_checked() {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().join("Manga");
     for (series, volumes) in [
-        ("Blue Sea", &["Volume 1", "Volume 2", "Volume 4"][..]),
+        (
+            "Blue Sea",
+            &["Volume 1", "volume2.1", "volume2.2", "Volume 4"][..],
+        ),
         ("Red Hill", &["Volume 1", "Volume 1 (new)"]),
         ("Notes", &["Volume 1"]),
     ] {
@@ -1361,6 +1776,38 @@ fn series_are_described_sorted_into_categories_and_checked() {
     );
     assert!(window.query_by_label_contains("There twice (1)").is_some());
     assert!(window.query_by_label_contains("Missing (1)").is_some());
+
+    // Put away, and back.
+    let first = |window: &mut Harness<'_, App>, name: &str| {
+        let all = window.get_all_by_role_and_label(Role::Button, name);
+        all.into_iter().next().unwrap().click();
+        window.run_steps(4);
+    };
+    let listed =
+        |window: &Harness<'_, App>, name: &str| window.query_by_label_contains(name).is_some();
+    first(&mut window, "Hide");
+    first(&mut window, "Hide");
+    assert!(listed(&window, "Missing (0)") && listed(&window, "There twice (0)"));
+    press(&mut window, "Show hidden (2)");
+    picture(&mut window, "finder-hidden");
+    first(&mut window, "Show again");
+    first(&mut window, "Show again");
+    assert!(listed(&window, "Missing (1)") && listed(&window, "There twice (1)"));
+    assert!(!listed(&window, "hidden ("));
+    // Gone from the page altogether.
+    first(&mut window, "Ignore");
+    assert!(listed(&window, "Missing (0)") && listed(&window, "There twice (1)"));
+    assert!(!listed(&window, "hidden ("));
+    assert!(!here(&window, "Blue Sea"));
+    press(&mut window, "Settings");
+    let tab = window.get_by_role_and_label(Role::Tab, "Library");
+    tab.click();
+    window.run_steps(6);
+    picture(&mut window, "settings-ignored");
+    press(&mut window, "List again");
+    window.key_press(Key::Escape);
+    window.run_steps(6);
+    assert!(listed(&window, "Missing (1)"));
     press(&mut window, "Blue Sea");
 
     // The wrong one is replaced.
@@ -1731,6 +2178,7 @@ fn settings_fit_a_small_window() {
         "Reading",
         "Look",
         "Library",
+        "Profiles",
         "Online",
         "Updates",
         "Shortcuts",
@@ -1742,4 +2190,274 @@ fn settings_fit_a_small_window() {
         window.run_steps(6);
         picture(&mut window, &format!("settings small {section}"));
     }
+}
+
+#[test]
+fn profiles_have_their_own_manga_and_categories() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let other = folder.path().join("Other");
+    std::fs::create_dir_all(other.join("Dorohedoro")).unwrap();
+    book(&other.join("Dorohedoro"), "Volume 1", &[PAGE; 4]);
+    let stored = || {
+        let store = Store::open(&folder.path().join("reader.db")).unwrap();
+        store.settings().unwrap()
+    };
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    let press = |window: &mut Harness<'_, App>, name: &str| {
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(6);
+    };
+    let here = |window: &Harness<'_, App>, name: &str| {
+        window.query_by_role_and_label(Role::Button, name).is_some()
+    };
+    let switch = |window: &mut Harness<'_, App>, from: &str, to: &str| {
+        press(window, &format!("Profile {from}"));
+        window.get_by_role_and_label(Role::RadioButton, to).click();
+        window.run_steps(6);
+    };
+    // Something to go on with, which the other profile must not show.
+    press(&mut window, "Berserk");
+    press(&mut window, "Start reading");
+    until_page(&mut window, 0);
+    window.key_press(Key::Space);
+    until_page(&mut window, 1);
+    window.key_press(Key::Escape);
+    window.run_steps(3);
+    window.key_press(Key::Escape);
+    window.run_steps(3);
+    assert!(here(&window, "Continue Berserk"));
+
+    // A new profile, from the shelves.
+    press(&mut window, "Profile Main");
+    picture(&mut window, "profile menu");
+    press(&mut window, "New or change");
+    picture(&mut window, "profile settings one");
+    let fields: Vec<_> = window.get_all_by_role(Role::TextInput).collect();
+    fields.last().unwrap().focus();
+    drop(fields);
+    window.run_steps(2);
+    let fields: Vec<_> = window.get_all_by_role(Role::TextInput).collect();
+    fields.last().unwrap().type_text("Second");
+    drop(fields);
+    window.run_steps(4);
+    press(&mut window, "Add profile");
+    assert_eq!(stored().profiles.len(), 2);
+    picture(&mut window, "profile settings");
+    press(&mut window, "Close settings");
+
+    // One series is in both.
+    window
+        .get_by_role_and_label(Role::Button, "Akira")
+        .click_secondary();
+    window.run_steps(4);
+    window.get_by_label_contains("Profiles").click();
+    window.run_steps(6);
+    picture(&mut window, "profile series menu");
+    window
+        .get_by_role_and_label(Role::CheckBox, "Second")
+        .click();
+    window.run_steps(4);
+    window.key_press(Key::Escape);
+    window.run_steps(4);
+
+    switch(&mut window, "Main", "Second");
+    assert!(here(&window, "Akira"));
+    for name in ["Berserk", "Chobits", "Continue Berserk"] {
+        assert!(!here(&window, name), "{name} is only in the first one");
+    }
+    // A folder goes into the profile that is open.
+    window.state_mut().add_folder(&other);
+    until_covers(&mut window, "Dorohedoro");
+    picture(&mut window, "profile second");
+    press(&mut window, "New category");
+    let name = |w: &Harness<'_, App>| w.get_all_by_role(Role::TextInput).next().unwrap().rect();
+    let at = name(&window).center();
+    click(&mut window, at.x, at.y);
+    window.run_steps(2);
+    window.event(eframe::egui::Event::Text("Mine".into()));
+    window.run_steps(4);
+    press(&mut window, "Save category");
+    assert!(here(&window, "Mine"));
+
+    switch(&mut window, "Second", "Main");
+    assert!(here(&window, "Berserk") && here(&window, "Akira"));
+    assert!(here(&window, "Continue Berserk"));
+    assert!(!here(&window, "Dorohedoro") && !here(&window, "Mine"));
+
+    // A folder around both takes their place, and the series stay where they were.
+    window.state_mut().add_folder(folder.path());
+    until_covers(&mut window, "Chobits");
+    assert!(here(&window, "Berserk") && !here(&window, "Dorohedoro"));
+
+    // Deleting asks again, and loses no manga.
+    press(&mut window, "Profile Main");
+    press(&mut window, "New or change");
+    press(&mut window, "Delete Second");
+    assert_eq!(stored().profiles.len(), 2);
+    press(&mut window, "Really delete Second");
+    assert_eq!(stored().profiles.len(), 1);
+    press(&mut window, "Close settings");
+    assert!(here(&window, "Dorohedoro"));
+}
+
+#[test]
+fn a_backup_replaces_the_library_and_can_be_undone() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let file = folder.path().join("app.mihon.tachibk");
+    std::fs::write(&file, backup::sample()).unwrap();
+    // One of its two sources is installed.
+    let online = folder.path().join("online");
+    std::fs::create_dir(&online).unwrap();
+    let list = serde_json::json!({"installed": [{
+        "package": "a.b", "name": "Site", "version": "1", "code": 1, "key": "ab", "icon": "",
+        "adult": false, "sources": [{"id": "7", "name": "Site", "lang": "en"}],
+    }]});
+    std::fs::write(online.join("online.json"), list.to_string()).unwrap();
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    let wait = |window: &mut Harness<'_, App>, name: &str| {
+        until(window, name, |w| {
+            w.query_by_role_and_label(Role::Button, name).is_some()
+        });
+        window.run_steps(4);
+    };
+    let press = |window: &mut Harness<'_, App>, name: &str| {
+        wait(window, name);
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(4);
+    };
+    let stored = || Store::open(&folder.path().join("reader.db")).unwrap();
+
+    let ctx = window.ctx.clone();
+    window.state_mut().import_backup(&file, &ctx);
+    wait(&mut window, "Combine with my library");
+    assert!(window.query_by_label("Missing sources").is_some());
+    picture(&mut window, "import");
+    window
+        .get_by_role_and_label(Role::RadioButton, "Replace")
+        .click();
+    window.run_steps(4);
+    press(&mut window, "Replace my library");
+    picture(&mut window, "import sure");
+    assert_eq!(stored().folders().unwrap().len(), 1, "nothing happened yet");
+    press(&mut window, "Yes, replace my library");
+    wait(&mut window, "Done");
+    picture(&mut window, "import done");
+    assert!(stored().folders().unwrap().is_empty());
+    assert!(root.join("Akira/Volume 1/0.png").exists());
+    let names = |settings: Settings| -> Vec<String> {
+        settings.categories.into_iter().map(|c| c.name).collect()
+    };
+    assert_eq!(names(stored().settings().unwrap()), ["Best", "Later"]);
+
+    // What is missing can be seen later too.
+    press(&mut window, "Show in Online sources");
+    assert!(window.query_by_label("Missing sources").is_some());
+    wait(&mut window, "Find");
+    picture(&mut window, "missing sources");
+    press(&mut window, "Library");
+    wait(&mut window, "Blue Sea");
+    picture(&mut window, "imported");
+
+    press_keys(&mut window);
+    window.get_by_role_and_label(Role::Tab, "Library").click();
+    window.run_steps(4);
+    picture(&mut window, "import copies");
+    window
+        .get_by_role_and_label(Role::Button, "Go back")
+        .scroll_to_me();
+    window.run_steps(10);
+    picture(&mut window, "import copies");
+    press(&mut window, "Go back");
+    press(&mut window, "Yes, go back");
+    press(&mut window, "Done");
+    assert_eq!(stored().folders().unwrap().len(), 1);
+    assert!(names(stored().settings().unwrap()).is_empty());
+    press_keys(&mut window);
+    until_covers(&mut window, "Chobits");
+    assert!(
+        window
+            .query_by_role_and_label(Role::Button, "Blue Sea")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_backup_goes_into_the_open_profile() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let file = folder.path().join("app.mihon.tachibk");
+    std::fs::write(&file, backup::sample()).unwrap();
+    let stored = || Store::open(&folder.path().join("reader.db")).unwrap();
+    {
+        let mut store = stored();
+        store.add_folder(&root).unwrap();
+        let mut settings = Settings::default();
+        settings.add_profile("Second");
+        settings.open_profile(2);
+        store.save_settings(&settings).unwrap();
+    }
+    let mut window = window(folder.path(), None, SIZE);
+    window.run_steps(4);
+    let press = |window: &mut Harness<'_, App>, name: &str| {
+        until(window, name, |w| {
+            w.query_by_role_and_label(Role::Button, name).is_some()
+        });
+        window.run_steps(4);
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(4);
+    };
+    for replace in [false, true] {
+        let ctx = window.ctx.clone();
+        window.state_mut().import_backup(&file, &ctx);
+        until(&mut window, "the backup", |w| {
+            w.query_by_role_and_label(Role::Button, "Combine with my library")
+                .is_some()
+        });
+        window.run_steps(4);
+        if replace {
+            window
+                .get_by_role_and_label(Role::RadioButton, "Replace")
+                .click();
+            window.run_steps(4);
+            press(&mut window, "Replace my library");
+            picture(&mut window, "import into profile");
+            press(&mut window, "Yes, replace my library");
+        } else {
+            press(&mut window, "Combine with my library");
+        }
+        press(&mut window, "Done");
+        let store = stored();
+        let (mut settings, all) = (store.settings().unwrap(), store.online().unwrap());
+        assert_eq!(
+            store.folders().unwrap().len(),
+            1,
+            "the other profile has it"
+        );
+        assert_eq!(all.len(), 2);
+        for (series, _) in &all {
+            assert!(settings.has_series(&series.id(), 0));
+        }
+        assert_eq!(settings.categories.len(), 2);
+        settings.open_profile(1);
+        for (series, _) in &all {
+            assert!(!settings.has_series(&series.id(), 0));
+        }
+        assert!(settings.categories.is_empty());
+        assert!(settings.has_folder(1));
+    }
+}
+
+/// Opens or closes the settings.
+fn press_keys(window: &mut Harness<'_, App>) {
+    press(window, Modifiers::COMMAND, Key::Comma);
+    window.run_steps(4);
 }

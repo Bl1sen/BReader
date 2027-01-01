@@ -1,9 +1,12 @@
 //! The card with all settings. It lies over the library or a book, so nothing has to be closed.
 
+mod import;
+
 use super::{
     Picking, Toast, icons, online,
     pad::Button,
     pane,
+    profiles::Profiles,
     shortcuts::Shortcuts,
     theme::{self, Room},
 };
@@ -35,15 +38,17 @@ pub enum Section {
     Reading,
     Look,
     Library,
+    Profiles,
     Online,
     Updates,
     Shortcuts,
 }
 
-const SECTIONS: [(Section, Option<&str>, &str); 6] = [
+const SECTIONS: [(Section, Option<&str>, &str); 7] = [
     (Section::Reading, None, "Reading"),
     (Section::Look, None, "Look"),
     (Section::Library, None, "Library"),
+    (Section::Profiles, None, "Profiles"),
     (Section::Online, None, "Online"),
     (Section::Updates, None, "Updates"),
     (Section::Shortcuts, None, "Shortcuts"),
@@ -53,12 +58,15 @@ pub enum Wish {
     Nothing,
     /// The page with extension stores.
     Stores,
+    /// The page with online sources.
+    Sources,
     /// Something only the app can do.
     Ask(pane::Wish),
 }
 
 /// What the card needs to know.
 pub struct Around<'a> {
+    /// Of all profiles.
     pub library: &'a Library,
     pub settings: &'a mut Settings,
     pub online: &'a mut online::Page,
@@ -76,6 +84,8 @@ pub struct Card {
     open: bool,
     section: Section,
     shortcuts: Shortcuts,
+    pub import: import::Import,
+    profiles: Profiles,
     /// The name of the section shown, where moving with keys or a controller begins.
     first: Option<Id>,
     /// The control the keyboard is on.
@@ -109,6 +119,15 @@ impl Card {
     pub fn close(&mut self) {
         self.open = false;
         self.shortcuts.forget();
+        self.import.forget();
+    }
+
+    /// Shows what can be done with a backup.
+    pub fn read_backup(&mut self, file: &Path, ctx: &egui::Context) {
+        self.open = true;
+        self.section = Section::Library;
+        self.shortcuts.forget();
+        self.import.read(file, ctx);
     }
 
     /// Opens the section, or whichever was open last. Closes the card if that is shown already.
@@ -249,7 +268,13 @@ impl Card {
             match self.section {
                 Section::Reading => reading(ui, around.settings, sliding),
                 Section::Look => look(ui, around.settings, sliding),
-                Section::Library => library(ui, &mut around, &mut wish),
+                Section::Library if self.import.is_open() => {
+                    self.import.show(ui, &around, &mut wish);
+                }
+                Section::Library => library(ui, &mut around, &mut self.import, &mut wish),
+                Section::Profiles => {
+                    self.profiles.show(ui, around.library, around.settings);
+                }
                 Section::Online => sources(ui, &mut around, &mut wish),
                 Section::Updates => updates(ui, &mut around, &mut wish),
                 Section::Shortcuts => {}
@@ -362,7 +387,7 @@ fn look(ui: &mut Ui, settings: &mut Settings, sliding: &mut Sliding) {
     }
 }
 
-fn library(ui: &mut Ui, around: &mut Around<'_>, wish: &mut Wish) {
+fn library(ui: &mut Ui, around: &mut Around<'_>, import: &mut import::Import, wish: &mut Wish) {
     heading(ui, "Manga folders");
     if around.library.folders.is_empty() {
         words(ui, "No folders yet. Add the one that holds your manga.");
@@ -406,6 +431,7 @@ fn library(ui: &mut Ui, around: &mut Around<'_>, wish: &mut Wish) {
         (Sort::LastRead, None, "Last read"),
         (Sort::Title, None, "Title"),
         (Sort::Added, None, "Newest"),
+        (Sort::Stars, None, "Rating"),
     ];
     choose(ui, "Sort by", "", &mut around.settings.sort, &sorts);
     toggle(
@@ -414,11 +440,23 @@ fn library(ui: &mut Ui, around: &mut Around<'_>, wish: &mut Wish) {
         "Sends the titles of your series to AniList, one by one, and keeps the answers on this PC.",
         &mut around.settings.look_up,
     );
+    let ignored = around.settings.ignored.len();
+    if ignored > 0 {
+        let label = format!("Ignored in \"Missing and duplicates\": {ignored}");
+        line(ui, &label, "These are never listed.", 130.0, |ui| {
+            if theme::button(ui, None, "List again", false).clicked() {
+                around.settings.ignored.clear();
+            }
+        });
+    }
+
+    ui.add_space(18.0);
+    import.line(ui, around, wish);
 
     ui.add_space(18.0);
     heading(ui, "Save folder");
     let place = around.saved_in.display().to_string();
-    let note = "Your settings, progress, covers and extensions are kept here.";
+    let note = "Your settings, progress, covers, extensions and downloaded chapters are kept here.";
     line(ui, &place, note, 0.0, |_| {});
     ui.add_space(8.0);
     ui.horizontal(|ui| {
@@ -531,7 +569,7 @@ fn tab(ui: &mut Ui, name: &str, on: bool) -> Response {
     response
 }
 
-fn heading(ui: &mut Ui, text: &str) {
+pub fn heading(ui: &mut Ui, text: &str) {
     ui.label(
         RichText::new(text)
             .font(theme::bold(18.0))
@@ -539,7 +577,7 @@ fn heading(ui: &mut Ui, text: &str) {
     );
 }
 
-fn words(ui: &mut Ui, text: &str) {
+pub fn words(ui: &mut Ui, text: &str) {
     ui.label(
         RichText::new(text)
             .font(theme::text(14.0))
@@ -575,7 +613,7 @@ fn row(ui: &mut Ui, label: &str, note: &str, control: f32, sense: Sense) -> (Rec
     (end, response)
 }
 
-fn line(ui: &mut Ui, label: &str, note: &str, control: f32, add: impl FnOnce(&mut Ui)) {
+pub fn line(ui: &mut Ui, label: &str, note: &str, control: f32, add: impl FnOnce(&mut Ui)) {
     let (end, _) = row(ui, label, note, control, Sense::hover());
     let mut ui = ui.new_child(
         UiBuilder::new()
@@ -596,6 +634,19 @@ fn choose<T: PartialEq + Copy>(
     line(ui, label, note, CONTROL, |ui| {
         theme::choice(ui, label, value, options, Room::All(CONTROL));
     });
+}
+
+/// One of several lines, of which one is chosen.
+fn option(ui: &mut Ui, label: &str, note: &str, on: bool) -> Response {
+    let (end, response) = row(ui, label, note, 44.0, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, label));
+    let painter = ui.painter();
+    painter.circle_stroke(end.center(), 9.0, egui::Stroke::new(1.5, theme::SOFT));
+    if on {
+        painter.circle_filled(end.center(), 5.0, theme::accent(ui.ctx()));
+    }
+    theme::focus(ui, &response, 12);
+    response
 }
 
 /// The whole line can be clicked.

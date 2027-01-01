@@ -21,6 +21,7 @@ pub enum Span {
     #[default]
     Days,
     Months,
+    All,
 }
 
 /// `top` is the room for the bar above.
@@ -48,18 +49,20 @@ pub fn show(ui: &mut Ui, stats: &Stats, library: &Library, span: &mut Span, widt
                 theme::bold(20.0),
                 theme::TEXT,
             );
-            let room = 240.0;
+            let room = (width - 130.0).min(330.0);
             let area = Rect::from_min_max(pos2(row.right() - room, row.top()), row.max);
             let mut choice = ui.new_child(UiBuilder::new().id_salt("span").max_rect(area));
             let spans = [
                 (Span::Days, None, "30 days"),
                 (Span::Months, None, "12 months"),
+                (Span::All, None, "All time"),
             ];
             theme::choice(&mut choice, "span", span, &spans, Room::All(room));
             ui.add_space(10.0);
             let buckets = match span {
                 Span::Days => &stats.days,
                 Span::Months => &stats.months,
+                Span::All => &stats.all,
             };
             chart(ui, buckets);
             ui.add_space(24.0);
@@ -146,7 +149,9 @@ fn chart(ui: &mut Ui, buckets: &[Bucket]) {
     let column = plot.width() / buckets.len().max(1) as f32;
     let bar = (column - 4.0).clamp(2.0, 28.0);
     // As many labels as fit, always with the last one, which is today.
-    let every = (54.0 / column).ceil().max(1.0) as usize;
+    let longest = buckets.iter().map(|b| b.label.len()).max().unwrap_or(0);
+    let room = if longest > 6 { 72.0 } else { 54.0 };
+    let every = (room / column).ceil().max(1.0) as usize;
     for (place, bucket) in buckets.iter().enumerate() {
         let left = plot.left() + place as f32 * column;
         let hit = Rect::from_min_max(pos2(left, plot.top()), pos2(left + column, area.bottom()));
@@ -176,13 +181,13 @@ fn chart(ui: &mut Ui, buckets: &[Bucket]) {
             painter.rect_filled(rect, round, theme::accent(ui.ctx()));
         }
         if (buckets.len() - 1 - place).is_multiple_of(every) {
-            painter.text(
-                pos2(middle, area.bottom() - DAYS / 2.0 + 2.0),
-                Align2::CENTER_CENTER,
-                &bucket.label,
-                theme::text(13.0),
-                theme::FAINT,
-            );
+            let (font, tint) = (theme::text(13.0), theme::FAINT);
+            let words = painter.layout_no_wrap(bucket.label.clone(), font, tint);
+            let size = words.size();
+            // The last one may be wider than its bar, and stays inside the window.
+            let left = (middle - size.x / 2.0).min(area.right() - size.x);
+            let at = pos2(left, area.bottom() - DAYS / 2.0 + 2.0 - size.y / 2.0);
+            painter.galley(at, words, tint);
         }
         let pages = format!(
             "{} {}",

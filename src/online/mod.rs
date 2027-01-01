@@ -13,6 +13,7 @@ mod window;
 use crate::home::write_whole;
 use anyhow::{Context, Result, bail};
 use browser::{Challenge, Session, Visit, host};
+pub use chapter::chapter_title;
 pub use names::{
     chapter_id, choices, cover_id, either, icon_id, is_online, is_picture, series_id, series_of,
 };
@@ -166,7 +167,9 @@ impl Chapter {
     }
 
     pub fn number(&self) -> Option<f64> {
-        self.0["chapterNumber"].as_f64().filter(|n| *n >= 0.0)
+        let own = self.0["chapterNumber"].as_f64().filter(|n| *n >= 0.0);
+        // Most sources leave it to the app to read it from the name.
+        own.or_else(|| crate::shelf::chapter_number(self.0["name"].as_str()?))
     }
 
     pub fn name(&self) -> String {
@@ -211,10 +214,26 @@ impl Series {
         chapter_id(&self.id(), chapter.url())
     }
 
+    /// Puts old chapters back that the source does not have any more, if they are to be `kept`.
+    pub fn keep(&mut self, old: &[Chapter], kept: impl Fn(&str) -> bool) {
+        let mut after = 0;
+        for chapter in old {
+            let same = |c: &Chapter| c.url() == chapter.url();
+            if let Some(at) = self.chapters.iter().position(same) {
+                after = at + 1;
+            } else if kept(&self.chapter_id(chapter)) {
+                self.chapters.insert(after, chapter.clone());
+                after += 1;
+            }
+        }
+    }
+
     /// The chapter to read after this one. Another translation of the same chapter is not.
-    pub fn next(&self, place: usize) -> Option<usize> {
+    /// Only those that are `shown` count.
+    pub fn next(&self, place: usize, shown: impl Fn(&Chapter) -> bool) -> Option<usize> {
         let number = self.chapters.get(place)?.number();
         (place + 1..self.chapters.len())
+            .filter(|&at| shown(&self.chapters[at]))
             .find(|&at| number.is_none() || self.chapters[at].number() != number)
     }
 }
@@ -268,6 +287,17 @@ impl Default for Setting {
 pub trait Answers: Send + Sync {
     fn call(&self, what: &str, with: Value, stop: &dyn Fn() -> bool) -> Result<Value>;
     fn is_running(&self) -> bool;
+
+    /// Like `call`, and says how far a download is, in percent, if that is known.
+    fn follow(
+        &self,
+        what: &str,
+        with: Value,
+        stop: &dyn Fn() -> bool,
+        _told: &dyn Fn(u8),
+    ) -> Result<Value> {
+        self.call(what, with, stop)
+    }
 }
 
 impl Answers for Runner {
@@ -277,6 +307,16 @@ impl Answers for Runner {
 
     fn is_running(&self) -> bool {
         Runner::is_running(self)
+    }
+
+    fn follow(
+        &self,
+        what: &str,
+        with: Value,
+        stop: &dyn Fn() -> bool,
+        told: &dyn Fn(u8),
+    ) -> Result<Value> {
+        Runner::follow(self, what, with, stop, told)
     }
 }
 
@@ -632,6 +672,28 @@ impl Online {
         runner.call(what, with, stop)
     }
 
+    /// Like `ask` for a picture, or `ask_checked` with `checked`. Returns the file it is in.
+    fn load_picture(
+        &self,
+        source: &str,
+        with: Value,
+        checked: bool,
+        stop: &dyn Fn() -> bool,
+        told: &dyn Fn(u8),
+    ) -> Result<Value> {
+        let ask = || {
+            let (runner, _) = self.ready(source)?;
+            let mut with = with.clone();
+            with["source"] = source.into();
+            runner.follow("download", with, stop, told)
+        };
+        if checked {
+            self.checked(&ask, stop)
+        } else {
+            ask()
+        }
+    }
+
     /// Like `ask`, for what the user is waiting for: if the site wants to check its visitor first,
     /// the user can do that in a window, and then the site is asked again.
     fn ask_checked(
@@ -641,10 +703,14 @@ impl Online {
         with: Value,
         stop: &dyn Fn() -> bool,
     ) -> Result<Value> {
+        self.checked(&|| self.ask(source, what, with.clone(), stop), stop)
+    }
+
+    fn checked(&self, ask: &dyn Fn() -> Result<Value>, stop: &dyn Fn() -> bool) -> Result<Value> {
         let mut checked = HashSet::new();
         loop {
             let began = Instant::now();
-            let error = match self.ask(source, what, with.clone(), stop) {
+            let error = match ask() {
                 Ok(answer) => return Ok(answer),
                 Err(error) => error,
             };
@@ -739,11 +805,25 @@ impl Online {
             List::Latest => ("latest", json!({"page": page})),
             List::Search(query) => ("search", json!({"page": page, "query": query})),
         };
-        let mut answer = self.ask_checked(source, what, with, &|| false)?;
-        let manga: Vec<Manga> = serde_json::from_value(answer["mangas"].take())?;
-        Ok(Found {
-            manga: manga.into_iter().filter(|m| !m.url().is_empty()).collect(),
-            more: answer["hasNextPage"].as_bool().unwrap_or(false),
+        found(self.ask_checked(source, what, with, &|| false)?)
+    }
+
+    /// The first page of a search among many. Unless it is `checked`, a site that wants a check is
+    /// an error with its `Challenge`, as a window for each of them would be too much.
+    pub fn search(
+        &self,
+        source: &str,
+        query: &str,
+        checked: bool,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Found> {
+        if stop() {
+            bail!("Cancelled");
+        }
+        let with = json!({"page": 1, "query": query});
+        found(match checked {
+            true => self.ask_checked(source, "search", with, stop)?,
+            false => self.ask(source, "search", with, stop)?,
         })
     }
 
@@ -811,6 +891,14 @@ pub fn show_browser(visit: Visit) {
             "Site checks only work on Windows".into()
         ))
     );
+}
+
+fn found(mut answer: Value) -> Result<Found> {
+    let manga: Vec<Manga> = serde_json::from_value(answer["mangas"].take())?;
+    Ok(Found {
+        manga: manga.into_iter().filter(|m| !m.url().is_empty()).collect(),
+        more: answer["hasNextPage"].as_bool().unwrap_or(false),
+    })
 }
 
 /// Reads a file that the runner has loaded, and deletes it.

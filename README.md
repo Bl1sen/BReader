@@ -16,21 +16,26 @@ It opens folders of pictures, CBZ, CBR, 7z, PDF and EPUB, and never changes your
 - **Chapter after chapter:** the next chapter is loaded before you reach it, from your files and from online sources, and follows like one more page. Webtoons go on in the same strip, and you can go back the same way. "Continue to the next chapter" in the settings or the display options turns it off.
 
 - **Tabs and windows:** right-click a book to open it in a new tab or window, or click it with the middle mouse button. **M** moves a window to your other screen.
-- **Reading stats:** your time and pages by day and month, and what you read most. They stay on your PC.
-- **Online sources:** add the link of an extension store, the same kind that Mihon uses, and install sources from it. Search them, read chapters, and add series to your library. The app comes without any store or source.
+- **Reading stats:** your time and pages by day, by month and of all time, and what you read most. They stay on your PC.
+- **Online sources:** add the link of an extension store, the same kind that Mihon uses, and install sources from it. Search one of them or all at once, read chapters, and add series to your library. Pinned sources come first and can be searched on their own. The app comes without any store or source.
+- **Downloads:** save chapters of online sources as CBZ files in your folder, as `Source/Series/Chapter1.cbz`. They open from there, without the internet, and share one place with the chapter online. If two groups translated the same chapter, the names say who: `Chapter1 [Group].cbz`. Downloads go on after a restart.
+- **Translators:** choose whose translations are shown and read on with, for online series and for your own files. For files it comes from ComicInfo.xml or from names such as `[Group] Title 1.cbz`.
 - **Details of each series:** authors, genres, a description and more, read from your files (ComicInfo.xml and EPUB) and looked up at [AniList](https://anilist.co). Only the titles of your series are sent, one every few seconds. "Look up details" in the settings turns it off. AniList's cover stands in where the first page is not one. Series from online sources use its cover too, and you can change back to the source's on their page.
 - **Search and categories:** `genre:comedy -is:finished year:1990-2005 author:"Some Name"`, with small typing mistakes forgiven. Any search can be saved as a category that fills itself, and a right-click puts a series into one by hand.
-- **Missing and duplicates:** gaps in your volumes and chapters, and books that are there twice. It never deletes anything.
+- **Profiles**, each with its own manga and categories. Choose one at the top of the shelves. A right-click puts a series into one or several, and the settings do the same for whole folders. Your place in each book and your stats are shared.
+- **Your rating:** up to 5 stars for a series, in halves. 0 stars is a rating too, and not the same as no rating. Sort by it, or search with `stars:>3.5` and `is:unrated`.
+- **Missing and duplicates:** gaps in your volumes and chapters, and books that are there twice. A chapter split into parts, such as 3.1 and 3.2, counts as chapter 3. "Hide" puts an entry away at the end of the page, and "Ignore" removes it from the list for good. Your files are never deleted.
 - **Updates itself:** new versions are downloaded in the background and used from the next start. "Updates" in the settings turns this off.
+- **Backups from Mihon:** "Import a backup" under "Library" in the settings, or drop the `.tachibk` file on the window. It brings in series, chapters, categories and how far you read. Combine it with your library, or replace your library with it. The library is saved first, and "Go back" brings it back. Sources whose extensions are missing are listed under "Online sources".
 - **Your own buttons** for keyboard, mouse and Xbox controller. The library works with a controller too.
 
-The gear at the top right, or **Ctrl+,**, opens all settings: reading, look, library folders, online sources and shortcuts. **K** goes straight to the shortcuts.
+The gear at the top right, or **Ctrl+,**, opens all settings: reading, look, library folders, profiles, online sources and shortcuts. **K** goes straight to the shortcuts.
 
 AVIF and JPEG XL pages cannot be shown yet. The reader says so on the page.
 
 Some sites check your browser first (Cloudflare). Then a small window opens, you complete the check there yourself, and the app goes on with that session. "Open its site" on the page of a source opens the same window, for example to sign in. It uses the WebView2 that comes with Windows. The sessions are kept in your folder, and "Forget site sessions" in the settings clears them. Some sites turn the app away even after their check.
 
-Online sources have some limits so far: extensions that run a hidden web view do not work, and there are no search filters or downloads for later.
+Online sources have some limits so far: extensions that run a hidden web view do not work, and there are no search filters.
 
 Keep the `runner` folder next to `manga-reader.exe`. It runs the extensions. Extensions are programs made by other people, so only add stores you trust.
 
@@ -56,9 +61,11 @@ At the first start, the app asks for one folder and keeps everything there. "Cha
 
 | In your folder | Holds |
 |---|---|
-| `manga-reader.db` | Settings, library, progress and reading time |
+| `manga-reader.db` | Settings, library, progress, ratings and reading time |
 | `covers.db` | Covers. It can be deleted; they are then made again |
 | `online` | Installed extensions and their settings |
+| `library-copies` | The library as it was before each import |
+| A folder for each source | Downloaded chapters |
 
 Two things are elsewhere. `%LOCALAPPDATA%\Manga Reader\folder.json` only says where your folder is, so that a new version of the app finds it too. Pages of an open CBR, 7z or online chapter are in Windows' temporary folder until you close it.
 
@@ -75,14 +82,17 @@ Older versions kept everything in `%LOCALAPPDATA%\Manga Reader`. It moves when y
 | `src/loader.rs` | Background threads that prepare what is on screen |
 | `src/shelf.rs` | Working out series and volumes from folders and names |
 | `src/online` | Online sources. `runner.rs` talks to the program that runs extensions, `browser.rs` and `window.rs` are the window for site checks |
+| `src/downloads.rs` | Downloading chapters in the background, and the names of their files |
 | `src/library.rs` | The library, and the thread that keeps it up to date |
 | `src/about.rs`, `src/online/catalogue.rs`, `src/scout.rs` | Details of a series: what they are, asking AniList, and doing so in the background |
+| `src/profiles.rs` | Which series, folders and categories are in which profile |
 | `src/search.rs` | The language of searches and categories |
 | `src/finder.rs` | Missing volumes and duplicates |
 | `src/covers.rs` | Making and keeping covers |
+| `src/mihon.rs`, `src/mine.rs`, `src/store/import.rs` | Reading backups of Mihon, what belongs to the open profile, and importing and going back |
 | `src/home.rs` | The folder everything is saved in, and moving it |
 | `src/store.rs` | Settings, progress and what is in the library |
 | `src/update.rs` | Getting new versions, and putting them in place at the next start |
-| `src/ui` | The windows. `pane.rs` is one window with its tabs, `settings.rs` the settings page, `controls.rs` the shortcuts, and `pad.rs` the controller |
+| `src/ui` | The windows. `pane.rs` is one window with its tabs, `everywhere.rs` the search in many sources, `settings.rs` the settings page, `controls.rs` the shortcuts, and `pad.rs` the controller |
 
 RAR files are read with [UnRAR](https://www.rarlab.com/rar_add.htm), whose licence does not allow using its code to make a RAR-compatible archiver.

@@ -15,12 +15,9 @@ use crate::{
 use eframe::egui::{Rect, Ui, vec2};
 use std::path::{Path, PathBuf};
 
-/// How many are not hidden.
+/// How many are neither hidden nor ignored.
 pub fn count(library: &Library, settings: &Settings) -> usize {
-    let found = &library.findings;
-    let gaps = found.gaps.iter().map(|g| &g.key);
-    let keys = gaps.chain(found.copies.iter().map(|c| &c.key));
-    keys.filter(|key| !settings.hidden.contains(*key)).count()
+    library.findings.only(settings, false).count()
 }
 
 fn missing(gap: &Gap) -> String {
@@ -60,16 +57,13 @@ pub fn show(
     area: (f32, f32),
     wish: &mut Wish,
 ) -> Option<usize> {
-    let found = &library.findings;
-    let seen = |key: &String| !settings.hidden.contains(key);
-    let gaps: Vec<&Gap> = found.gaps.iter().filter(|g| seen(&g.key)).collect();
-    let copies: Vec<&Copies> = found.copies.iter().filter(|c| seen(&c.key)).collect();
-    let hidden = found.gaps.len() + found.copies.len() - gaps.len() - copies.len();
+    let found = library.findings.only(settings, false);
+    let hidden = library.findings.only(settings, true);
     let mut open = None;
     page(ui, "finder", area, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
-        title(ui, &format!("Missing ({})", gaps.len()));
-        if gaps.is_empty() {
+        title(ui, &format!("Missing ({})", found.gaps.len()));
+        if found.gaps.is_empty() {
             words(ui, "No volume or chapter seems to be missing.");
         } else {
             faint(
@@ -78,24 +72,18 @@ pub fn show(
                  series has.",
             );
         }
-        for gap in gaps {
-            let series = &library.series[gap.series[0]];
-            let line = row(
-                ui,
-                &series.title,
-                &missing(gap),
-                &series.cover(),
-                pictures,
-                true,
-            );
-            hide(ui, line.rect, &gap.key, settings);
-            if line.clicked() {
-                open = Some(gap.series[0]);
+        for gap in &found.gaps {
+            let (line, choice) = gap_row(ui, library, gap, pictures, false);
+            match choice {
+                Some(Choice::Hide) => gap.hide(&mut settings.hidden),
+                Some(Choice::Ignore) => _ = settings.ignored.insert(gap.key.clone()),
+                _ if line => open = Some(gap.series[0]),
+                _ => {}
             }
         }
         ui.add_space(20.0);
-        title(ui, &format!("There twice ({})", copies.len()));
-        if copies.is_empty() {
+        title(ui, &format!("There twice ({})", found.copies.len()));
+        if found.copies.is_empty() {
             words(ui, "No book seems to be there twice.");
         } else {
             faint(
@@ -103,68 +91,157 @@ pub fn show(
                 "Nothing is deleted here. \"Show file\" opens its folder, where you can decide.",
             );
         }
-        for copies in copies {
-            let (s, v) = copies.books[0];
-            let first = &library.series[s];
-            let label = &first.volumes[v].label;
-            let name = if *label == first.title {
-                label.clone()
-            } else {
-                format!("{}, {label}", first.title)
-            };
-            let why = if copies.same {
-                "Exactly the same size, so most likely the same book"
-            } else {
-                "Named alike. They may be different editions"
-            };
-            let line = row(ui, &name, why, &first.cover(), pictures, false);
-            hide(ui, line.rect, &copies.key, settings);
-            for &(s, v) in &copies.books {
-                let volume = &library.series[s].volumes[v];
-                let mut about = Vec::new();
-                about.extend(volume.pages.map(|n| format!("{n} pages")));
-                about.extend(volume.size.map(size));
-                ui.horizontal(|ui| {
-                    ui.add_space(24.0);
-                    if theme::chip(ui, "Show file", false).clicked() {
-                        let path = PathBuf::from(&volume.id);
-                        *wish = Wish::ask(pane::Wish::Reveal(path));
-                    }
-                    if theme::chip(ui, "Read", false).clicked() {
-                        *wish = Wish::open(&volume.id, place_for(ui));
-                    }
-                    let text = format!("{}   {}", volume.id, about.join(", "));
-                    let font = theme::text(14.0);
-                    let room = ui.available_width();
-                    let text = theme::one_line(ui, &text, font, theme::SOFT, room);
-                    ui.label(text).on_hover_text(&volume.id);
-                });
+        for copies in &found.copies {
+            let key = copies.key.clone();
+            match copies_rows(ui, library, copies, pictures, false, wish) {
+                Some(Choice::Hide) => _ = settings.hidden.insert(key),
+                Some(Choice::Ignore) => _ = settings.ignored.insert(key),
+                _ => {}
             }
-            ui.add_space(8.0);
         }
-        if hidden > 0 {
-            ui.add_space(14.0);
-            let label = format!("Show {hidden} hidden");
-            if theme::button(ui, None, &label, false).clicked() {
-                settings.hidden.clear();
+        if hidden.count() == 0 {
+            return;
+        }
+        ui.add_space(20.0);
+        let id = ui.scope_id().with("hidden");
+        let mut shown = ui.data(|d| d.get_temp(id).unwrap_or(false));
+        let verb = if shown { "Close" } else { "Show" };
+        let label = format!("{verb} hidden ({})", hidden.count());
+        if theme::button(ui, None, &label, false).clicked() {
+            shown = !shown;
+            ui.data_mut(|d| d.insert_temp(id, shown));
+        }
+        if !shown {
+            return;
+        }
+        for gap in &hidden.gaps {
+            let (line, choice) = gap_row(ui, library, gap, pictures, true);
+            match choice {
+                Some(Choice::ShowAgain) => gap.show_again(&mut settings.hidden),
+                Some(Choice::Ignore) => _ = settings.ignored.insert(gap.key.clone()),
+                _ if line => open = Some(gap.series[0]),
+                _ => {}
+            }
+        }
+        for copies in &hidden.copies {
+            let key = copies.key.clone();
+            match copies_rows(ui, library, copies, pictures, true, wish) {
+                Some(Choice::ShowAgain) => _ = settings.hidden.remove(&key),
+                Some(Choice::Ignore) => _ = settings.ignored.insert(key),
+                _ => {}
             }
         }
     });
     open
 }
 
-fn hide(ui: &mut Ui, line: Rect, key: &str, settings: &mut Settings) {
+#[derive(Clone, Copy)]
+enum Choice {
+    Hide,
+    ShowAgain,
+    Ignore,
+}
+
+/// Whether the series was clicked, and which button was.
+fn gap_row(
+    ui: &mut Ui,
+    library: &Library,
+    gap: &Gap,
+    pictures: &mut Pictures,
+    hidden: bool,
+) -> (bool, Option<Choice>) {
+    let series = &library.series[gap.series[0]];
+    let (name, cover) = (&series.title, series.cover());
+    let line = row(ui, name, &missing(gap), &cover, pictures, true);
+    (line.clicked(), decide(ui, line.rect, hidden))
+}
+
+/// Returns which button was clicked.
+fn copies_rows(
+    ui: &mut Ui,
+    library: &Library,
+    copies: &Copies,
+    pictures: &mut Pictures,
+    hidden: bool,
+    wish: &mut Wish,
+) -> Option<Choice> {
+    let (s, v) = copies.books[0];
+    let first = &library.series[s];
+    let label = &first.volumes[v].label;
+    let name = if *label == first.title {
+        label.clone()
+    } else {
+        format!("{}, {label}", first.title)
+    };
+    let why = if copies.same {
+        "Exactly the same size, so most likely the same book"
+    } else {
+        "Named alike. They may be different editions"
+    };
+    let line = row(ui, &name, why, &first.cover(), pictures, false);
+    let choice = decide(ui, line.rect, hidden);
+    for &(s, v) in &copies.books {
+        let volume = &library.series[s].volumes[v];
+        let mut about = Vec::new();
+        about.extend(volume.pages.map(|n| format!("{n} pages")));
+        about.extend(volume.size.map(size));
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            if theme::chip(ui, "Show file", false).clicked() {
+                let path = PathBuf::from(&volume.id);
+                *wish = Wish::ask(pane::Wish::Reveal(path));
+            }
+            if theme::chip(ui, "Read", false).clicked() {
+                *wish = Wish::open(&volume.id, place_for(ui));
+            }
+            let text = format!("{}   {}", volume.id, about.join(", "));
+            let font = theme::text(14.0);
+            let room = ui.available_width();
+            let text = theme::one_line(ui, &text, font, theme::SOFT, room);
+            ui.label(text).on_hover_text(&volume.id);
+        });
+    }
+    ui.add_space(8.0);
+    choice
+}
+
+/// The buttons at the end of a row. Returns which one was clicked.
+fn decide(ui: &mut Ui, line: Rect, hidden: bool) -> Option<Choice> {
     if !ui.is_rect_visible(line) {
-        return;
+        return None;
     }
-    let end = Rect::from_min_max(line.right_top() - vec2(120.0, 0.0), line.max);
-    let hide = theme::chip(&mut side(ui, end), "Hide", false);
-    if hide
-        .on_hover_text("This is fine, so do not show it again")
-        .clicked()
-    {
-        settings.hidden.insert(key.to_owned());
+    let end = Rect::from_min_max(line.right_top() - vec2(220.0, 0.0), line.max);
+    let ui = &mut side(ui, end);
+    ui.spacing_mut().item_spacing.x = 8.0;
+    let (choice, label, hint) = if hidden {
+        (
+            Choice::ShowAgain,
+            "Show again",
+            "Puts this back on the list",
+        )
+    } else {
+        (
+            Choice::Hide,
+            "Hide",
+            "Puts this away. You find it at the end of the page",
+        )
+    };
+    let mut chosen = None;
+    // From right to left.
+    for (choice, label, hint) in [
+        (
+            Choice::Ignore,
+            "Ignore",
+            "Removes this from the list for good. Your files stay as they are",
+        ),
+        (choice, label, hint),
+    ] {
+        let button = theme::chip(ui, label, false).on_hover_text(hint);
+        if button.clicked() {
+            chosen = Some(choice);
+        }
     }
+    chosen
 }
 
 /// Opens the folder of a file, with the file marked.

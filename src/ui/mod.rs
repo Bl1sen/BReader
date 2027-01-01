@@ -1,21 +1,26 @@
 //! The windows, and what they share: the library, the settings and the controller.
 
 mod categories;
+mod chapters;
 mod controls;
 mod details;
+mod everywhere;
 mod finder;
 mod graphics;
 mod home;
 mod icons;
+mod import;
 mod library;
 mod online;
 mod pad;
 mod pane;
 mod pictures;
+mod profiles;
 mod reader;
 mod screens;
 mod settings;
 mod shortcuts;
+mod stars;
 mod start;
 mod stats;
 mod theme;
@@ -23,9 +28,10 @@ mod theme;
 use crate::{
     book::{self, Book},
     covers::Covers,
+    downloads::{self, Downloader},
     home::{COVERS, ONLINE},
     library::{Ask, Librarian, Library},
-    online::{Online, Series, browser::Challenge, series_of},
+    online::{Online, Series, browser::Challenge, chapter_title, series_of},
     scout::{self, Job, Scout},
     store::{Settings, Store},
     update::{self, Updater},
@@ -43,7 +49,7 @@ use pad::Pad;
 use pane::{Pads, Pane, Place, Shown, Wish};
 use reader::{Next, Reader};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -117,6 +123,8 @@ enum Picking {
     Folder,
     /// A folder for the library.
     Library,
+    /// A backup of Mihon.
+    Backup,
 }
 
 /// What looking for new chapters found.
@@ -147,18 +155,24 @@ pub struct App {
     /// What the scout was asked last.
     jobs: Vec<Job>,
     library: Library,
+    database: PathBuf,
+    /// What the open profile has of it, unless there is only one profile.
+    shown: Option<Library>,
     covers: PathBuf,
     online: Arc<Online>,
     /// Online series that a chapter was opened from, by id.
     reading: HashMap<String, Arc<Series>>,
     /// Looks for new chapters.
     updates: Option<Receiver<Updates>>,
+    /// Brings a backup in, or an older copy of the library back.
+    importing: Option<import::Importing>,
     /// How many checks of sites there had been when covers were last tried again.
     checks: usize,
     /// Covers made and to make.
     busy: Option<(usize, usize)>,
     pad: Pad,
     updater: Updater,
+    downloader: Downloader,
 }
 
 impl App {
@@ -208,16 +222,28 @@ impl App {
         let scout = Scout::new(database.to_owned(), online.clone(), move || {
             let _ = asks.send(Ask::Refresh);
         });
+        let (asks, wake) = (librarian.asks(), ctx.clone());
+        let downloader = Downloader::new(
+            database.to_owned(),
+            online.clone(),
+            move || {
+                let _ = asks.send(Ask::Refresh);
+            },
+            move || wake.request_repaint(),
+        );
         let mut main = Pane::new(
             ViewportId::ROOT,
             graphics::window(),
             library::Page::new(covers.clone(), online.clone(), ctx),
         );
         main.toast = toast;
+        // Known at once, or the start page would flash up before the library.
+        let library = Library::load(&store).unwrap_or_default();
+        let shown = library.in_profile(&settings);
         let mut app = Self {
             leaving: false,
-            // Known at once, or the start page would flash up before the library.
-            library: Library::load(&store).unwrap_or_default(),
+            library,
+            shown,
             librarian,
             scout,
             jobs: Vec::new(),
@@ -230,13 +256,16 @@ impl App {
             windows: 1,
             opening: Vec::new(),
             picking: None,
+            database: database.to_owned(),
             covers,
             online,
             reading: HashMap::new(),
             updates: None,
+            importing: None,
             checks: 0,
             pad: Pad::new(ctx),
             updater: Updater::of_this_build(),
+            downloader,
         };
         if let Some(path) = first {
             app.open(path, Place::Here, ViewportId::ROOT, ctx);
@@ -283,13 +312,20 @@ impl App {
     /// For tests, which cannot use the folder window.
     pub fn add_folder(&mut self, path: &Path) {
         let path = book::whole_path(path);
+        let before: Vec<i64> = self.library.folders.iter().map(|f| f.number).collect();
         match self.store.add_folder(&path) {
             Ok(()) => {
+                self.sort_folders(&before);
                 self.librarian.ask(Ask::Scan);
                 self.reload();
             }
             Err(error) => self.say(ViewportId::ROOT, format!("{error:#}.")),
         }
+    }
+
+    /// For tests, which cannot use the file window.
+    pub fn import_backup(&mut self, file: &Path, ctx: &Context) {
+        self.read_backup(file, ViewportId::ROOT, ctx);
     }
 
     /// Shows a message in this window, or in the main one if it is closed by now.
@@ -298,10 +334,50 @@ impl App {
         self.panes[at.unwrap_or(0)].toast.say(text);
     }
 
+    /// The library as the open profile has it.
+    fn shown(&self) -> &Library {
+        self.shown.as_ref().unwrap_or(&self.library)
+    }
+
+    fn show_profile(&mut self) {
+        self.shown = self.library.in_profile(&self.settings);
+        for library in std::iter::once(&mut self.library).chain(&mut self.shown) {
+            crate::finder::mark(library, &self.settings);
+        }
+    }
+
+    /// Puts a new folder into the open profile. `before` are the folders there were.
+    fn sort_folders(&mut self, before: &[i64]) {
+        let Ok(now) = self.store.folders() else {
+            return;
+        };
+        let now: Vec<i64> = now.into_iter().map(|(number, _)| number).collect();
+        // The new one may lie around old ones. Their series stay in their profiles.
+        for gone in before.iter().filter(|n| !now.contains(n)) {
+            if self.settings.has_profiles() {
+                let homes = self.settings.homes_of_folder(*gone);
+                for one in self.library.series.iter().filter(|s| s.folder == *gone) {
+                    let known = self.settings.homes.series.entry(one.key.clone());
+                    known.or_insert_with(|| homes.clone());
+                }
+            }
+            self.settings.homes.folders.remove(gone);
+        }
+        if self.settings.has_profiles() {
+            for new in now.into_iter().filter(|n| !before.contains(n)) {
+                let homes = [self.settings.profile].into();
+                self.settings.homes.folders.insert(new, homes);
+            }
+        }
+    }
+
     /// Shows a change at once, without waiting for the librarian.
     fn reload(&mut self) {
         match Library::load(&self.store) {
-            Ok(library) => self.library = library,
+            Ok(library) => {
+                self.library = library;
+                self.show_profile();
+            }
             Err(error) => self.say(
                 ViewportId::ROOT,
                 format!("Your library could not be read: {error:#}"),
@@ -325,9 +401,17 @@ impl App {
             found.or_else(|| self.reading.get(series).cloned())
         });
         let online = self.online.clone();
+        let file = self.library.downloads.get(&id).cloned();
+        let chosen = series.as_ref().and_then(|series| {
+            let key = series.as_ref()?.id();
+            self.settings.translators.get(&key).cloned()
+        });
+        let chosen = chosen.unwrap_or_default();
         std::thread::spawn(move || {
             let opened = match series {
-                Some(series) => crate::no_panic(|| open_online(&online, series.as_deref(), &id)),
+                Some(series) => crate::no_panic(|| {
+                    open_online(&online, series.as_deref(), &id, file.as_deref(), &chosen)
+                }),
                 None => book::open(&path).map(|book| Opened {
                     next: book
                         .path
@@ -373,6 +457,10 @@ impl App {
                     )
                     .add_filter("All files", &["*"])
                     .pick_file(),
+                Picking::Backup => window
+                    .add_filter("Backups from Mihon", &["tachibk", "gz"])
+                    .add_filter("All files", &["*"])
+                    .pick_file(),
             };
             let _ = send.send(chosen);
             ctx.request_repaint();
@@ -390,6 +478,7 @@ impl App {
                 self.picking = None;
                 match chosen {
                     Some(path) if what == Picking::Library => self.add_folder(&path),
+                    Some(path) if what == Picking::Backup => self.read_backup(&path, window, ctx),
                     Some(path) => self.open(path, Place::Here, window, ctx),
                     None => {}
                 }
@@ -405,6 +494,7 @@ impl App {
             Some(Err(TryRecvError::Disconnected)) => self.updates = None,
             _ => {}
         }
+        self.collect_import(Some(ctx));
         let checks = self.online.checks();
         let again = checks != std::mem::replace(&mut self.checks, checks);
         let waiting = self.online.checking().map(|site| {
@@ -420,6 +510,7 @@ impl App {
         match self.librarian.news() {
             Some(Ok(news)) => {
                 self.library = news.library;
+                self.show_profile();
                 self.busy = news.busy;
                 self.send_scout();
                 for pane in &mut self.panes {
@@ -484,7 +575,7 @@ impl App {
         let mut new = 0;
         for series in &updates.found {
             // It may have been taken out of the library meanwhile.
-            if !self.library.series.iter().any(|s| s.key == series.id()) {
+            if !self.library.from_online().any(|s| s.id() == series.id()) {
                 continue;
             }
             match self.store.save_online(series) {
@@ -513,13 +604,15 @@ impl App {
         self.reload();
     }
 
-    /// Asks the sources of all online series for new chapters, one after another.
-    fn update_online(&mut self, ctx: &Context) {
+    /// Asks the sources of these online series for new chapters, one after another. Those whose
+    /// source is not installed have nobody to ask.
+    fn update_online(&mut self, which: impl Fn(&Series) -> bool, ctx: &Context) {
+        let sources = self.online.state();
         let all: Vec<_> = self
             .library
-            .series
-            .iter()
-            .filter_map(|s| s.online.clone())
+            .from_online()
+            .filter(|s| which(s) && sources.source(&s.source).is_some())
+            .cloned()
             .collect();
         if all.is_empty() || self.updates.is_some() {
             return;
@@ -570,7 +663,8 @@ impl App {
             }
             // The library knows the order across folders too.
             if series.online.is_none() {
-                let next = series.volumes.get(at + 1);
+                let next = series.shown().into_iter().find(|&place| place > at);
+                let next = next.map(|place| &series.volumes[place]);
                 opened.next = next.map(|v| Next::file(PathBuf::from(&v.id)));
             }
         }
@@ -673,6 +767,13 @@ impl App {
             );
         }
         let changed = self.settings.look_up != self.saved_settings.look_up;
+        let (new, old) = (&self.settings, &self.saved_settings);
+        let moved = new.profile != old.profile
+            || new.homes != old.homes
+            || new.profiles.len() != old.profiles.len();
+        if moved || new.hidden != old.hidden || new.ignored != old.ignored {
+            self.show_profile();
+        }
         self.saved_settings = self.settings.clone();
         if changed {
             self.send_scout();
@@ -703,16 +804,21 @@ impl App {
             Wish::Pick(what) => self.pick(what, window, ctx),
             Wish::RemoveFolder(number) => {
                 match self.store.remove_folder(number) {
-                    Ok(()) => self.say(
-                        window,
-                        "Removed from the library. Your files and progress are kept.",
-                    ),
+                    Ok(()) => {
+                        self.settings.homes.folders.remove(&number);
+                        self.say(
+                            window,
+                            "Removed from the library. Your files and progress are kept.",
+                        );
+                    }
                     Err(error) => {
                         self.say(window, format!("It could not be removed: {error:#}"));
                     }
                 }
                 self.reload();
             }
+            Wish::Import(backup, way) => self.import(backup, way, window, ctx),
+            Wish::Restore(copy) => self.restore(copy, window, ctx),
             Wish::MoveHome => self.leaving = true,
             Wish::Update => {
                 let wake = ctx.clone();
@@ -725,17 +831,23 @@ impl App {
             Wish::Scan => {
                 self.say(window, "Looking for new books.");
                 self.librarian.ask(Ask::Scan);
-                self.update_online(ctx);
+                self.update_online(|_| true, ctx);
             }
             Wish::Follow(series) => {
-                let known = self.library.series.iter().any(|s| s.key == series.id());
-                match self.store.save_online(&series) {
-                    Ok(_) if known => {}
-                    Ok(_) => self.say(window, "Added to your library."),
+                match self.keep_series(&series) {
+                    Ok(true) => {}
+                    Ok(false) => self.say(window, "Added to your library."),
                     Err(error) => {
                         self.say(window, format!("It could not be added: {error:#}"));
                     }
                 }
+                self.reload();
+            }
+            Wish::Unfollow(id) if self.settings.take_series(&id, crate::library::ONLINE) => {
+                self.say(
+                    window,
+                    "Removed from this profile. Another one still has it.",
+                );
                 self.reload();
             }
             Wish::Unfollow(id) => {
@@ -745,6 +857,28 @@ impl App {
                         self.say(window, format!("It could not be removed: {error:#}"));
                     }
                 }
+                self.reload();
+            }
+            Wish::Download(series, chapters) => self.download(&series, &chapters, window),
+            Wish::DropDownloads(chapters) => {
+                self.downloader.cancel(&chapters);
+                for chapter in &chapters {
+                    let file = self.library.downloads.get(chapter);
+                    let gone = file.map_or(Ok(()), |file| downloads::delete(file));
+                    if let Err(error) = gone.and_then(|()| self.store.forget_download(chapter)) {
+                        self.say(window, format!("{error:#}."));
+                    }
+                }
+                self.reload();
+            }
+            Wish::Translators(series, chosen) => {
+                if chosen.is_empty() {
+                    self.settings.translators.remove(&series);
+                } else {
+                    self.settings.translators.insert(series, chosen);
+                }
+                // The library reads them from there.
+                self.save_settings();
                 self.reload();
             }
             Wish::Read(series, path, place) => {
@@ -759,6 +893,22 @@ impl App {
                 };
                 if let Err(error) = self.store.save_looked(&series, &looked) {
                     self.say(window, format!("That could not be saved: {error:#}"));
+                }
+                self.reload();
+            }
+            Wish::Rate(series, stars) => {
+                match self.store.rate(&series, stars) {
+                    Ok(()) => {
+                        // Shown at once. A large library takes a moment to be read again.
+                        for one in &mut self.library.series {
+                            if one.key == series {
+                                one.stars = stars;
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        self.say(window, format!("That could not be saved: {error:#}"));
+                    }
                 }
                 self.reload();
             }
@@ -790,11 +940,45 @@ impl App {
         ctx.request_repaint();
     }
 
+    /// Stores an online series in the library, and in the open profile. Returns whether it was there.
+    fn keep_series(&mut self, series: &Series) -> Result<bool> {
+        let id = series.id();
+        let is_in = |library: &Library| library.series.iter().any(|s| s.key == id);
+        let (here, known) = (is_in(self.shown()), is_in(&self.library));
+        self.store.save_online(series)?;
+        if !here && known {
+            self.settings.share_series(&id, crate::library::ONLINE);
+        } else if !here {
+            self.settings.put_series(&id);
+        }
+        Ok(here)
+    }
+
+    fn download(&mut self, series: &Series, chapters: &[String], window: ViewportId) {
+        let id = series.id();
+        let kept = self.keep_series(series);
+        let wanted = kept.and_then(|known| self.store.want(&id, chapters).map(|()| known));
+        let known = match wanted {
+            Ok(known) => known,
+            Err(error) => {
+                self.say(window, format!("It could not be downloaded: {error:#}"));
+                return;
+            }
+        };
+        self.downloader.add(&id, chapters);
+        if !known {
+            self.say(window, "Added to your library, and downloading.");
+        }
+        self.reload();
+    }
+
     fn show_pane(&mut self, at: usize, ui: &mut Ui, pads: &Pads) -> Vec<Wish> {
         let window = self.panes[at].id;
+        self.panes[at].page.online.loading = self.downloader.states();
         let shown =
             Shown {
-                library: &self.library,
+                library: self.shown.as_ref().unwrap_or(&self.library),
+                whole: &self.library,
                 settings: &mut self.settings,
                 recent: &self.recent,
                 busy: self.busy,
@@ -807,17 +991,36 @@ impl App {
     }
 }
 
-/// `series` is the one of the chapter, if it is known.
-fn open_online(online: &Arc<Online>, series: Option<&Series>, id: &str) -> Result<Opened> {
+/// `series` is the one of the chapter, if it is known. `file` is the chapter if it was downloaded,
+/// and `chosen` are the translators to read on with, or all if it is empty.
+fn open_online(
+    online: &Arc<Online>,
+    series: Option<&Series>,
+    id: &str,
+    file: Option<&Path>,
+    chosen: &BTreeSet<String>,
+) -> Result<Opened> {
     let series = series.context("Open this chapter from the page of its series")?;
     let all = &series.chapters;
     let place = all.iter().position(|c| series.chapter_id(c) == id);
     let place = place.context("This chapter is not there any more")?;
-    let next = series.next(place).map(|at| Next {
+    let any = chosen.is_empty() || !all.iter().any(|c| chosen.contains(c.group()));
+    let next = series.next(place, |c| any || chosen.contains(c.group()));
+    let next = next.map(|at| Next {
         path: PathBuf::from(series.chapter_id(&all[at])),
         name: all[at].name(),
     });
-    let book = online.open(series, place)?;
+    // A file that is gone or damaged does not keep anyone from reading.
+    let book = match file.and_then(|file| book::open(file).ok()) {
+        Some(mut book) => {
+            // The same one as online, so that the place in it is too.
+            id.clone_into(&mut book.id);
+            book.title = chapter_title(series, &all[place]);
+            book.path = None;
+            book
+        }
+        None => online.open(series, place)?,
+    };
     Ok(Opened { book, next })
 }
 
@@ -887,6 +1090,8 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        // Half an import would be a library without its categories.
+        self.collect_import(None);
         self.save_all(true);
         self.save_settings();
         for pane in &mut self.panes {

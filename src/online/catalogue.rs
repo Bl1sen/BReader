@@ -182,6 +182,7 @@ fn about(media: &Value) -> About {
         volumes: number(&media["volumes"]),
         chapters: number(&media["chapters"]),
         score: number(&media["averageScore"]),
+        translator: String::new(),
         cover: cover
             .into_iter()
             .map(text)

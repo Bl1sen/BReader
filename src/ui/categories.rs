@@ -15,10 +15,11 @@ use std::{cmp::Reverse, collections::HashMap};
 
 /// Genres offered, the most frequent first.
 const GENRES: usize = 20;
-const STATES: [(&str, &str); 5] = [
+const STATES: [(&str, &str); 6] = [
     ("Unread", "is:unread"),
     ("Reading", "is:reading"),
     ("Finished", "is:finished"),
+    ("Rated 4 stars or more", "stars:>=4"),
     ("Something missing", "is:missing"),
     ("From the internet", "is:online"),
 ];
@@ -167,7 +168,7 @@ impl Edit {
                 ui,
                 "A series has to fit everything here. A comma means either one, as in \
                  genre:action,comedy. A minus leaves out, as in -genre:horror. Also try author:, \
-                 year:, score:>80 and status:completed.",
+                 year:, score:>80, stars:4-5 and status:completed.",
             );
             ui.add_space(14.0);
             let filter = Filter::new(&self.category);

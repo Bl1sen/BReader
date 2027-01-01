@@ -3,11 +3,13 @@
 use super::{
     Picking,
     categories::{Done, Edit, Filter},
+    chapters,
     controls::{Action, hint},
     details::{self, Do, Matcher},
     finder, icons, online,
     pane::{self, Place},
     pictures::{Pictures, What},
+    profiles, stars,
     stats::{self, Span},
     theme,
 };
@@ -16,7 +18,7 @@ use crate::{
     library::{Library, ONLINE, Series, State, is_finished, share},
     online::Online,
     search::Query,
-    store::{Category, Settings, Sort, Stats, Volume},
+    store::{Category, Settings, Sort, Stars, Stats, Volume},
 };
 use eframe::egui::{
     self, Align, Align2, Color32, Context, CornerRadius, Id, Key, Layout, Modifiers, Pos2, Rect,
@@ -34,11 +36,16 @@ const GAP: f32 = 16.0;
 /// Room under a cover for its title.
 pub const WORDS: f32 = 62.0;
 const GOING: f32 = 250.0;
+const EMPTY: &str = "Nothing is in this profile yet. Folders and online series that you add now go into \
+                     it. You can also open another profile, right-click a series there and choose \
+                     Profiles.";
 
 pub enum Wish {
     Nothing,
     /// Something this window can do.
     Do(Action),
+    /// The settings of the profiles.
+    Profiles,
     /// Something only the app can do.
     Ask(Box<pane::Wish>),
 }
@@ -73,6 +80,8 @@ pub struct Page {
     pub saved_in: PathBuf,
     pub pictures: Pictures,
     shelf: Shelf,
+    /// The profile shown last.
+    profile: Option<u32>,
     search: String,
     /// Folder and key of the series that is open.
     series: Option<(i64, String)>,
@@ -108,6 +117,8 @@ pub struct Card<'a> {
     pub accent: Option<[u8; 3]>,
     pub problem: Option<&'a str>,
     pub finished: bool,
+    /// Your own rating.
+    pub stars: Option<Stars>,
     /// The cover to show if the other one is not there.
     pub spare: Option<&'a str>,
 }
@@ -124,6 +135,7 @@ impl Page {
             saved_in: covers.parent().map(PathBuf::from).unwrap_or_default(),
             pictures: Pictures::new(covers, online.clone(), ctx),
             shelf: Shelf::All,
+            profile: None,
             search: String::new(),
             series: None,
             side: false,
@@ -161,6 +173,12 @@ impl Page {
         let window = ui.max_rect();
         let mut wish = Wish::Nothing;
         self.pictures.begin(&ctx);
+        let before = self.profile.replace(settings.profile);
+        if before.is_some_and(|before| before != settings.profile) {
+            // Places among the categories mean others now.
+            self.search.clear();
+            self.choose(Shelf::All);
+        }
         if self.series.is_some() && self.opened(library).is_none() {
             // Its folder was removed or renamed.
             (self.series, self.matcher) = (None, None);
@@ -317,7 +335,7 @@ impl Page {
             self.side = !self.side;
         }
         if self.online.is_open() {
-            self.online.bar(ui);
+            self.online.bar(ui, settings);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 end_buttons(ui, settings, wish);
             });
@@ -402,7 +420,8 @@ impl Page {
                 )
                 .on_hover_text(
                     "Titles, authors and genres.\nAlso genre:comedy, author:name, year:1990-2005, \
-                 score:>80, is:unread, and -genre:horror to leave something out",
+                 score:>80, stars:>3.5, is:unread, \
+                 and -genre:horror to leave something out",
                 );
         });
     }
@@ -424,6 +443,10 @@ impl Page {
                 .max_rect(area.shrink2(vec2(10.0, 12.0))),
         );
         let ui = &mut inside;
+        if profiles::button(ui, settings) {
+            *wish = Wish::Profiles;
+        }
+        ui.add_space(2.0);
         let foot = if busy.is_some() { 44.0 } else { 0.0 };
         let categories = &settings.categories;
         let count = |shelf: Shelf| {
@@ -666,6 +689,8 @@ impl Page {
                 if shown.is_empty() {
                     let why = if !search.is_empty() {
                         "Nothing fits your search."
+                    } else if library.series.is_empty() && settings.has_profiles() {
+                        EMPTY
                     } else if library.series.is_empty() {
                         "No books found here yet. Folders of pictures, CBZ, CBR, 7z, PDF and EPUB \
                          all count."
@@ -674,13 +699,13 @@ impl Page {
                     } else {
                         "Nothing on this shelf."
                     };
-                    ui.painter().text(
-                        origin + vec2(2.0, before),
-                        Align2::LEFT_TOP,
-                        why,
-                        theme::text(16.0),
-                        theme::SOFT,
-                    );
+                    let font = theme::text(16.0);
+                    let why = why.to_owned();
+                    let why = ui
+                        .painter()
+                        .layout(why, font, theme::SOFT, width.min(760.0));
+                    ui.painter()
+                        .galley(origin + vec2(2.0, before), why, theme::SOFT);
                 }
                 for place in grid.visible(view, before) {
                     let series = &library.series[shown[place]];
@@ -706,6 +731,7 @@ impl Page {
                         accent: series.accent(),
                         problem: series.volumes[0].problem.as_deref(),
                         finished: series.state() == State::Finished,
+                        stars: series.stars,
                         spare: (series.online.is_none() && id != series.volumes[0].id)
                             .then_some(&series.volumes[0].id),
                     };
@@ -723,8 +749,10 @@ impl Page {
                     if response.middle_clicked() {
                         *wish = Wish::open(&current.id, Place::Behind);
                     }
+                    let mut rating = Wish::Nothing;
                     menu(&response, current, &series.volumes, wish, |ui| {
                         ui.separator();
+                        stars::menu(ui, series, &mut rating);
                         ui.menu_button("Categories", |ui| {
                             for category in &mut settings.categories {
                                 let by_rule = Filter::new(category).by_rule(series);
@@ -745,7 +773,11 @@ impl Page {
                                 ui.close();
                             }
                         });
+                        profiles::menu(ui, settings, series);
                     });
+                    if !matches!(rating, Wish::Nothing) {
+                        *wish = rating;
+                    }
                 }
             });
     }
@@ -828,6 +860,8 @@ impl Page {
                 vec2(inside.width(), 4.0),
             );
             let done = (book.page + usize::from(book.page > 0)) as f32 / book.pages.max(1) as f32;
+            // Not known yet.
+            let done = if book.pages == 0 { done.min(0.5) } else { done };
             progress(ui, line, done, color(book.accent, settings));
             if response.clicked() {
                 *wish = Wish::open(&book.id, place_for(ui));
@@ -848,7 +882,9 @@ impl Page {
         let head = big / RATIO;
         let below = top + head + 20.0;
         let before = below + self.details.height + 20.0 + 36.0;
-        let count = series.volumes.len();
+        let shown = series.shown();
+        let count = shown.len();
+        let several = series.translators().len() > 1;
         let grid = Grid::new(width, settings.cover_size, count);
         ScrollArea::vertical()
             .id_salt((series.folder, &series.key))
@@ -897,22 +933,38 @@ impl Page {
                     ctx.request_repaint();
                 }
 
-                let name = if count == 1 {
-                    "1 book".to_owned()
-                } else {
-                    format!("{count} books")
+                let name = match series.volumes.len() {
+                    all if all > count => format!("{count} of {all} books"),
+                    1 => "1 book".to_owned(),
+                    _ => format!("{count} books"),
                 };
                 heading(ui, origin + vec2(2.0, before - 36.0), &name);
+                let line =
+                    Rect::from_min_size(origin + vec2(0.0, before - 50.0), vec2(width, 42.0));
+                let mut line = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt("translators")
+                        .max_rect(line)
+                        .layout(Layout::right_to_left(Align::Center)),
+                );
+                if let Some(chosen) = chapters::translators(&mut line, series) {
+                    *wish = Wish::ask(pane::Wish::Translators(series.key.clone(), chosen));
+                }
                 for place in grid.visible(view, before) {
-                    let volume = &series.volumes[place];
+                    let volume = &series.volumes[shown[place]];
                     let card = Card {
                         id: &volume.id,
                         title: &volume.label,
-                        under: one_state(volume),
+                        under: match one_state(volume) {
+                            state if !several || volume.translator.is_empty() => state,
+                            state if state.is_empty() => volume.translator.clone(),
+                            state => format!("{}, {state}", volume.translator),
+                        },
                         share: share(volume.progress.as_ref()),
                         accent: volume.accent.or(series.accent()),
                         problem: volume.problem.as_deref(),
                         finished: is_finished(volume),
+                        stars: None,
                         spare: None,
                     };
                     let rect = grid
@@ -970,7 +1022,12 @@ impl Page {
                 *wish = Wish::ask(pane::Wish::Mark(series.volumes.clone(), read));
             }
         });
-        ui.add_space(12.0);
+        ui.add_space(8.0);
+        let size = vec2(ui.available_width(), 32.0);
+        ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+            stars::rate(ui, series, wish);
+        });
+        ui.add_space(4.0);
         let done = series.volumes.iter().filter(|v| is_finished(v)).count();
         let pages: usize = series.volumes.iter().filter_map(|v| v.pages).sum();
         let known = series.volumes.iter().all(|v| v.pages.is_some());
@@ -1057,15 +1114,18 @@ pub fn card(
         icons::draw(ui.painter(), icons::CHECK, area, theme::TEXT);
     }
     let mut at = pos2(rect.left() + 1.0, picture.bottom() + 9.0);
-    for (words, font, tint) in [
-        (card.title, theme::bold(15.0), theme::TEXT),
-        (card.under.as_str(), theme::text(14.0), theme::FAINT),
-    ] {
-        let words = theme::one_line(ui, words, font, tint, rect.width() - 2.0);
-        let height = words.size().y;
-        ui.painter().galley(at, words, tint);
-        at.y += height + 1.0;
-    }
+    let room = rect.width() - 2.0;
+    let title = theme::one_line(ui, card.title, theme::bold(15.0), theme::TEXT, room);
+    let height = title.size().y;
+    ui.painter().galley(at, title, theme::TEXT);
+    at.y += height + 1.0;
+    let end = card.stars.map_or(rect.right(), |stars| {
+        let right = pos2(rect.right() - 1.0, at.y);
+        stars::small(ui, right, stars, color(card.accent, settings)) - 6.0
+    });
+    let (font, tint) = (theme::text(14.0), theme::FAINT);
+    let under = theme::one_line(ui, &card.under, font, tint, end - at.x);
+    ui.painter().galley(at, under, tint);
     if card.share > 0.0 && !card.finished {
         let line = Rect::from_min_size(
             pos2(rect.left(), rect.bottom() - 6.0),
@@ -1108,9 +1168,10 @@ pub fn one_state(volume: &Volume) -> String {
     match &volume.progress {
         _ if volume.problem.is_some() => "Cannot be opened".to_owned(),
         Some(p) if p.finished => "Read".to_owned(),
-        Some(p) if p.page > 0 || p.within > 0.0 => {
-            format!("Page {} of {}", p.page + 1, pages.unwrap_or(p.pages))
-        }
+        Some(p) if p.page > 0 || p.within > 0.0 => match pages.unwrap_or(p.pages) {
+            0 => format!("Page {}", p.page + 1),
+            pages => format!("Page {} of {pages}", p.page + 1),
+        },
         _ => pages.map_or(String::new(), |n| {
             format!("{n} {}", if n == 1 { "page" } else { "pages" })
         }),
@@ -1177,6 +1238,7 @@ fn sort_button(ui: &mut Ui, settings: &mut Settings) {
         (Sort::LastRead, "Last read"),
         (Sort::Title, "Title"),
         (Sort::Added, "Newest first"),
+        (Sort::Stars, "Rating"),
     ];
     let now = all
         .iter()
@@ -1303,6 +1365,11 @@ impl Grid {
             size: vec2(width, (width / RATIO).round() + WORDS),
             count,
         }
+    }
+
+    /// How many cards are in a row.
+    pub fn columns(&self) -> usize {
+        self.columns
     }
 
     fn row(&self) -> f32 {

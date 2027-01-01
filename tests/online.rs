@@ -3,6 +3,7 @@
 use anyhow::{Result, bail};
 use manga_reader::{
     about::About,
+    downloads::{self, Downloader},
     library::{Library, ONLINE},
     online::{
         self, Answers, List, Manga, Online, Series,
@@ -106,7 +107,9 @@ fn a_series_is_found_read_and_kept() {
     let book = online.open(&series, 1).unwrap();
     assert_eq!((book.len(), book.title.as_str()), (2, "Akira, Chapter 2"));
     assert_eq!(book.id, series.chapter_id(&series.chapters[1]));
+    assert_eq!((book.loaded(1), book.arriving()), (Some(0), Some(0)));
     assert_eq!(book.size(1).unwrap(), (20, 30));
+    assert_eq!((book.loaded(1), book.arriving()), (Some(100), Some(50)));
     assert_eq!(book.picture(1).unwrap().width, 20);
     // Once in vain and once for real, and then never again.
     assert_eq!(site.downloads.load(Ordering::Relaxed), 2);
@@ -194,6 +197,144 @@ fn online_series_stand_in_the_library() {
     let library = Library::load(&store).unwrap();
     assert!(library.series.is_empty() && library.going.is_empty());
     assert_eq!(library.online[&ids[0]].0, read, "the place is kept");
+}
+
+/// Waits for an answer that is not `None`.
+fn wait<T>(what: &str, ask: impl Fn() -> Option<T>) -> T {
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(answer) = ask() {
+            return answer;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "waited for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A series with three chapters, of which two are the same one by two groups.
+fn several(store: &mut Store) -> (Series, Vec<String>) {
+    let chapter = |url: &str, n: u32, by: &str| {
+        serde_json::from_value(json!({"url": url, "name": format!("Chapter {n}"), "scanlator": by}))
+            .unwrap()
+    };
+    let series = Series {
+        source: "7".into(),
+        site: "Site".into(),
+        manga: Manga(json!({"url": "/m/1", "title": "Some: manga"})),
+        chapters: vec![
+            chapter("/a", 1, "Ash"),
+            chapter("/b", 1, "Birch"),
+            chapter("/c", 2, "Ash"),
+        ],
+    };
+    store.save_online(&series).unwrap();
+    let ids = series.chapters.iter().map(|c| series.chapter_id(c));
+    let ids = ids.collect();
+    (series, ids)
+}
+
+#[test]
+fn chapters_are_downloaded_into_folders() {
+    let folder = tempfile::tempdir().unwrap();
+    let (_, online) = site(folder.path());
+    let root = manga_reader::book::whole_path(folder.path());
+    let database = root.join("reader.db");
+    let mut store = Store::open(&database).unwrap();
+    let (series, ids) = several(&mut store);
+    // Asked for before the app was closed.
+    store.want(&series.id(), &ids[..1]).unwrap();
+    let loader = Downloader::new(database, online, || {}, || {});
+    store.want(&series.id(), &ids).unwrap();
+    loader.add(&series.id(), &ids);
+    let files = wait("files", || {
+        Some(store.downloads().unwrap()).filter(|all| all.len() == 3)
+    });
+    let place = root.join("Site").join("Some manga");
+    assert_eq!(files[&ids[0]], place.join("Chapter1 [Ash].cbz"));
+    assert_eq!(files[&ids[1]], place.join("Chapter1 [Birch].cbz"));
+    assert_eq!(files[&ids[2]], place.join("Chapter2.cbz"));
+    wait("the end", || loader.states().is_empty().then_some(()));
+    for file in files.values() {
+        assert_eq!(manga_reader::book::open(file).unwrap().len(), 2);
+    }
+
+    // Also with the save folder in the library, every series is there once.
+    store.add_folder(&root).unwrap();
+    let found = manga_reader::shelf::find(&root).unwrap();
+    assert_eq!(found.len(), 3);
+    store.save_found(1, &found).unwrap();
+    let library = Library::load(&store).unwrap();
+    assert_eq!(library.series.len(), 1);
+    assert_eq!(library.series[0].folder, ONLINE);
+    assert_eq!(*library.downloads, files);
+    // Until it is taken out, which leaves the files.
+    store.remove_online(&series.id()).unwrap();
+    let library = Library::load(&store).unwrap();
+    assert_eq!(library.series.len(), 1);
+    assert_eq!(library.series[0].title, "Some manga");
+    assert_eq!(library.series[0].volumes.len(), 3);
+    assert_eq!(library.series[0].volumes[0].translator, "Ash");
+}
+
+#[test]
+fn only_chosen_translators_are_read() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&folder.path().join("reader.db")).unwrap();
+    let (series, _) = several(&mut store);
+    let load = |store: &Store| Library::load(store).unwrap().series.remove(0);
+    let all = load(&store);
+    assert_eq!(all.translators(), [("Ash".into(), 2), ("Birch".into(), 1)]);
+    assert_eq!((all.shown(), all.current()), (vec![0, 1, 2], Some(0)));
+
+    let mut settings = store.settings().unwrap();
+    let chosen = |name: &str| std::collections::BTreeSet::from([name.to_owned()]);
+    settings.translators.insert(series.id(), chosen("Birch"));
+    store.save_settings(&settings).unwrap();
+    let some = load(&store);
+    assert_eq!((some.shown(), some.current()), (vec![1], Some(1)));
+    store.mark(&some.volumes[1..2], true).unwrap();
+    assert_eq!(load(&store).state(), manga_reader::library::State::Finished);
+    assert_eq!(series.next(0, |c| c.group() == "Ash"), Some(2));
+    assert_eq!(series.next(0, |c| c.group() == "Birch"), None);
+
+    // One that has nothing here any more hides nothing.
+    settings.translators.insert(series.id(), chosen("Cedar"));
+    store.save_settings(&settings).unwrap();
+    assert_eq!(load(&store).shown().len(), 3);
+}
+
+#[test]
+fn a_download_that_fails_says_why_and_can_be_given_up() {
+    let folder = tempfile::tempdir().unwrap();
+    let (opened, online) = strict(folder.path(), &Arc::new(AtomicBool::new(true)));
+    let database = folder.path().join("reader.db");
+    let mut store = Store::open(&database).unwrap();
+    let (series, ids) = several(&mut store);
+    // Nobody waits for what goes on from last time, so no window opens for it.
+    store.want(&series.id(), &ids[..1]).unwrap();
+    let loader = Downloader::new(database, online, || {}, || {});
+    let why = |at: usize| match loader.states().remove(&ids[at]) {
+        Some((_, downloads::State::Failed(why))) => Some(why),
+        _ => None,
+    };
+    wait("a failure", || why(0));
+    assert!(opened.lock().unwrap().is_empty());
+
+    store.want(&series.id(), &ids[1..2]).unwrap();
+    loader.add(&series.id(), &ids[1..2]);
+    assert!(wait("a failure", || why(1)).contains("It fails"));
+    assert!(!opened.lock().unwrap().is_empty());
+    assert!(store.downloads().unwrap().is_empty());
+    assert_eq!(
+        store.wanted().unwrap().len(),
+        2,
+        "they are tried again next time"
+    );
+    loader.cancel(&ids);
+    assert!(loader.states().is_empty());
 }
 
 /// Needs the internet, Java, and the runner built with Gradle:
@@ -336,6 +477,19 @@ fn a_check_is_passed_once_for_everybody() {
     assert!(!online.has_sessions());
     online.list("7", &List::Popular, 1).unwrap();
     assert_eq!(opened.lock().unwrap().len(), 3, "it has to be passed again");
+}
+
+#[test]
+fn a_search_among_many_only_opens_the_window_when_told_to() {
+    let folder = tempfile::tempdir().unwrap();
+    let (opened, online) = strict(folder.path(), &Arc::new(AtomicBool::new(true)));
+    let search = |checked, stop: bool| online.search("7", "a", checked, &|| stop);
+    assert!(search(false, false).unwrap_err().is::<Challenge>());
+    assert!(search(true, true).is_err(), "nobody wants it any more");
+    assert!(opened.lock().unwrap().is_empty());
+    assert_eq!(search(true, false).unwrap().manga.len(), 1);
+    assert_eq!(search(false, false).unwrap().manga.len(), 1);
+    assert_eq!(opened.lock().unwrap().len(), 1);
 }
 
 #[test]
