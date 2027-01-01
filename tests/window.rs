@@ -2601,6 +2601,101 @@ fn a_backup_goes_into_the_open_profile() {
     }
 }
 
+#[test]
+fn a_backup_becomes_a_new_profile() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let file = folder.path().join("app.mihon.tachibk");
+    std::fs::write(&file, backup::sample()).unwrap();
+    let stored = || Store::open(&folder.path().join("reader.db")).unwrap();
+    let mine = manga_reader::store::Category {
+        name: "Best".into(),
+        ..Default::default()
+    };
+    {
+        let mut store = stored();
+        store.add_folder(&root).unwrap();
+        let mut settings = Settings::default();
+        settings.categories.push(mine.clone());
+        store.save_settings(&settings).unwrap();
+    }
+    let mut window = window(folder.path(), None, SIZE);
+    window.run_steps(4);
+    let press = |window: &mut Harness<'_, App>, role: Role, name: &str| {
+        until(window, name, |w| {
+            w.query_by_role_and_label(role, name).is_some()
+        });
+        window.run_steps(4);
+        window.get_by_role_and_label(role, name).click();
+        window.run_steps(4);
+    };
+    // The second one gets the same series, and shares them with the first.
+    for (id, name) in [(2, "Mihon"), (3, "Mihon 2")] {
+        let ctx = window.ctx.clone();
+        window.state_mut().import_backup(&file, &ctx);
+        press(&mut window, Role::RadioButton, "New profile");
+        picture(&mut window, &format!("import as profile {id}"));
+        press(&mut window, Role::Button, "Import as a new profile");
+        until(&mut window, "the end", |w| {
+            w.query_by_role_and_label(Role::Button, "Done").is_some()
+        });
+        window.run_steps(4);
+        picture(&mut window, &format!("imported as profile {id}"));
+        press(&mut window, Role::Button, "Done");
+
+        let store = stored();
+        let (mut settings, all) = (store.settings().unwrap(), store.online().unwrap());
+        assert_eq!(settings.profiles.len(), id as usize);
+        assert_eq!((settings.profile, settings.profile_title()), (id, name));
+        assert!(!settings.has_folder(1));
+        assert_eq!(all.len(), 2);
+        assert_eq!(settings.categories.len(), 2);
+        for open in 2..=id {
+            settings.open_profile(open);
+            for (series, _) in &all {
+                assert!(settings.has_series(&series.id(), 0));
+            }
+        }
+        settings.open_profile(1);
+        assert!(settings.has_folder(1));
+        assert_eq!(settings.categories, std::slice::from_ref(&mine));
+        for (series, _) in &all {
+            assert!(!settings.has_series(&series.id(), 0));
+        }
+    }
+}
+
+#[test]
+fn a_backup_that_fails_leaves_no_profile() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("app.mihon.tachibk");
+    std::fs::write(&file, backup::sample()).unwrap();
+    // No copy can be saved here.
+    std::fs::write(folder.path().join("library-copies"), "").unwrap();
+    let mut window = window(folder.path(), None, SIZE);
+    window.run_steps(4);
+    let ctx = window.ctx.clone();
+    window.state_mut().import_backup(&file, &ctx);
+    for (role, name) in [
+        (Role::RadioButton, "New profile"),
+        (Role::Button, "Import as a new profile"),
+        (Role::Button, "Close"),
+    ] {
+        until(&mut window, name, |w| {
+            w.query_by_role_and_label(role, name).is_some()
+        });
+        window.run_steps(4);
+        window.get_by_role_and_label(role, name).click();
+        window.run_steps(4);
+    }
+    let store = Store::open(&folder.path().join("reader.db")).unwrap();
+    let settings = store.settings().unwrap();
+    assert_eq!((settings.profiles.len(), settings.profile), (1, 1));
+    assert!(store.online().unwrap().is_empty());
+}
+
 /// Opens or closes the settings.
 fn press_keys(window: &mut Harness<'_, App>) {
     press(window, Modifiers::COMMAND, Key::Comma);

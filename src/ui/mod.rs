@@ -817,7 +817,7 @@ impl App {
                 }
                 self.reload();
             }
-            Wish::Import(backup, way) => self.import(backup, way, window, ctx),
+            Wish::Import(backup, way, new) => self.import(backup, way, new, window, ctx),
             Wish::Restore(copy) => self.restore(copy, window, ctx),
             Wish::MoveHome => self.leaving = true,
             Wish::Update => {

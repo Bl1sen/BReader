@@ -127,7 +127,7 @@ pub fn all(around: &Around<'_>) -> Vec<Entry> {
         "Mihon backup",
         &[(
             "Import a backup",
-            "tachiyomi, tachibk, restore, go back, phone",
+            "tachiyomi, tachibk, restore, go back, phone, new profile",
         )],
     );
     add(
