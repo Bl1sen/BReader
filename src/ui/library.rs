@@ -9,7 +9,7 @@ use super::{
     everywhere, finder, icons, online,
     pane::{self, Place},
     pictures::{Pictures, What},
-    profiles,
+    profiles, queue,
     select::{self, Act, Marks},
     stars,
     stats::{self, Span},
@@ -17,6 +17,7 @@ use super::{
 };
 use crate::{
     covers::RATIO,
+    downloads,
     library::{Library, ONLINE, Series, State, is_finished, share},
     online::Online,
     search::{self, Query},
@@ -96,6 +97,10 @@ pub struct Page {
     span: Span,
     /// The page with what is missing or there twice is open.
     finder: bool,
+    /// The page with what is being downloaded is open.
+    downloading: bool,
+    /// What is still to be downloaded, and what failed.
+    pub downloads: Vec<downloads::Item>,
     /// A category is being made or changed.
     edit: Option<Edit>,
     /// Details are being looked up for the series that is open.
@@ -257,6 +262,8 @@ impl Page {
             stats: None,
             span: Span::default(),
             finder: false,
+            downloading: false,
+            downloads: Vec::new(),
             edit: None,
             matcher: None,
             details: details::Shown::default(),
@@ -360,6 +367,17 @@ impl Page {
             } else if let Some(stats) = &self.stats {
                 let top = EDGE + BAR + 18.0;
                 stats::show(ui, stats, library, &mut self.span, width, top);
+            } else if self.downloading {
+                let size = (width, EDGE + BAR + 18.0);
+                let items = &self.downloads;
+                match queue::show(ui, items, library, &mut self.pictures, size) {
+                    Some(queue::Choice::Open(at)) => self.enter(&library.series[at]),
+                    Some(queue::Choice::Cancel(all)) => {
+                        wish = Wish::ask(pane::Wish::DropDownloads(all));
+                    }
+                    Some(queue::Choice::Retry(all)) => wish = Wish::ask(pane::Wish::Retry(all)),
+                    None => {}
+                }
             } else if self.finder {
                 let size = (width, EDGE + BAR + 18.0);
                 let pictures = &mut self.pictures;
@@ -443,6 +461,7 @@ impl Page {
     fn home(&mut self) {
         (self.series, self.stats, self.edit, self.matcher) = (None, None, None, None);
         self.finder = false;
+        self.downloading = false;
     }
 
     fn enter(&mut self, series: &Series) {
@@ -485,6 +504,8 @@ impl Page {
             Some("Reading stats")
         } else if self.finder {
             Some("Missing and duplicates")
+        } else if self.downloading {
+            Some("Downloads")
         } else if let Some(edit) = &self.edit {
             Some(if edit.at.is_some() {
                 "Change category"
@@ -642,6 +663,20 @@ impl Page {
                     self.online.close();
                     self.home();
                     self.finder = true;
+                }
+                if !self.downloads.is_empty() || self.downloading {
+                    let on = self.downloading && !self.online.is_open();
+                    let mut row = Row::new(icons::DOWN, "Downloads").on(on);
+                    let coming = queue::count(&self.downloads);
+                    if coming > 0 {
+                        row = row.count(coming);
+                    }
+                    if row.show(ui).clicked() {
+                        self.side = false;
+                        self.online.close();
+                        self.home();
+                        self.downloading = true;
+                    }
                 }
 
                 ui.add_space(8.0);

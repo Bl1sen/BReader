@@ -54,6 +54,8 @@ pub enum Wish {
     Scan,
     /// Another random order of the library.
     Shuffle,
+    /// Tries these failed downloads again.
+    Retry(Vec<String>),
     Mark(Vec<Volume>, bool),
     /// Puts an online series into the library, or stores what is new about it.
     Follow(Box<Series>),

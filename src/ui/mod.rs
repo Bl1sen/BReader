@@ -16,6 +16,7 @@ mod pad;
 mod pane;
 mod pictures;
 mod profiles;
+mod queue;
 mod reader;
 mod screens;
 mod select;
@@ -857,6 +858,7 @@ impl App {
                 self.reload();
             }
             Wish::Download(series, chapters) => self.download(&series, &chapters, window),
+            Wish::Retry(chapters) => self.downloader.retry(&chapters),
             Wish::DropDownloads(chapters) => {
                 self.downloader.cancel(&chapters);
                 for chapter in &chapters {
@@ -996,6 +998,7 @@ impl App {
     fn show_pane(&mut self, at: usize, ui: &mut Ui, pads: &Pads) -> Vec<Wish> {
         let window = self.panes[at].id;
         self.panes[at].page.online.loading = self.downloader.states();
+        self.panes[at].page.downloads = self.downloader.items();
         let shown =
             Shown {
                 library: self.shown.as_ref().unwrap_or(&self.library),

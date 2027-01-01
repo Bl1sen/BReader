@@ -3123,6 +3123,74 @@ fn the_library_can_be_shown_in_random_order() {
     );
 }
 
+/// Chapters waiting or failed in every series are on one page, where they can be given up.
+#[test]
+fn the_downloads_page_shows_every_series() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let database = folder.path().join("reader.db");
+    {
+        let mut store = Store::open(&database).unwrap();
+        // From a site that is not installed, so it fails.
+        let series = breader::online::Series {
+            source: "9".into(),
+            site: "Gone Site".into(),
+            manga: breader::online::Manga(
+                serde_json::json!({"url": "/m/1", "title": "Lost Manga"}),
+            ),
+            chapters: vec![
+                serde_json::from_value(serde_json::json!({"url": "/c/4", "name": "Chapter 4"}))
+                    .unwrap(),
+            ],
+        };
+        store.save_online(&series).unwrap();
+        let ids: Vec<String> = series
+            .chapters
+            .iter()
+            .map(|c| series.chapter_id(c))
+            .collect();
+        store.want(&series.id(), &ids).unwrap();
+    }
+    let mut window = window(folder.path(), None, SIZE);
+    window.run_steps(3);
+    let press = |window: &mut Harness<'_, App>, name: &str| {
+        until(window, name, |w| {
+            w.query_by_role_and_label(Role::Button, name).is_some()
+        });
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(4);
+    };
+    let failed = |w: &Harness<'_, App>| {
+        let by = egui_kittest::kittest::By::new()
+            .role(Role::ListItem)
+            .label("Chapter 4");
+        let said = w
+            .query_all(by)
+            .next()
+            .and_then(|n| n.accesskit_node().description());
+        said.is_some_and(|said| said.starts_with("Didn't download: "))
+    };
+    press(&mut window, "Downloads");
+    until(&mut window, "the failure", |w| failed(w));
+    picture(&mut window, "downloads page");
+    assert!(window.query_by_label("Lost Manga").is_some());
+    assert!(window.query_by_label("Chapter 4").is_some());
+    press(&mut window, "Retry all");
+    until(&mut window, "the failure again", |w| failed(w));
+    press(&mut window, "Cancel all");
+    until(&mut window, "an empty queue", |w| {
+        w.query_by_label("Nothing is downloading.").is_some()
+    });
+    press(&mut window, "All series");
+    assert!(
+        window
+            .query_by_role_and_label(Role::Button, "Downloads")
+            .is_none()
+    );
+    let left = Store::open(&database).unwrap().wanted().unwrap();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 /// Selects everything.
 fn select_all(window: &mut Harness<'_, App>) {
     window.key_press_modifiers(Modifiers::COMMAND, Key::A);
