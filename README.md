@@ -44,7 +44,13 @@ Keep the `runner` folder next to `BReader.exe`. It runs the extensions. Extensio
 
 Download `BReader.zip` from [the newest release](https://github.com/Bl1sen/BReader/releases/latest), unzip all of it, and start `BReader.exe`. Keep it in a folder of your own, not in `C:\Program Files`, where the app may not change its own files.
 
-Every change on `main` becomes a release of this repository, made by `.github/workflows/windows.yml`. It needs no secret: the workflow uses the key GitHub gives each run. The app looks for its new versions in the releases of the repository it was built in.
+Releases are built, tested and published from a PC with `scripts/release.ps1`, which needs JDK 17 or newer and the GitHub CLI signed in:
+
+```powershell
+.\scripts\release.ps1
+```
+
+It builds and tests the runner and the app, packs `BReader.zip` with its own Java, pushes `main`, and makes a release of this repository with the next build number. The app looks for its new versions in those releases. `-NoPublish` stops after packing, and leaves the download in `target\dist`. The GitHub workflow only runs when started by hand, and publishes nothing.
 
 ## Building
 
