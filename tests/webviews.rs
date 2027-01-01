@@ -588,8 +588,11 @@ fn an_unanswered_request_goes_on_after_20_seconds() {
     site.page("/p", html("<script>fetch('/slow-check')</script>"));
     let mut browser = Browser::start();
     browser.answer = Box::new(|e| (!ends(e, "/slow-check")).then_some(Value::Null));
-    browser.open(1, &site.url("/p"));
-    browser.wait(|e| e["wvEvent"] == "request" && ends(e, "/slow-check"), 20);
+    // Not `open`: the script may ask before the page has finished, and waiting for that would
+    // pass over the request.
+    browser.send(json!({"wv": "create", "view": 1, "width": 800, "height": 600}));
+    browser.send(json!({"wv": "load", "view": 1, "url": site.url("/p"), "headers": {}}));
+    browser.wait(|e| e["wvEvent"] == "request" && ends(e, "/slow-check"), 30);
     let asked_at = Instant::now();
     assert!(browser.serve_until(|| site.was_asked("/slow-check").is_some(), 30));
     let waited = asked_at.elapsed().as_secs_f64();
@@ -626,8 +629,10 @@ fn a_late_answer_is_dropped() {
     site.page("/a", html("a"));
     let mut browser = Browser::start();
     browser.answer = Box::new(|e| (!ends(e, "/hang")).then_some(Value::Null));
-    browser.open(1, &site.url("/p"));
-    let hang = browser.wait(|e| e["wvEvent"] == "request" && ends(e, "/hang"), 20);
+    // Not `open`, which could pass over a request made before the page has finished.
+    browser.send(json!({"wv": "create", "view": 1, "width": 800, "height": 600}));
+    browser.send(json!({"wv": "load", "view": 1, "url": site.url("/p"), "headers": {}}));
+    let hang = browser.wait(|e| e["wvEvent"] == "request" && ends(e, "/hang"), 30);
     browser.open(2, &site.url("/a"));
     browser.send(json!({"wv": "destroy", "view": 1}));
     browser.send(json!({"wv": "answer", "view": 1, "id": hang["id"], "response": null}));
