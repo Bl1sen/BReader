@@ -517,6 +517,16 @@ impl Page {
     }
 
     /// Searches many sources at once for these words, as "Search all sources" does.
+    /// The sources offered, by id and name.
+    pub fn offered(&self, settings: &Settings) -> Vec<(String, String)> {
+        let state = self.online.state();
+        let offered = everywhere::offered(&state, settings);
+        offered
+            .into_iter()
+            .map(|(_, s)| (s.id.clone(), s.name.clone()))
+            .collect()
+    }
+
     pub fn search_everywhere(&mut self, words: &str, settings: &Settings) {
         let all = Everywhere::new(words, &self.online, settings);
         self.views = vec![View::Sources, View::Everywhere(Box::new(all))];
@@ -697,10 +707,34 @@ impl Page {
     }
 
     fn everywhere(&self, ui: &mut Ui, all: &mut Everywhere, around: Around<'_>) -> Option<Go> {
+        let Around {
+            pictures,
+            library,
+            settings,
+            width,
+            top,
+            wish,
+            first,
+        } = around;
+        let around = Around {
+            pictures,
+            library,
+            settings,
+            width,
+            top,
+            wish: &mut *wish,
+            first,
+        };
         let view = match all.show(ui, &self.online, around) {
             everywhere::Wish::Nothing => return None,
             everywhere::Wish::Open(series) => {
                 View::Series(Box::new(Opened::new(series, &self.online, ui.ctx())))
+            }
+            everywhere::Wish::Move(series) => {
+                let old = all.moving.clone().unwrap_or_default();
+                let target = super::moving::Target::Series(Box::new(series));
+                *wish = library::Wish::ask(pane::Wish::Move(vec![old], target));
+                return None;
             }
             everywhere::Wish::More(source, query, found) => View::Browse(Box::new(Browse {
                 list: List::Search(query.clone()),
@@ -1247,7 +1281,7 @@ impl Page {
         };
         let (width, top) = (around.width, around.top);
         let big = if width < 760.0 { 140.0 } else { 210.0 };
-        let mut again = false;
+        let (mut again, mut move_it) = (false, false);
         ScrollArea::vertical()
             .id_salt(&id)
             .auto_shrink(false)
@@ -1300,6 +1334,8 @@ impl Page {
                                 *around.wish =
                                     library::Wish::ask(pane::Wish::Unfollow(vec![id.clone()]));
                             }
+                            let label = "Move to another source";
+                            move_it = theme::button(ui, None, label, false).clicked();
                         } else if !volumes.is_empty()
                             && theme::button(ui, Some(icons::PLUS), "Add to library", false)
                                 .clicked()
@@ -1456,6 +1492,12 @@ impl Page {
         }
         if again {
             opened.load(Reason::Wanted, &self.online, &ctx);
+        }
+        if move_it {
+            let mut all =
+                Everywhere::new(opened.series.manga.title(), &self.online, around.settings);
+            all.moving = Some(id.clone());
+            go = Some(Go::To(View::Everywhere(Box::new(all))));
         }
         go
     }

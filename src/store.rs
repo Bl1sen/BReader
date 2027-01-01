@@ -1056,6 +1056,45 @@ impl Store {
         Ok(new)
     }
 
+    /// Puts `new` in the library in place of the online series `old`, with what was read and
+    /// bookmarked in it as `carried` says, and the status, note and rating of `old`. Downloaded
+    /// files of `old` stay.
+    pub fn migrate(
+        &mut self,
+        old: &str,
+        new: &online::Series,
+        carried: &online::migrate::Carried,
+    ) -> Result<()> {
+        self.save_online(new)?;
+        let change = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let key = new.id();
+        for (id, progress, read_at) in &carried.progress {
+            change.execute(
+                "INSERT OR REPLACE INTO books VALUES(?1, ?2, ?3)",
+                params![id, serde_json::to_string(progress)?, read_at],
+            )?;
+        }
+        for (id, note) in &carried.bookmarks {
+            change.execute(
+                "INSERT OR REPLACE INTO bookmarks VALUES(?1, ?2)",
+                params![id, note],
+            )?;
+        }
+        change.execute(
+            "INSERT OR REPLACE INTO marks(series, status, note)
+             SELECT ?2, status, note FROM marks WHERE series = ?1",
+            params![old, key],
+        )?;
+        change.execute(
+            "INSERT OR REPLACE INTO ratings SELECT ?2, half_stars FROM ratings WHERE series = ?1",
+            params![old, key],
+        )?;
+        change.commit()?;
+        self.remove_online(old)
+    }
+
     /// Takes an online series out of the library. Reading progress and downloaded files stay.
     pub fn remove_online(&self, id: &str) -> Result<()> {
         self.db.execute(
@@ -1961,6 +2000,40 @@ mod tests {
         assert!(store.folders().unwrap().is_empty());
         store.rate(&["a"], Some(Stars::NONE)).unwrap();
         assert_eq!(store.ratings().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_series_moves_to_another_source() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&folder.path().join("reader.db")).unwrap();
+        let old = online_series(&["a"]);
+        store.save_online(&old).unwrap();
+        store.set_note(&old.id(), "mine").unwrap();
+        store.rate(&[old.id()], Some(Stars::of_halves(8))).unwrap();
+        let mut new = online_series(&["x"]);
+        new.source = "8".into();
+        let read = Progress {
+            finished: true,
+            ..Default::default()
+        };
+        let carried = online::migrate::Carried {
+            progress: vec![(new.chapter_id(&new.chapters[0]), read.clone(), 1234)],
+            bookmarks: vec![(new.chapter_id(&new.chapters[0]), "note".into())],
+        };
+        store.migrate(&old.id(), &new, &carried).unwrap();
+        assert!(store.online_series(&old.id()).unwrap().is_none());
+        assert!(store.online_series(&new.id()).unwrap().is_some());
+        let progress = store.online_progress().unwrap();
+        assert_eq!(progress[&new.chapter_id(&new.chapters[0])], (read, 1234));
+        assert_eq!(store.marks().unwrap()[&new.id().to_lowercase()].1, "mine");
+        assert!(
+            store
+                .ratings()
+                .unwrap()
+                .contains_key(&new.id().to_lowercase())
+        );
+        let id = new.chapter_id(&new.chapters[0]).to_lowercase();
+        assert_eq!(store.bookmarks().unwrap()[&id], "note");
     }
 
     fn online_series(chapters: &[&str]) -> online::Series {

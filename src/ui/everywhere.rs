@@ -85,6 +85,8 @@ impl Row {
 pub enum Wish {
     Nothing,
     Open(Series),
+    /// The series being moved goes to this one.
+    Move(Series),
     /// Everything that this source has for the words.
     More(Source, String, Found),
 }
@@ -97,6 +99,8 @@ pub struct Everywhere {
     /// How many have found something so far.
     found: usize,
     stop: Arc<AtomicBool>,
+    /// The key of the series that is moved to what is chosen here, if it is for that.
+    pub moving: Option<String>,
 }
 
 impl Drop for Everywhere {
@@ -121,6 +125,7 @@ impl Everywhere {
                 .collect(),
             found: 0,
             stop: Arc::default(),
+            moving: None,
         }
     }
 
@@ -196,6 +201,15 @@ impl Everywhere {
                 .any(|r| around.settings.pinned.contains(&r.source.id))
             {
                 scope(ui, around.settings);
+                ui.add_space(8.0);
+            }
+            if self.moving.is_some() {
+                title(ui, &format!("Move “{}” to another source", self.query));
+                faint(
+                    ui,
+                    "Choose it where it should come from. What you read and bookmarked goes \
+                     with it, by chapter number.",
+                );
                 ui.add_space(8.0);
             }
             let rows: Vec<(usize, &Row)> = self.wanted(around.settings).collect();
@@ -289,12 +303,16 @@ impl Everywhere {
                         .inner;
                     around.first.get_or_insert(response.id);
                     if response.clicked() {
-                        wish = Wish::Open(Series {
+                        let series = Series {
                             source: source.id.clone(),
                             site: source.name.clone(),
                             manga: manga.clone(),
                             chapters: Vec::new(),
-                        });
+                        };
+                        wish = match self.moving {
+                            Some(_) => Wish::Move(series),
+                            None => Wish::Open(series),
+                        };
                     }
                 }
             }

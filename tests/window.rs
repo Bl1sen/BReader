@@ -4053,6 +4053,187 @@ fn a_source_is_searched_with_its_filters() {
     assert_eq!(sent[0]["state"], 0);
 }
 
+/// Two sources with the same series, one with a chapter more.
+struct Two;
+
+impl Answers for Two {
+    fn call(
+        &self,
+        what: &str,
+        with: serde_json::Value,
+        _: &dyn Fn() -> bool,
+    ) -> anyhow::Result<serde_json::Value> {
+        use serde_json::json;
+        let source = with["source"].as_str().unwrap_or_default().to_owned();
+        Ok(match what {
+            "load" => {
+                let jar = with["jar"].as_str().unwrap();
+                let name = if jar.ends_with("B-1.jar") { "B" } else { "A" };
+                json!([{"id": name, "name": name, "lang": "en"}])
+            }
+            "search" => {
+                let title = if source == "B" {
+                    "Some Manga (B)"
+                } else {
+                    "Some Manga"
+                };
+                json!({"mangas": [{"url": format!("/{source}/m"), "title": title}]})
+            }
+            "update" => {
+                let count = if source == "B" { 4 } else { 3 };
+                let chapter = |n: usize| {
+                    json!({"url": format!("/{source}/c/{n}"), "name": format!("Chapter {n}"),
+                           "chapterNumber": n})
+                };
+                json!({"manga": with["manga"], "chapters": (1..=count).map(chapter).collect::<Vec<_>>()})
+            }
+            _ => json!([]),
+        })
+    }
+
+    fn is_running(&self) -> bool {
+        true
+    }
+}
+
+fn two_sources(folder: &Path) -> (breader::online::Series, Harness<'static, App>) {
+    let installed = ["A", "B"].map(|name| {
+        serde_json::json!({
+            "package": name, "name": name, "version": "1", "code": 1, "key": "ab", "icon": "",
+            "adult": false, "sources": [{"id": name, "name": name, "lang": "en"}],
+        })
+    });
+    let list = serde_json::json!({ "installed": installed });
+    std::fs::write(folder.join("online.json"), list.to_string()).unwrap();
+    let database = folder.join("reader.db");
+    let chapters = (1..=3)
+        .map(|n| {
+            let chapter = serde_json::json!({"url": format!("/A/c/{n}"), "name": format!("Chapter {n}"), "chapterNumber": n});
+            serde_json::from_value(chapter).unwrap()
+        })
+        .collect();
+    let old = breader::online::Series {
+        source: "A".into(),
+        site: "A".into(),
+        manga: breader::online::Manga(serde_json::json!({"url": "/A/m", "title": "Some Manga"})),
+        chapters,
+    };
+    {
+        let mut store = Store::open(&database).unwrap();
+        store.save_online(&old).unwrap();
+        let read = breader::store::Progress {
+            finished: true,
+            ..Default::default()
+        };
+        store
+            .save_progress(&old.chapter_id(&old.chapters[1]), &read)
+            .unwrap();
+        store.set_note(&old.id(), "keep this").unwrap();
+        let settings = Settings {
+            look_up: false,
+            ..Default::default()
+        };
+        store.save_settings(&settings).unwrap();
+    }
+    let place = folder.to_owned();
+    let window = Harness::builder()
+        .with_size(SIZE)
+        .with_step_dt(0.05)
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(move |cc| {
+            let online = Online::with(place, |_| Ok(std::sync::Arc::new(Two)))
+                .asking(Box::new(|_| anyhow::bail!("offline")));
+            App::with(cc, &database, None, online)
+        });
+    (old, window)
+}
+
+/// After a move, what the new source has of the series is in the library, with what was read.
+fn moved(database: &Path, old: &breader::online::Series, source: &str) {
+    let store = Store::open(database).unwrap();
+    assert!(
+        store.online_series(&old.id()).unwrap().is_none(),
+        "the old one is gone"
+    );
+    let new = breader::online::Series {
+        source: source.into(),
+        manga: breader::online::Manga(serde_json::json!({"url": format!("/{source}/m")})),
+        ..old.clone()
+    };
+    let new = store
+        .online_series(&new.id())
+        .unwrap()
+        .expect("the new one is there");
+    assert_eq!(new.chapters.len(), 4);
+    let progress = store.online_progress().unwrap();
+    let id = |n: usize| {
+        let url = format!("/{source}/c/{n}");
+        let chapter = new.chapters.iter().find(|c| c.url() == url).unwrap();
+        new.chapter_id(chapter)
+    };
+    assert!(progress[&id(2)].0.finished, "chapter 2 is still read");
+    assert!(!progress.contains_key(&id(3)));
+    assert_eq!(
+        store.marks().unwrap()[&new.id().to_lowercase()].1,
+        "keep this"
+    );
+}
+
+#[test]
+fn a_series_is_moved_to_another_source() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let (old, mut window) = two_sources(folder.path());
+    window.run_steps(3);
+    let press = |window: &mut Harness<'_, App>, name: &str| {
+        until(window, name, |w| {
+            w.query_by_role_and_label(Role::Button, name).is_some()
+        });
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(6);
+    };
+    press(&mut window, "Some Manga");
+    press(&mut window, "Move to another source");
+    picture(&mut window, "move series");
+    press(&mut window, "Some Manga (B)");
+    let database = folder.path().join("reader.db");
+    until(&mut window, "the move", |_| {
+        let store = Store::open(&database).unwrap();
+        store.online_series(&old.id()).unwrap().is_none()
+    });
+    moved(&database, &old, "B");
+}
+
+#[test]
+fn several_series_are_moved_to_a_source() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let (old, mut window) = two_sources(folder.path());
+    window.run_steps(3);
+    until(&mut window, "the series", |w| {
+        w.query_by_role_and_label(Role::Button, "Some Manga")
+            .is_some()
+    });
+    window
+        .get_by_role_and_label(Role::CheckBox, "Select Some Manga")
+        .click();
+    window.run_steps(4);
+    window.get_by_role_and_label(Role::Button, "More").click();
+    window.run_steps(4);
+    window.get_by_label("Move to a source").click();
+    window.run_steps(4);
+    picture(&mut window, "move several");
+    window.get_by_label("B").click();
+    window.run_steps(4);
+    let database = folder.path().join("reader.db");
+    until(&mut window, "the move", |_| {
+        let store = Store::open(&database).unwrap();
+        store.online_series(&old.id()).unwrap().is_none()
+    });
+    moved(&database, &old, "B");
+}
+
 /// Selects everything.
 fn select_all(window: &mut Harness<'_, App>) {
     window.key_press_modifiers(Modifiers::COMMAND, Key::A);

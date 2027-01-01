@@ -8,6 +8,7 @@ mod chapter;
 #[cfg(windows)]
 mod devtools;
 pub mod filters;
+pub mod migrate;
 mod names;
 pub mod runner;
 pub mod shop;

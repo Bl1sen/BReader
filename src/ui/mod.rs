@@ -12,6 +12,7 @@ mod home;
 mod icons;
 mod import;
 mod library;
+mod moving;
 mod online;
 mod pad;
 mod pane;
@@ -168,6 +169,8 @@ pub struct App {
     reading: HashMap<String, Arc<Series>>,
     /// Looks for new chapters.
     updates: Option<Receiver<Updates>>,
+    /// Moves series to other sources.
+    moving: Option<Receiver<Vec<moving::Moved>>>,
     /// Brings a backup in, or an older copy of the library back.
     importing: Option<import::Importing>,
     /// How many checks of sites there had been when covers were last tried again.
@@ -270,6 +273,7 @@ impl App {
             importing: None,
             checks: 0,
             scheduled: None,
+            moving: None,
             pad: Pad::new(ctx),
             updater: Updater::of_this_build(),
             downloader,
@@ -537,6 +541,14 @@ impl App {
             Some(Err(TryRecvError::Disconnected)) => self.updates = None,
             _ => {}
         }
+        match self.moving.as_ref().map(Receiver::try_recv) {
+            Some(Ok(moved)) => {
+                self.moving = None;
+                self.save_moved(moved);
+            }
+            Some(Err(TryRecvError::Disconnected)) => self.moving = None,
+            _ => {}
+        }
         self.collect_import(Some(ctx));
         let checks = self.online.checks();
         let again = checks != std::mem::replace(&mut self.checks, checks);
@@ -648,6 +660,42 @@ impl App {
         }
         if updates.check {
             text += " A site wants to check your browser. Open a series from it to do that.";
+        }
+        self.say(ViewportId::ROOT, text);
+        self.reload();
+    }
+
+    /// Puts moved series in the library in place of the old ones.
+    fn save_moved(&mut self, all: Vec<moving::Moved>) {
+        let (mut done, mut failed) = (0, Vec::new());
+        for moved in all {
+            match moved {
+                moving::Moved::Done(old, new) => {
+                    let library = &self.library;
+                    let carried = crate::online::migrate::carry(
+                        &old,
+                        &new,
+                        &library.online,
+                        &library.bookmarks,
+                    );
+                    match self.store.migrate(&old.id(), &new, &carried) {
+                        Ok(()) => {
+                            self.settings.move_series(&old.id(), &new.id());
+                            done += 1;
+                        }
+                        Err(error) => failed.push(format!("{} ({error:#})", old.manga.title())),
+                    }
+                }
+                moving::Moved::Failed(title, why) => failed.push(format!("{title} ({why})")),
+            }
+        }
+        let mut text = match done {
+            0 => "Nothing was moved.".to_owned(),
+            1 => "Moved 1 series.".to_owned(),
+            n => format!("Moved {n} series."),
+        };
+        if !failed.is_empty() {
+            text += &format!(" Not moved: {}.", failed.join("; "));
         }
         self.say(ViewportId::ROOT, text);
         self.reload();
@@ -1082,6 +1130,30 @@ impl App {
             Wish::History => {
                 self.save_all(true);
                 self.show_history(window);
+            }
+            Wish::Move(keys, target) => {
+                let old: Vec<Arc<Series>> = self
+                    .library
+                    .from_online()
+                    .filter(|s| keys.contains(&s.id()))
+                    .cloned()
+                    .collect();
+                if self.moving.is_some() {
+                    self.say(
+                        window,
+                        "Series are being moved already. Try again after that.",
+                    );
+                } else if !old.is_empty() {
+                    let count = old.len();
+                    let wake = ctx.clone();
+                    let (online, wake) = (self.online.clone(), move || wake.request_repaint());
+                    self.moving = Some(moving::start(old, target, online, wake));
+                    let text = match count {
+                        1 => "Moving the series.".to_owned(),
+                        n => format!("Moving {n} series."),
+                    };
+                    self.say(window, text);
+                }
             }
             Wish::Updates => {
                 let offset = self.store.local_offset().unwrap_or(0);

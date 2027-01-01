@@ -105,6 +105,27 @@ impl Settings {
         self.homes.series.insert(key.to_owned(), homes);
     }
 
+    /// Gives what is kept for a series, by its key, to the one it moved to. Its translators are
+    /// forgotten, as those of one source mean nothing at another.
+    pub fn move_series(&mut self, old: &str, new: &str) {
+        if let Some(homes) = self.homes.series.remove(old) {
+            self.homes.series.insert(new.to_owned(), homes);
+        }
+        let others = self.profiles.iter_mut().flat_map(|p| &mut p.categories);
+        for category in self.categories.iter_mut().chain(others) {
+            if category.picked.remove(old) {
+                category.picked.insert(new.to_owned());
+            }
+        }
+        if let Some(look) = self.looks.remove(old) {
+            self.looks.insert(new.to_owned(), look);
+        }
+        if self.hidden.remove(old) {
+            self.hidden.insert(new.to_owned());
+        }
+        self.translators.remove(old);
+    }
+
     /// Takes a series out of the open profile. Returns whether it is still in another one.
     pub fn take_series(&mut self, key: &str, folder: i64) -> bool {
         let mut homes = self.homes_of_series(key, folder);
@@ -182,6 +203,37 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moved_series_keeps_its_settings() {
+        let mut settings = Settings::default();
+        let mut shelf = named("Shelf");
+        shelf.picked.insert("old".into());
+        settings.categories.push(shelf.clone());
+        settings.profiles.push(Profile {
+            id: 2,
+            name: "Other".into(),
+            categories: vec![shelf],
+        });
+        settings.homes.series.insert("old".into(), [1, 2].into());
+        settings
+            .looks
+            .insert("old".into(), crate::store::Look::of(&Settings::default()));
+        settings.hidden.insert("old".into());
+        settings
+            .translators
+            .insert("old".into(), ["A".into()].into());
+        settings.move_series("old", "new");
+        assert!(settings.categories[0].picked.contains("new"));
+        assert!(!settings.categories[0].picked.contains("old"));
+        let other = settings.profiles.iter().find(|p| p.id == 2).unwrap();
+        assert!(other.categories[0].picked.contains("new"));
+        assert_eq!(settings.homes.series.get("new"), Some(&[1, 2].into()));
+        assert!(settings.looks.contains_key("new") && !settings.looks.contains_key("old"));
+        assert!(settings.hidden.contains("new"));
+        // The translators of one source mean nothing at another.
+        assert!(settings.translators.is_empty());
+    }
 
     fn named(name: &str) -> Category {
         Category {

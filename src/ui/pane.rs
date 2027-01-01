@@ -64,6 +64,8 @@ pub enum Wish {
     History,
     /// Opens the chapters that came last.
     Updates,
+    /// Moves these online series, by their keys, to another source.
+    Move(Vec<String>, super::moving::Target),
     /// Pauses downloading, or goes on.
     PauseDownloads(bool),
     /// Moves these waiting chapters to before the one named, or to the end.

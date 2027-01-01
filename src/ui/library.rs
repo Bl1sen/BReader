@@ -141,6 +141,7 @@ enum Bulk {
     Status,
     Profiles,
     Remove,
+    Move,
 }
 
 /// What came of it.
@@ -167,13 +168,37 @@ fn acts(series: &[&Series], settings: &Settings) -> Vec<Act<Bulk>> {
     }
     if series.iter().any(|s| s.online.is_some()) {
         acts.push(Act::new(Bulk::Remove, "Remove", true));
+        acts.push(Act::new(Bulk::Move, "Move to a source", true));
     }
     acts
 }
 
 /// Does one of these, or draws its menu.
-fn bulk(ui: &mut Ui, what: Bulk, series: &[&Series], settings: &mut Settings, to: &mut Bulked) {
+fn bulk(
+    ui: &mut Ui,
+    what: Bulk,
+    series: &[&Series],
+    (settings, sources): (&mut Settings, &[(String, String)]),
+    to: &mut Bulked,
+) {
     match what {
+        Bulk::Move => {
+            let online = series.iter().filter(|s| s.online.is_some());
+            let keys: Vec<String> = online.map(|s| s.key.clone()).collect();
+            ui.label(format!("Move {} online series to", keys.len()))
+                .on_hover_text("Each goes to what the source finds of the same title");
+            if sources.is_empty() {
+                ui.label("No sources are installed");
+            }
+            for (id, name) in sources {
+                if ui.button(name).clicked() {
+                    let target = super::moving::Target::Source(id.clone(), name.clone());
+                    to.wish = Some(Wish::ask(pane::Wish::Move(keys.clone(), target)));
+                    to.done = true;
+                    ui.close();
+                }
+            }
+        }
         Bulk::Mark(read) => {
             let volumes = series.iter().flat_map(|s| s.volumes.iter().cloned());
             to.wish = Some(Wish::ask(pane::Wish::Mark(volumes.collect(), read)));
@@ -1109,8 +1134,9 @@ impl Page {
                     }
                     if self.marks.count() > 1 && self.marks.has(&series.key) {
                         let acts = acts(&chosen, settings);
+                        let sources = self.online.offered(settings);
                         let mut run = |ui: &mut Ui, what| {
-                            bulk(ui, what, &chosen, settings, &mut bulked);
+                            bulk(ui, what, &chosen, (settings, &sources), &mut bulked);
                         };
                         response.context_menu(|ui| select::menu(ui, &acts, &mut run));
                         continue;
@@ -1130,7 +1156,7 @@ impl Page {
                             more.push(Act::new(Bulk::Profiles, "Profiles", true));
                         }
                         select::menu(ui, &more, &mut |ui, what| {
-                            bulk(ui, what, &[series], settings, &mut single);
+                            bulk(ui, what, &[series], (settings, &[]), &mut single);
                         });
                     });
                     if single.category {
@@ -1143,8 +1169,9 @@ impl Page {
             });
         if self.marks.is_on() {
             let acts = acts(&chosen, settings);
+            let sources = self.online.offered(settings);
             select::bar(ui, page, &mut self.marks, &names, &acts, &mut |ui, what| {
-                bulk(ui, what, &chosen, settings, &mut bulked);
+                bulk(ui, what, &chosen, (settings, &sources), &mut bulked);
             });
         }
         if bulked.category {
