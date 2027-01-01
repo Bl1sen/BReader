@@ -25,10 +25,13 @@ const PLACE: Option<&str> = option_env!("MANGA_DOWNLOADS");
 /// Each release has a higher one than those before it.
 const NUMBER: Option<&str> = option_env!("MANGA_BUILD");
 
-/// How the app and the program for extensions are called in a download.
+/// How the app and the program for extensions are called in a download. The app keeps the name it
+/// had before it was BReader: copies from then look for this file, and take no download without it.
+/// Whatever the app is called now, the file takes its place.
 pub const APP: &str = "manga-reader.exe";
 pub const RUNNER: &str = "runner";
-/// Beside the app. Holds what is needed for an update, and nothing of the user.
+/// Beside the app. Holds what is needed for an update, and nothing of the user. Old copies write
+/// here too, so it keeps the old name, as `SIGN` does.
 pub const WORKSHOP: &str = "manga-reader-update";
 /// Inside of it: the next version, and the note that says it is whole.
 pub const NEW: &str = "new";
@@ -131,7 +134,7 @@ impl Updater {
                 // Or looking again would hide it at once.
                 updater.looked = Some(Instant::now());
             } else if sign() == UPDATED {
-                let text = format!("Manga Reader was updated to version {}.", version());
+                let text = format!("BReader was updated to version {}.", version());
                 *lock(&shared.news) = Some(text);
             }
         }
@@ -228,7 +231,7 @@ impl Shared {
         })?;
         // Another window of the app may be a program of its own, and at this too.
         let Some(_held) = hold(&workshop)? else {
-            bail!("Another Manga Reader is getting the new version already");
+            bail!("Another BReader is getting the new version already");
         };
         if ready(&workshop).is_some_and(|there| there.build >= release.build) {
             return Ok(Some(release.version));
@@ -416,7 +419,7 @@ pub fn put_in_place(exe: &Path, saved_in: &Path, patience: Duration) -> Result<(
     let folder = exe.parent().context("The app is in no folder")?;
     let workshop = folder.join(WORKSHOP);
     let Some(_held) = hold(&workshop)? else {
-        bail!("Another Manga Reader is busy with it");
+        bail!("Another BReader is busy with it");
     };
     let new = workshop.join(NEW);
     // Part by part, so that whatever else is in these folders stays.
@@ -460,7 +463,7 @@ pub fn put_in_place(exe: &Path, saved_in: &Path, patience: Duration) -> Result<(
             Err(error) => {
                 let _ = fs::remove_dir(&old);
                 return Err(error).context(
-                    "The app's files are in use. Close all Manga Reader windows and start it again",
+                    "The app's files are in use. Close all BReader windows and start it again",
                 );
             }
         }

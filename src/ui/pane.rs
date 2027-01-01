@@ -25,7 +25,7 @@ use eframe::egui::{
 };
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Instant};
 
-const NAME: &str = "Manga Reader";
+const NAME: &str = "BReader";
 const STRIP: f32 = 46.0;
 
 /// Where a book opens.

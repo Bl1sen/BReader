@@ -2,9 +2,7 @@
 
 mod backup;
 
-use eframe::egui::{Key, Modifiers, PointerButton, Vec2, accesskit::Role, pos2, vec2};
-use egui_kittest::{Harness, kittest::Queryable};
-use manga_reader::{
+use breader::{
     about::About,
     book::Direction,
     home::Home,
@@ -17,6 +15,8 @@ use manga_reader::{
     ui::{App, Button, Program},
     update::Updater,
 };
+use eframe::egui::{Key, Modifiers, PointerButton, Vec2, accesskit::Role, pos2, vec2};
+use egui_kittest::{Harness, kittest::Queryable};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -1139,7 +1139,7 @@ fn a_chapter_is_read_from_an_online_source() {
         }),
         ..Default::default()
     };
-    let key = manga_reader::online::series_id("7", "/manga/1");
+    let key = breader::online::series_id("7", "/manga/1");
     let mut store = Store::open(&database).unwrap();
     store.save_looked(&key, &looked).unwrap();
     drop(store);
@@ -2388,7 +2388,7 @@ fn parts_of_the_left_menu_fold_up() {
         let store = Store::open(&folder.path().join("reader.db")).unwrap();
         let mut settings = Settings::default();
         for name in ["Favourites", "For later"] {
-            settings.categories.push(manga_reader::store::Category {
+            settings.categories.push(breader::store::Category {
                 name: name.into(),
                 ..Default::default()
             });
@@ -2703,7 +2703,7 @@ fn a_backup_becomes_a_new_profile() {
     let file = folder.path().join("app.mihon.tachibk");
     std::fs::write(&file, backup::sample()).unwrap();
     let stored = || Store::open(&folder.path().join("reader.db")).unwrap();
-    let mine = manga_reader::store::Category {
+    let mine = breader::store::Category {
         name: "Best".into(),
         ..Default::default()
     };
@@ -2813,7 +2813,7 @@ fn several_series_are_changed_at_once() {
         let store = Store::open(&database).unwrap();
         let mut settings = Settings::default();
         settings.add_profile("Second");
-        settings.categories.push(manga_reader::store::Category {
+        settings.categories.push(breader::store::Category {
             name: "Favourites".into(),
             ..Default::default()
         });

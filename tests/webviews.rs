@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PROGRAM: &str = env!("CARGO_BIN_EXE_manga-reader");
+const PROGRAM: &str = env!("CARGO_BIN_EXE_breader");
 
 /// What a site was asked: path, method, headers (names in lower case) and body.
 #[derive(Clone, Debug)]

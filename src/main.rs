@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use manga_reader::{
+use breader::{
     home::Home,
     online::{
         self,
@@ -25,11 +25,13 @@ fn main() -> eframe::Result {
     if update::at_start(&home.current()) {
         return Ok(());
     }
+    // Only now, as the version that ends up running is the one that knows the new name.
+    home.carry_over();
     // Asked now, as the answer may change once the file is moved.
     let exe = std::env::current_exe().ok();
     let first = std::env::args_os().nth(1).map(Into::into);
     let result = eframe::run_native(
-        "Manga Reader",
+        "BReader",
         ui::options(),
         Box::new(|cc| Ok(Box::new(ui::Program::new(cc, home, first)))),
     );

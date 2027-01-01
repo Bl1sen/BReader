@@ -200,7 +200,7 @@ mod tests {
     use super::*;
 
     fn answer(status: u16, body: Value) -> Online {
-        let folder = std::env::temp_dir().join("manga-reader-no-such-folder");
+        let folder = std::env::temp_dir().join("breader-no-such-folder");
         Online::with(folder, |_| bail!("no sources")).asking(Box::new(move |_| {
             Ok(Reply {
                 status,

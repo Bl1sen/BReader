@@ -3,7 +3,7 @@
 mod backup;
 
 use backup::{bytes, chapter, manga, packed, page, read, sample};
-use manga_reader::{
+use breader::{
     library::{Library, State, is_finished},
     mihon::{self, Backup},
     mine::{Gone, Mine},
@@ -35,7 +35,7 @@ fn fill(folder: &Path, store: &mut Store) -> Settings {
     std::fs::write(books.join("1.png"), "a page").unwrap();
     store.add_folder(&folder.join("Manga")).unwrap();
     let number = store.folders().unwrap()[0].0;
-    let found = manga_reader::shelf::find(&folder.join("Manga")).unwrap();
+    let found = breader::shelf::find(&folder.join("Manga")).unwrap();
     store.save_found(number, &found).unwrap();
     let series = |url: &str, title: &str, chapters: &[&str]| Series {
         source: "7".into(),
@@ -84,7 +84,7 @@ fn mine(store: &Store, settings: &Settings) -> (Mine, Gone) {
     (mine, gone)
 }
 
-fn of<'a>(library: &'a Library, title: &str) -> &'a manga_reader::library::Series {
+fn of<'a>(library: &'a Library, title: &str) -> &'a breader::library::Series {
     library.series.iter().find(|s| s.title == title).unwrap()
 }
 
@@ -92,7 +92,7 @@ fn titles(library: &Library) -> Vec<&str> {
     library.series.iter().map(|s| &s.title[..]).collect()
 }
 
-fn labels(series: &manga_reader::library::Series) -> Vec<&str> {
+fn labels(series: &breader::library::Series) -> Vec<&str> {
     series.volumes.iter().map(|v| &v.label[..]).collect()
 }
 

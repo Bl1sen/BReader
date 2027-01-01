@@ -56,7 +56,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist/runner
-          cp target/release/manga-reader.exe dist/
+          cp target/release/breader.exe dist/BReader.exe
           cp -R runner/build/install/manga-runner/lib dist/runner/
           cp runner/LICENSE runner/LICENSE-injekt runner/README.md dist/runner/
           "$JAVA_HOME/bin/jlink" --output dist/runner/jre \
@@ -78,7 +78,7 @@ jobs:
           path: target/tmp/screens
       - uses: actions/upload-artifact@v4
         with:
-          name: Manga Reader
+          name: BReader
           path: dist
       # The app looks for latest.json, and compares "build" with its own number.
       - name: Publish this version
@@ -95,11 +95,15 @@ jobs:
             echo "Version $VERSION is published already."
             exit 0
           fi
+          # For people: the app by its name.
+          (cd dist && 7z a -tzip -mx=7 ../BReader.zip . > /dev/null)
+          # For updates: copies from before BReader take no download without manga-reader.exe in it.
+          mv dist/BReader.exe dist/manga-reader.exe
           file=Manga-Reader.zip
           (cd dist && 7z a -tzip -mx=7 "../$file" . > /dev/null)
           sum=$(sha256sum "$file" | cut -d ' ' -f 1)
           printf '{"build":%s,"version":"%s","file":"%s","sha256":"%s"}\n' \
             "$MANGA_BUILD" "$VERSION" "$file" "$sum" | tee latest.json
-          notes="Download $file, unzip all of it, and start manga-reader.exe. Later versions arrive by themselves."
-          gh release create "v$VERSION" "$file" latest.json -R "$DOWNLOADS" \
-            --title "Manga Reader $VERSION" --notes "$notes" --latest
+          notes="Download BReader.zip, unzip all of it, and start BReader.exe. Later versions arrive by themselves. $file is for updates."
+          gh release create "v$VERSION" BReader.zip "$file" latest.json -R "$DOWNLOADS" \
+            --title "BReader $VERSION" --notes "$notes" --latest

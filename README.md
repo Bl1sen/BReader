@@ -1,4 +1,4 @@
-# Manga Reader PC
+# BReader
 
 A manga and webtoon reader for Windows, made in Rust.
 
@@ -38,13 +38,15 @@ Some sites check your browser first (Cloudflare). Then a small window opens, you
 
 Some sources need a browser of their own, to run a site's scripts. They get a hidden one, with the same WebView2 and site sessions as the check window. If such a source wants you to do something on its page, such as sign in, its window shows itself, and closing it goes back. Online sources have one limit so far: there are no search filters.
 
-Keep the `runner` folder next to `manga-reader.exe`. It runs the extensions. Extensions are programs made by other people, so only add stores you trust.
+Keep the `runner` folder next to `BReader.exe`. It runs the extensions. Extensions are programs made by other people, so only add stores you trust.
 
 ## Getting it
 
-Download `Manga-Reader.zip` from [the newest release](https://github.com/Bl1sen/Manga-Reader-Downloads/releases/latest), unzip all of it, and start `manga-reader.exe`. Keep it in a folder of your own, not in `C:\Program Files`, where the app may not change its own files.
+Download `BReader.zip` from [the newest release](https://github.com/Bl1sen/Manga-Reader-Downloads/releases/latest), unzip all of it, and start `BReader.exe`. Keep it in a folder of your own, not in `C:\Program Files`, where the app may not change its own files.
 
 Every change on `main` becomes a release there, made by `.github/workflows/windows.yml` with the secret `DOWNLOADS_TOKEN`: a fine-grained key that may write the contents of that repository only. Publishing fails once the key has expired, until a new one is stored.
+
+Each release also has `Manga-Reader.zip`, which is what the app downloads to update itself. It holds the app as `manga-reader.exe`, the name copies from before BReader look for. An update puts it in place of the running app, whatever that is called, so a copy that was once Manga Reader keeps its old file name and its shortcuts.
 
 ## Building
 
@@ -68,9 +70,9 @@ At the first start, the app asks for one folder and keeps everything there. "Cha
 | `library-copies` | The library as it was before each import |
 | A folder for each source | Downloaded chapters |
 
-Two things are elsewhere. `%LOCALAPPDATA%\Manga Reader\folder.json` only says where your folder is, so that a new version of the app finds it too. Pages of an open CBR, 7z or online chapter are in Windows' temporary folder until you close it.
+Two things are elsewhere. `%LOCALAPPDATA%\BReader\folder.json` only says where your folder is, so that a new version of the app finds it too. Pages of an open CBR, 7z or online chapter are in Windows' temporary folder until you close it.
 
-Older versions kept everything in `%LOCALAPPDATA%\Manga Reader`. It moves when you choose your folder.
+The app was called Manga Reader before. It still finds your folder through `%LOCALAPPDATA%\Manga Reader\folder.json`, writes that down under the new name, and leaves the old note for older copies. Your folder does not move, and the library keeps its name `manga-reader.db`. Versions older than that kept everything in `%LOCALAPPDATA%\Manga Reader`. It moves when you choose your folder.
 
 ## How it is put together
 

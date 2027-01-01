@@ -1,7 +1,7 @@
 //! Online sources with a runner that only pretends, and once with the real one.
 
 use anyhow::{Result, bail};
-use manga_reader::{
+use breader::{
     about::About,
     downloads::{self, Downloader},
     library::{Library, ONLINE},
@@ -240,7 +240,7 @@ fn several(store: &mut Store) -> (Series, Vec<String>) {
 fn chapters_are_downloaded_into_folders() {
     let folder = tempfile::tempdir().unwrap();
     let (_, online) = site(folder.path());
-    let root = manga_reader::book::whole_path(folder.path());
+    let root = breader::book::whole_path(folder.path());
     let database = root.join("reader.db");
     let mut store = Store::open(&database).unwrap();
     let (series, ids) = several(&mut store);
@@ -258,12 +258,12 @@ fn chapters_are_downloaded_into_folders() {
     assert_eq!(files[&ids[2]], place.join("Chapter2.cbz"));
     wait("the end", || loader.states().is_empty().then_some(()));
     for file in files.values() {
-        assert_eq!(manga_reader::book::open(file).unwrap().len(), 2);
+        assert_eq!(breader::book::open(file).unwrap().len(), 2);
     }
 
     // Also with the save folder in the library, every series is there once.
     store.add_folder(&root).unwrap();
-    let found = manga_reader::shelf::find(&root).unwrap();
+    let found = breader::shelf::find(&root).unwrap();
     assert_eq!(found.len(), 3);
     store.save_found(1, &found).unwrap();
     let library = Library::load(&store).unwrap();
@@ -296,7 +296,7 @@ fn only_chosen_translators_are_read() {
     let some = load(&store);
     assert_eq!((some.shown(), some.current()), (vec![1], Some(1)));
     store.mark(&some.volumes[1..2], true).unwrap();
-    assert_eq!(load(&store).state(), manga_reader::library::State::Finished);
+    assert_eq!(load(&store).state(), breader::library::State::Finished);
     assert_eq!(series.next(0, |c| c.group() == "Ash"), Some(2));
     assert_eq!(series.next(0, |c| c.group() == "Birch"), None);
 

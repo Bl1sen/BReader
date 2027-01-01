@@ -1,5 +1,5 @@
 [package]
-name = "manga-reader"
+name = "breader"
 version = "0.1.0"
 edition = "2024"
 description = "A manga and webtoon reader for PC"

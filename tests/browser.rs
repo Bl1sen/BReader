@@ -1,7 +1,7 @@
 //! The real browser window, with a site on this PC that checks its visitors.
 #![cfg(windows)]
 
-use manga_reader::online::browser::{Session, Visit};
+use breader::online::browser::{Session, Visit};
 use std::{
     io::{BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PROGRAM: &str = env!("CARGO_BIN_EXE_manga-reader");
+const PROGRAM: &str = env!("CARGO_BIN_EXE_breader");
 /// The script stands for the user, who takes a moment.
 const CHECK: &str = "<title>Check</title><body style='font:24px sans-serif;padding:40px'>\
     <h1>Are you human?</h1><p>This is a stand-in for a site's check.</p>\

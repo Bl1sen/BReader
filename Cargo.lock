@@ -582,6 +582,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "breader"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "eframe",
+ "egui_kittest",
+ "fast_image_resize",
+ "flate2",
+ "hayro",
+ "image",
+ "quick-xml 0.43.0",
+ "rfd",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sevenz-rust2",
+ "sha2",
+ "tempfile",
+ "unrar",
+ "ureq",
+ "webview2-com",
+ "windows",
+ "windows-core",
+ "windows-sys 0.61.2",
+ "winit",
+ "winresource",
+ "wry",
+ "zip",
+]
+
+[[package]]
 name = "brotli"
 version = "8.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2720,38 +2752,6 @@ name = "lzma-rust2"
 version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20067898f0c218545f6e00c366a15d9e266ef4214de13dd68923f4d57a62ce9f"
-
-[[package]]
-name = "manga-reader"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64",
- "eframe",
- "egui_kittest",
- "fast_image_resize",
- "flate2",
- "hayro",
- "image",
- "quick-xml 0.43.0",
- "rfd",
- "rusqlite",
- "serde",
- "serde_json",
- "sevenz-rust2",
- "sha2",
- "tempfile",
- "unrar",
- "ureq",
- "webview2-com",
- "windows",
- "windows-core",
- "windows-sys 0.61.2",
- "winit",
- "winresource",
- "wry",
- "zip",
-]
 
 [[package]]
 name = "markup5ever"

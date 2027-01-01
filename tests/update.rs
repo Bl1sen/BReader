@@ -1,6 +1,6 @@
 //! The app replaces itself by a new version, with real files.
 
-use manga_reader::update::{APP, NEW, NOTE, Now, RUNNER, Release, Updater, WORKSHOP, put_in_place};
+use breader::update::{APP, NEW, NOTE, Now, RUNNER, Release, Updater, WORKSHOP, put_in_place};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -66,6 +66,22 @@ fn only_the_app_is_replaced() {
     assert!(!folder.join(WORKSHOP).join(NOTE).exists());
 }
 
+/// Copies from before the new name look for this very file in a download, and never update
+/// without it. So every download keeps it, and whatever the app is called now takes its place.
+#[test]
+fn an_app_by_the_new_name_takes_the_download_of_the_old() {
+    assert_eq!(APP, "manga-reader.exe");
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path();
+    installed(folder);
+    let exe = folder.join("BReader.exe");
+    fs::rename(folder.join(APP), &exe).unwrap();
+    put_in_place(&exe, folder, Duration::ZERO).unwrap();
+    assert_eq!(read(exe), "new app");
+    assert!(!folder.join(APP).exists());
+    assert_kept(folder);
+}
+
 #[test]
 fn an_update_cut_short_is_finished_at_the_next_start() {
     let folder = tempfile::tempdir().unwrap();
@@ -86,7 +102,7 @@ fn what_the_user_saved_is_never_replaced() {
     let folder = tempfile::tempdir().unwrap();
     let folder = folder.path();
     let exe = installed(folder);
-    let saved = folder.join("runner/lib/Manga Reader");
+    let saved = folder.join("runner/lib/BReader");
     put(saved.join("manga-reader.db"), "library");
     let error = put_in_place(&exe, &saved, Duration::ZERO).unwrap_err();
     assert!(error.to_string().contains("save folder"), "{error:#}");
@@ -119,7 +135,7 @@ fn the_real_app_replaces_itself() {
     let folder = tempfile::tempdir().unwrap();
     let folder = folder.path();
     let exe = installed(folder);
-    fs::copy(env!("CARGO_BIN_EXE_manga-reader"), &exe).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_breader"), &exe).unwrap();
     // Some small program in place of the new version, which would open a window.
     let small = if cfg!(windows) {
         PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/whoami.exe")

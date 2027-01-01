@@ -1,6 +1,6 @@
 //! The librarian with real files, without a window.
 
-use manga_reader::{
+use breader::{
     library::{Ask, Librarian, News, State},
     store::Store,
 };
@@ -56,8 +56,8 @@ fn new_changed_and_missing_books_are_noticed() {
     );
 
     // A book opened later is the same one as in the library.
-    let opened = manga_reader::book::open(&root.join("Akira/Volume 1")).unwrap();
-    let whole = manga_reader::book::whole_path(&root);
+    let opened = breader::book::open(&root.join("Akira/Volume 1")).unwrap();
+    let whole = breader::book::whole_path(&root);
     if whole == root {
         assert_eq!(opened.id, akira.volumes[0].id);
     }
@@ -99,7 +99,7 @@ fn speed() {
         }
     }
     let start = Instant::now();
-    let found = manga_reader::shelf::find(&root).unwrap();
+    let found = breader::shelf::find(&root).unwrap();
     println!("walk of {}: {:?}", found.len(), start.elapsed());
     let database = folder.path().join("reader.db");
     let mut store = Store::open(&database).unwrap();
@@ -108,7 +108,7 @@ fn speed() {
     store.save_found(1, &found).unwrap();
     println!("save: {:?}", start.elapsed());
     let start = Instant::now();
-    let library = manga_reader::library::Library::load(&store).unwrap();
+    let library = breader::library::Library::load(&store).unwrap();
     println!("load of {}: {:?}", library.series.len(), start.elapsed());
     let start = Instant::now();
     let librarian = Librarian::new(database, folder.path().join("covers.db"), || {});

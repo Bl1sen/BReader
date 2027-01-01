@@ -33,7 +33,7 @@ pub const SIZE: Vec2 = vec2(1280.0, 860.0);
 /// How every window begins.
 pub fn window() -> ViewportBuilder {
     ViewportBuilder::default()
-        .with_title("Manga Reader")
+        .with_title("BReader")
         .with_icon(icon())
         .with_inner_size(SIZE)
         .with_min_inner_size(vec2(720.0, 520.0))

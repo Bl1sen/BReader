@@ -1,7 +1,7 @@
 //! A library that the app saved before there were ratings, downloads, translators and profiles.
 //! `files/library-4.db` was written by that version.
 
-use manga_reader::{
+use breader::{
     library::Library,
     online::{Chapter, Series},
     profiles::Profile,

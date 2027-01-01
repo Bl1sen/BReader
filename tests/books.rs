@@ -1,6 +1,6 @@
 //! Real files of every kind. Each page is one shade of grey, ten times its number.
 
-use manga_reader::book::{self, Book, Direction};
+use breader::book::{self, Book, Direction};
 use std::{
     fs::File,
     io::Write,

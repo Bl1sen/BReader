@@ -24,7 +24,9 @@ pub const COPIES: &str = "library-copies";
 /// What the browser window keeps, inside of `ONLINE`.
 const SESSIONS: &str = "online/browser";
 /// The name of the folder itself, and the library while it is being copied.
-const NAME: &str = "Manga Reader";
+const NAME: &str = "BReader";
+/// What the app was called before. Its folders are still looked in.
+const OLD_NAME: &str = "Manga Reader";
 const PART: &str = "manga-reader.db.part";
 const NOTE: &str = "folder.json";
 /// How long to wait for files that are still in use.
@@ -67,6 +69,8 @@ pub struct Home {
     usual: PathBuf,
     /// What is suggested at the first start.
     suggested: PathBuf,
+    /// The same two as they were while the app had its old name.
+    before: Option<(PathBuf, PathBuf)>,
 }
 
 /// What choosing a folder would do.
@@ -84,7 +88,33 @@ pub enum Plan {
 
 impl Home {
     pub fn new(usual: PathBuf, suggested: PathBuf) -> Self {
-        Self { usual, suggested }
+        Self {
+            usual,
+            suggested,
+            before: None,
+        }
+    }
+
+    /// Also looks where the app kept things under its old name.
+    pub fn after(mut self, usual: PathBuf, suggested: PathBuf) -> Self {
+        self.before = Some((usual, suggested));
+        self
+    }
+
+    /// Writes down under the new name where everything is, if only the old name knew it. The old
+    /// note stays for older copies of the app. Nothing is moved, and a failure changes nothing.
+    pub fn carry_over(&self) {
+        if note_in(&self.usual).is_some() {
+            return;
+        }
+        let Some((usual, _)) = &self.before else {
+            return;
+        };
+        let known =
+            note_in(usual).or_else(|| usual.join(DATABASE).is_file().then(|| usual.clone()));
+        if let Some(folder) = known {
+            let _ = self.note(&folder);
+        }
     }
 
     /// The one of the person at this PC.
@@ -96,25 +126,37 @@ impl Home {
             .or_else(|| home.as_ref().map(|home| home.join(".local/share")))
             .unwrap_or_else(std::env::temp_dir);
         let usual = base.join(NAME);
-        let suggested = home.map_or_else(|| usual.clone(), |home| home.join(NAME));
-        Self { usual, suggested }
+        let suggested = home
+            .as_ref()
+            .map_or_else(|| usual.clone(), |home| home.join(NAME));
+        let old = base.join(OLD_NAME);
+        let old_suggested = home.map_or_else(|| old.clone(), |home| home.join(OLD_NAME));
+        Self::new(usual, suggested).after(old, old_suggested)
     }
 
     /// What was chosen. `None` at the first start.
     pub fn chosen(&self) -> Option<PathBuf> {
-        let text = fs::read(self.usual.join(NOTE)).ok()?;
-        Some(serde_json::from_slice::<Note>(&text).ok()?.folder)
+        note_in(&self.usual).or_else(|| note_in(&self.before.as_ref()?.0))
     }
 
     /// Where everything is now, if there is anything.
     pub fn current(&self) -> PathBuf {
-        self.chosen().unwrap_or_else(|| self.usual.clone())
+        self.chosen()
+            .or_else(|| {
+                let (old, _) = self.before.as_ref()?;
+                old.join(DATABASE).is_file().then(|| old.clone())
+            })
+            .unwrap_or_else(|| self.usual.clone())
     }
 
     /// What to offer first.
     pub fn suggestion(&self) -> PathBuf {
         self.chosen().unwrap_or_else(|| {
-            if self.suggested.exists() {
+            if let Some((_, old)) = &self.before
+                && old.join(DATABASE).is_file()
+            {
+                old.clone()
+            } else if self.suggested.exists() {
                 inside(&self.suggested)
             } else {
                 self.suggested.clone()
@@ -219,9 +261,17 @@ pub fn inside(picked: &Path) -> PathBuf {
     let empty = fs::read_dir(picked).is_ok_and(|mut all| all.next().is_none());
     if ours || empty {
         picked.to_owned()
+    } else if picked.join(OLD_NAME).join(DATABASE).is_file() {
+        picked.join(OLD_NAME)
     } else {
         picked.join(NAME)
     }
+}
+
+/// Where a note says everything is.
+fn note_in(usual: &Path) -> Option<PathBuf> {
+    let text = fs::read(usual.join(NOTE)).ok()?;
+    Some(serde_json::from_slice::<Note>(&text).ok()?.folder)
 }
 
 /// Never leaves half a file behind.
@@ -274,7 +324,7 @@ fn settle(folder: &Path) -> Result<()> {
         };
         work().with_context(|| {
             format!(
-                "{} is in use. Close other Manga Reader windows and try again",
+                "{} is in use. Close other BReader windows and try again",
                 file.display()
             )
         })?;
@@ -412,7 +462,7 @@ mod tests {
     };
 
     fn home(folder: &Path) -> Home {
-        Home::new(folder.join("usual"), folder.join("new/Manga Reader"))
+        Home::new(folder.join("usual"), folder.join("new/BReader"))
     }
 
     fn fill(folder: &Path, title: &str) -> Store {
@@ -622,5 +672,103 @@ mod tests {
         assert_eq!(inside(all.path()), all.path().join(NAME));
         fs::write(all.path().join(DATABASE), "x").unwrap();
         assert_eq!(inside(all.path()), all.path());
+    }
+
+    /// As it is for someone who used the app while it was still called Manga Reader.
+    fn renamed(folder: &Path) -> Home {
+        home(folder).after(folder.join("old usual"), folder.join("old suggested"))
+    }
+
+    fn note_in(usual: &Path, folder: &Path) {
+        fs::create_dir_all(usual).unwrap();
+        let note = serde_json::to_vec(&Note {
+            folder: folder.to_owned(),
+        })
+        .unwrap();
+        fs::write(usual.join(NOTE), note).unwrap();
+    }
+
+    #[test]
+    fn the_folder_chosen_under_the_old_name_is_found() {
+        let all = tempfile::tempdir().unwrap();
+        let mine = all.path().join("mine");
+        note_in(&all.path().join("old usual"), &mine);
+        let home = renamed(all.path());
+        assert_eq!(home.chosen(), Some(mine.clone()));
+        assert_eq!(home.current(), mine);
+    }
+
+    #[test]
+    fn the_old_folder_itself_may_be_the_chosen_one() {
+        let all = tempfile::tempdir().unwrap();
+        let old = all.path().join("old usual");
+        fill(&old, "mine");
+        note_in(&old, &old);
+        let home = renamed(all.path());
+        assert_eq!(home.current(), old);
+        assert_eq!(home.plan(&old), Plan::Stay);
+    }
+
+    #[test]
+    fn a_library_from_before_notes_in_the_old_folder_is_found() {
+        let all = tempfile::tempdir().unwrap();
+        let old = all.path().join("old usual");
+        fill(&old, "mine");
+        let home = renamed(all.path());
+        assert_eq!(home.chosen(), None);
+        assert_eq!(home.current(), old);
+        let new = home.suggestion();
+        assert_eq!(home.plan(&new), Plan::Move);
+    }
+
+    #[test]
+    fn a_note_under_the_new_name_wins() {
+        let all = tempfile::tempdir().unwrap();
+        let (older, newer) = (all.path().join("older"), all.path().join("newer"));
+        note_in(&all.path().join("old usual"), &older);
+        note_in(&all.path().join("usual"), &newer);
+        assert_eq!(renamed(all.path()).current(), newer);
+    }
+
+    #[test]
+    fn the_old_note_is_carried_over_and_kept() {
+        let all = tempfile::tempdir().unwrap();
+        let mine = all.path().join("mine");
+        note_in(&all.path().join("old usual"), &mine);
+        renamed(all.path()).carry_over();
+        // Without the old name, only what was carried over is left to find it.
+        assert_eq!(home(all.path()).chosen(), Some(mine));
+        // Older copies of the app still find it too.
+        assert!(all.path().join("old usual").join(NOTE).is_file());
+    }
+
+    #[test]
+    fn a_library_in_the_old_folder_is_carried_over_where_it_is() {
+        let all = tempfile::tempdir().unwrap();
+        let old = all.path().join("old usual");
+        fill(&old, "mine");
+        renamed(all.path()).carry_over();
+        assert_eq!(home(all.path()).current(), old);
+        assert_eq!(title(&old), "mine");
+    }
+
+    #[test]
+    fn nothing_is_carried_over_for_someone_new() {
+        let all = tempfile::tempdir().unwrap();
+        renamed(all.path()).carry_over();
+        assert!(!all.path().join("usual").exists());
+    }
+
+    #[test]
+    fn a_library_by_the_old_name_is_offered() {
+        let all = tempfile::tempdir().unwrap();
+        let old = all.path().join("old suggested");
+        fill(&old, "mine");
+        assert_eq!(renamed(all.path()).suggestion(), old);
+        // And found in a folder that is picked.
+        let picked = all.path().join("picked");
+        fill(&picked.join(OLD_NAME), "mine");
+        fs::write(picked.join("other file"), "x").unwrap();
+        assert_eq!(inside(&picked), picked.join(OLD_NAME));
     }
 }
