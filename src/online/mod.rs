@@ -1,14 +1,18 @@
 //! Manga from the internet. The app itself knows no site: extension stores are added by their
 //! links, their extensions are installed from there, and `runner` runs them.
 
+pub mod browser;
 pub mod catalogue;
 mod chapter;
 mod names;
 pub mod runner;
 pub mod shop;
+#[cfg(windows)]
+mod window;
 
 use crate::home::write_whole;
 use anyhow::{Context, Result, bail};
+use browser::{Challenge, Session, Visit, host};
 pub use names::{
     chapter_id, choices, cover_id, either, icon_id, is_online, is_picture, series_id, series_of,
 };
@@ -17,15 +21,22 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use shop::{Extension, Shop};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard, TryLockError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 const LARGEST_JAR: u64 = 64 << 20;
 const LARGEST_ICON: u64 = 4 << 20;
 const LIST_FILE: &str = "online.json";
+/// What the browser window keeps, such as the sessions of sites.
+const BROWSER: &str = "browser";
+/// Different sites that may want a check for one question, such as one for its pictures.
+const CHECKS: usize = 3;
 
 /// A store that was added.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -43,6 +54,9 @@ pub struct Source {
     pub lang: String,
     #[serde(rename = "supportsLatest", default)]
     pub latest: bool,
+    /// The address of the site, if there is one.
+    #[serde(rename = "baseUrl", default, skip_serializing_if = "String::is_empty")]
+    pub base: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -266,14 +280,16 @@ impl Answers for Runner {
     }
 }
 
+/// Opens the browser window and waits for it.
+type Browse = Box<dyn Fn(&Visit, &dyn Fn() -> bool) -> Result<Session> + Send + Sync>;
 type Start = Box<dyn Fn(&Path) -> Result<Arc<dyn Answers>> + Send + Sync>;
 
 /// Started with the first question, as many people never ask one.
 #[derive(Default)]
 struct Running {
     runner: Option<Arc<dyn Answers>>,
-    /// The extensions it has loaded, by package.
-    loaded: HashSet<String>,
+    /// The extensions it has loaded, by package, with their sources as they are now.
+    loaded: HashMap<String, Vec<Source>>,
 }
 
 /// Everything here may take long, except `state`, so it is not for the window's own thread.
@@ -286,6 +302,17 @@ pub struct Online {
     /// Asks the catalogue, not before the time beside it.
     ask: catalogue::Ask,
     next_question: Mutex<Instant>,
+    browse: Browse,
+    /// Held while the window is open, so there is never a second one.
+    /// Says when it was last closed, by the name of the site.
+    window: Mutex<HashMap<String, Instant>>,
+    /// The site it is open for.
+    checking: Mutex<Option<String>>,
+    /// How often it has been closed.
+    checks: AtomicUsize,
+    /// Called when the window opens.
+    wake: Box<dyn Fn() + Send + Sync>,
+    closed: AtomicBool,
 }
 
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -330,6 +357,12 @@ impl Online {
             ask: catalogue::usual(agent.clone()),
             next_question: Mutex::new(Instant::now()),
             agent,
+            browse: Box::new(|visit, stop| visit.open(&std::env::current_exe()?, stop)),
+            window: Mutex::default(),
+            checking: Mutex::default(),
+            checks: AtomicUsize::new(0),
+            wake: Box::new(|| {}),
+            closed: AtomicBool::new(false),
         };
         online.sweep();
         online
@@ -339,6 +372,36 @@ impl Online {
     pub fn asking(mut self, ask: catalogue::Ask) -> Self {
         self.ask = ask;
         self
+    }
+
+    /// For tests, which have nobody to pass a check.
+    pub fn browsing(
+        mut self,
+        browse: impl Fn(&Visit, &dyn Fn() -> bool) -> Result<Session> + Send + Sync + 'static,
+    ) -> Self {
+        self.browse = Box::new(browse);
+        self
+    }
+
+    /// `wake` is called when the browser window opens, and is followed by an answer once it closed.
+    pub fn waking(mut self, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        self.wake = Box::new(wake);
+        self
+    }
+
+    /// The site whose check is waiting for the user in the browser window.
+    pub fn checking(&self) -> Option<String> {
+        lock(&self.checking).clone()
+    }
+
+    /// Changes whenever something that a site refused may work now.
+    pub fn checks(&self) -> usize {
+        self.checks.load(Ordering::Relaxed)
+    }
+
+    /// Closes the browser window for good, as the app ends.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Relaxed);
     }
 
     pub fn state(&self) -> Arc<State> {
@@ -477,8 +540,10 @@ impl Online {
         let sources = {
             let mut running = lock(&self.running);
             let runner = self.runner(&mut running)?;
-            load(&*runner, &file, key).inspect(|_| {
-                running.loaded.insert(extension.package.clone());
+            load(&*runner, &file, key).inspect(|sources| {
+                running
+                    .loaded
+                    .insert(extension.package.clone(), sources.clone());
             })
         };
         let sources = match sources {
@@ -534,6 +599,26 @@ impl Online {
         Ok(runner)
     }
 
+    /// The runner with the extension of this source in it, and the source as it is now.
+    fn ready(&self, source: &str) -> Result<(Arc<dyn Answers>, Source)> {
+        let state = self.state();
+        let has = |i: &&Installed| i.sources.iter().any(|s| s.id == source);
+        let installed = state.installed.iter().find(has).context(
+            "The extension for this source is not installed. You find it under Online sources",
+        )?;
+        let mut running = lock(&self.running);
+        let runner = self.runner(&mut running)?;
+        if !running.loaded.contains_key(&installed.package) {
+            let file = self.jar(&installed.package, installed.code);
+            let sources = load(&*runner, &file, &installed.key)
+                .with_context(|| format!("{} could not be started", installed.name))?;
+            running.loaded.insert(installed.package.clone(), sources);
+        }
+        let mut now = running.loaded[&installed.package].iter();
+        let now = now.find(|s| s.id == source).cloned();
+        Ok((runner, now.context("The extension has lost this source")?))
+    }
+
     /// Asks a source something, after loading its extension if that has not been done.
     fn ask(
         &self,
@@ -542,24 +627,108 @@ impl Online {
         mut with: Value,
         stop: &dyn Fn() -> bool,
     ) -> Result<Value> {
-        let state = self.state();
-        let has = |i: &&Installed| i.sources.iter().any(|s| s.id == source);
-        let installed = state.installed.iter().find(has).context(
-            "The extension for this source is not installed. You find it under Online sources",
-        )?;
-        let runner = {
-            let mut running = lock(&self.running);
-            let runner = self.runner(&mut running)?;
-            if !running.loaded.contains(&installed.package) {
-                let file = self.jar(&installed.package, installed.code);
-                load(&*runner, &file, &installed.key)
-                    .with_context(|| format!("{} could not be started", installed.name))?;
-                running.loaded.insert(installed.package.clone());
-            }
-            runner
-        };
+        let (runner, _) = self.ready(source)?;
         with["source"] = source.into();
         runner.call(what, with, stop)
+    }
+
+    /// Like `ask`, for what the user is waiting for: if the site wants to check its visitor first,
+    /// the user can do that in a window, and then the site is asked again.
+    fn ask_checked(
+        &self,
+        source: &str,
+        what: &str,
+        with: Value,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Value> {
+        let mut checked = HashSet::new();
+        loop {
+            let began = Instant::now();
+            let error = match self.ask(source, what, with.clone(), stop) {
+                Ok(answer) => return Ok(answer),
+                Err(error) => error,
+            };
+            let Some(challenge) = error.downcast_ref::<Challenge>() else {
+                return Err(error);
+            };
+            let url = challenge.url.clone();
+            if checked.len() == CHECKS || !checked.insert(host(&url).to_owned()) {
+                return Err(Challenge { url, again: true }.into());
+            }
+            self.visit(&url, false, began, stop)?;
+        }
+    }
+
+    /// Opens the browser window, and gives the runner what the site left there. Whoever asked the
+    /// site before another thread's window was closed does not get one of their own.
+    fn visit(&self, url: &str, stay: bool, began: Instant, stop: &dyn Fn() -> bool) -> Result<()> {
+        let stop = || stop() || self.closed.load(Ordering::Relaxed);
+        let mut closed = loop {
+            if stop() {
+                bail!("Cancelled");
+            }
+            match self.window.try_lock() {
+                Ok(closed) => break closed,
+                Err(TryLockError::Poisoned(closed)) => break closed.into_inner(),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        };
+        let site = host(url).to_owned();
+        if !stay && closed.get(&site).is_some_and(|at| *at >= began) {
+            return Ok(());
+        }
+        *lock(&self.checking) = Some(site.clone());
+        (self.wake)();
+        let visit = Visit {
+            url: url.to_owned(),
+            folder: self.folder.join(BROWSER),
+            stay,
+        };
+        let session = crate::no_panic(|| (self.browse)(&visit, &stop));
+        *lock(&self.checking) = None;
+        let taken = session.and_then(|session| {
+            let runner = self.runner(&mut lock(&self.running))?;
+            let with = json!({"url": url, "agent": session.agent, "cookies": session.cookies});
+            runner.call("session", with, &stop)
+        });
+        closed.insert(site, Instant::now());
+        self.checks.fetch_add(1, Ordering::Relaxed);
+        taken.map(drop)
+    }
+
+    /// Opens the site of a source in the browser window until the user closes it.
+    pub fn open_site(&self, source: &str) -> Result<()> {
+        let (_, source) = self.ready(source)?;
+        if source.base.is_empty() {
+            bail!("{} has no site to open", source.name);
+        }
+        self.visit(&source.base, true, Instant::now(), &|| false)
+    }
+
+    pub fn has_sessions(&self) -> bool {
+        self.folder.join(BROWSER).is_dir()
+    }
+
+    /// Forgets everything that sites know this app by, as if it had never been there.
+    pub fn forget_sessions(&self) -> Result<()> {
+        let Ok(_closed) = self.window.try_lock() else {
+            bail!("Close the browser window first");
+        };
+        let runner = self.runner(&mut lock(&self.running))?;
+        runner.call("forgetSessions", json!({}), &|| false)?;
+        let folder = self.folder.join(BROWSER);
+        let start = Instant::now();
+        // The browser lets go of its files a moment after its window is closed.
+        while let Err(error) = std::fs::remove_dir_all(&folder) {
+            if !folder.exists() {
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(5) {
+                return Err(error).context("The browser's own files could not be deleted");
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Ok(())
     }
 
     pub fn list(&self, source: &str, list: &List, page: usize) -> Result<Found> {
@@ -568,7 +737,7 @@ impl Online {
             List::Latest => ("latest", json!({"page": page})),
             List::Search(query) => ("search", json!({"page": page, "query": query})),
         };
-        let mut answer = self.ask(source, what, with, &|| false)?;
+        let mut answer = self.ask_checked(source, what, with, &|| false)?;
         let manga: Vec<Manga> = serde_json::from_value(answer["mangas"].take())?;
         Ok(Found {
             manga: manga.into_iter().filter(|m| !m.url().is_empty()).collect(),
@@ -577,9 +746,13 @@ impl Online {
     }
 
     /// Asks the source for the details and chapters as they are now.
-    pub fn update(&self, series: &Series) -> Result<Series> {
+    /// Nobody is there to pass a check if it happens in the `background`.
+    pub fn update(&self, series: &Series, background: bool) -> Result<Series> {
         let with = json!({"manga": series.manga, "chapters": series.chapters});
-        let mut answer = self.ask(&series.source, "update", with, &|| false)?;
+        let mut answer = match background {
+            true => self.ask(&series.source, "update", with, &|| false)?,
+            false => self.ask_checked(&series.source, "update", with, &|| false)?,
+        };
         let mut manga = Manga(answer["manga"].take());
         // Some sources only say these in their lists.
         for name in ["title", "thumbnailUrl"] {
@@ -600,7 +773,7 @@ impl Online {
     }
 
     pub fn settings(&self, source: &str) -> Result<Vec<Setting>> {
-        let answer = self.ask(source, "settings", json!({}), &|| false)?;
+        let answer = self.ask_checked(source, "settings", json!({}), &|| false)?;
         Ok(serde_json::from_value(answer)?)
     }
 
@@ -615,20 +788,35 @@ impl Online {
     /// A picture that `cover_id` or `icon_id` names.
     pub fn picture(&self, id: &str) -> Result<Vec<u8>> {
         if let Some((source, link)) = names::cover_of(id) {
-            return self.fetch(&source, json!({"url": link}), &|| false);
+            // Covers load by themselves, so they never open the browser window.
+            let file = self.ask(&source, "download", json!({"url": link}), &|| false)?;
+            return take_file(&file);
         }
         let link = names::icon_of(id).context("This is not an online picture")?;
         self.download(&link, LARGEST_ICON)
     }
+}
 
-    /// Loads a file the way the source wants it.
-    fn fetch(&self, source: &str, with: Value, stop: &dyn Fn() -> bool) -> Result<Vec<u8>> {
-        let answer = self.ask(source, "download", with, stop)?;
-        let file = Path::new(answer.as_str().context("The source sent no file")?);
-        let bytes = std::fs::read(file)?;
-        let _ = std::fs::remove_file(file);
-        Ok(bytes)
-    }
+#[cfg_attr(not(windows), allow(unused_variables))]
+/// Makes this program the browser window.
+pub fn show_browser(visit: Visit) {
+    #[cfg(windows)]
+    window::run(visit);
+    #[cfg(not(windows))]
+    println!(
+        "{}",
+        json!(browser::Said::Problem(
+            "Site checks only work on Windows".into()
+        ))
+    );
+}
+
+/// Reads a file that the runner has loaded, and deletes it.
+fn take_file(answer: &Value) -> Result<Vec<u8>> {
+    let file = Path::new(answer.as_str().context("The source sent no file")?);
+    let bytes = std::fs::read(file)?;
+    let _ = std::fs::remove_file(file);
+    Ok(bytes)
 }
 
 fn load(runner: &dyn Answers, file: &Path, key: &str) -> Result<Vec<Source>> {

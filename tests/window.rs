@@ -5,13 +5,20 @@ use egui_kittest::{Harness, kittest::Queryable};
 use manga_reader::{
     about::About,
     home::Home,
-    online::{Answers, Online, catalogue::Reply},
+    online::{
+        Answers, Online,
+        browser::{Challenge, Session},
+        catalogue::Reply,
+    },
     store::{Looked, Settings, Store},
     ui::{App, Button, Program},
 };
 use std::{
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -1019,6 +1026,90 @@ fn a_chapter_is_read_from_an_online_source() {
     picture(&mut window, "online-library");
     press(&mut window, "Continue Manga 1");
     until_page(&mut window, 0);
+}
+
+/// The same site, once the user has passed its check.
+struct Strict(Site, AtomicBool);
+
+impl Answers for Strict {
+    fn call(
+        &self,
+        what: &str,
+        with: serde_json::Value,
+        stop: &dyn Fn() -> bool,
+    ) -> anyhow::Result<serde_json::Value> {
+        match what {
+            "session" => self.1.store(true, Ordering::Relaxed),
+            "load" => return self.0.call(what, with, stop),
+            _ if self.1.load(Ordering::Relaxed) => return self.0.call(what, with, stop),
+            _ => anyhow::bail!(Challenge {
+                url: "https://some-site.test/list".into(),
+                again: false
+            }),
+        }
+        Ok(serde_json::json!(true))
+    }
+
+    fn is_running(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_source_goes_on_once_its_check_is_passed() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let list = serde_json::json!({"installed": [{
+        "package": "a.b", "name": "Some Site", "version": "1.6.2", "code": 1, "key": "ab",
+        "icon": "", "adult": false, "sources": [{"id": "7", "name": "Some Site", "lang": "en"}],
+    }]});
+    std::fs::write(folder.path().join("online.json"), list.to_string()).unwrap();
+    let database = folder.path().join("reader.db");
+    let place = folder.path().to_owned();
+    let (close, closed) = std::sync::mpsc::channel::<()>();
+    let closed = std::sync::Mutex::new(closed);
+    let mut window = Harness::builder()
+        .with_size(SIZE)
+        .with_step_dt(0.05)
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(move |cc| {
+            let site = Strict(Site(place.clone()), AtomicBool::new(false));
+            let site = std::sync::Arc::new(site);
+            let online = Online::with(place, move |_| Ok(site.clone()))
+                .asking(Box::new(|_| anyhow::bail!("offline")))
+                .browsing(move |_, _| {
+                    closed.lock().unwrap().recv()?;
+                    Ok(Session {
+                        agent: String::new(),
+                        cookies: Vec::new(),
+                    })
+                });
+            App::with(cc, &database, None, online)
+        });
+    window.run_steps(3);
+    for name in ["Online", "Some Site"] {
+        until(&mut window, name, |w| {
+            w.query_by_role_and_label(Role::Button, name).is_some()
+        });
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(4);
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    window.run_steps(4);
+    picture(&mut window, "online-check");
+    assert!(
+        window
+            .query_by_role_and_label(Role::Button, "Manga 7")
+            .is_none()
+    );
+    close.send(()).unwrap();
+    until(&mut window, "covers", |w| {
+        w.query_by_role_and_label(Role::Button, "Manga 7").is_some()
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    window.run_steps(20);
+    picture(&mut window, "online-checked");
 }
 
 /// A catalogue that knows two series.

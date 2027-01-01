@@ -24,7 +24,7 @@ use crate::{
     covers::Covers,
     home::{COVERS, ONLINE},
     library::{Ask, Librarian, Library},
-    online::{Online, Series, series_of},
+    online::{Online, Series, browser::Challenge, series_of},
     scout::{self, Job, Scout},
     store::{Settings, Store},
 };
@@ -55,21 +55,28 @@ const SAVE_AFTER: Duration = Duration::from_millis(600);
 
 /// A short message at the bottom of the window that goes away by itself.
 #[derive(Default)]
-struct Toast(Option<(String, Instant)>);
+struct Toast {
+    now: Option<(String, Instant)>,
+    /// Shown for as long as it is here, when there is nothing else.
+    lasting: Option<String>,
+}
 
 impl Toast {
     fn say(&mut self, text: impl Into<String>) {
-        self.0 = Some((text.into(), Instant::now() + Duration::from_secs(4)));
+        self.now = Some((text.into(), Instant::now() + Duration::from_secs(4)));
     }
 
     fn show(&mut self, ui: &Ui) {
-        let Some((text, until)) = &self.0 else { return };
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            self.0 = None;
-            return;
-        }
-        ui.ctx().request_repaint_after(left);
+        let left = |until: Instant| until.saturating_duration_since(Instant::now());
+        self.now.take_if(|(_, until)| left(*until).is_zero());
+        let text = match (&self.now, &self.lasting) {
+            (Some((text, until)), _) => {
+                ui.ctx().request_repaint_after(left(*until));
+                text
+            }
+            (None, Some(text)) => text,
+            (None, None) => return,
+        };
         let window = ui.max_rect();
         let painter = ui
             .ctx()
@@ -108,6 +115,14 @@ enum Picking {
     Library,
 }
 
+/// What looking for new chapters found.
+struct Updates {
+    found: Vec<Series>,
+    failed: usize,
+    /// Some failed because their site wants to check its visitor.
+    check: bool,
+}
+
 type Picked = (ViewportId, Picking, Receiver<Option<PathBuf>>);
 
 pub struct App {
@@ -132,8 +147,10 @@ pub struct App {
     online: Arc<Online>,
     /// Online series that a chapter was opened from, by id.
     reading: HashMap<String, Arc<Series>>,
-    /// Looks for new chapters. Says what it found, and how many sources failed.
-    updates: Option<Receiver<(Vec<Series>, usize)>>,
+    /// Looks for new chapters.
+    updates: Option<Receiver<Updates>>,
+    /// How many checks of sites there had been when covers were last tried again.
+    checks: usize,
     /// Covers made and to make.
     busy: Option<(usize, usize)>,
     pad: Pad,
@@ -157,7 +174,8 @@ impl App {
     }
 
     fn begin(ctx: &Context, database: &Path, first: Option<PathBuf>, online: Online) -> Self {
-        let online = Arc::new(online);
+        let wake = ctx.clone();
+        let online = Arc::new(online.waking(move || wake.request_repaint()));
         theme::install(ctx);
         std::thread::spawn(book::clear_leftovers);
         let mut toast = Toast::default();
@@ -211,6 +229,7 @@ impl App {
             online,
             reading: HashMap::new(),
             updates: None,
+            checks: 0,
             pad: Pad::new(ctx),
         };
         if let Some(path) = first {
@@ -357,12 +376,24 @@ impl App {
             _ => {}
         }
         match self.updates.as_ref().map(Receiver::try_recv) {
-            Some(Ok((found, failed))) => {
+            Some(Ok(updates)) => {
                 self.updates = None;
-                self.save_updates(&found, failed);
+                self.save_updates(&updates);
             }
             Some(Err(TryRecvError::Disconnected)) => self.updates = None,
             _ => {}
+        }
+        let checks = self.online.checks();
+        let again = checks != std::mem::replace(&mut self.checks, checks);
+        let waiting = self.online.checking().map(|site| {
+            format!("{site} is open in a small browser window. The app goes on once it closes.")
+        });
+        for pane in &mut self.panes {
+            pane.toast.lasting.clone_from(&waiting);
+            if again {
+                // Their covers may load now.
+                pane.page.pictures.look_again();
+            }
         }
         match self.librarian.news() {
             Some(Ok(news)) => {
@@ -418,9 +449,9 @@ impl App {
         }
     }
 
-    fn save_updates(&mut self, found: &[Series], failed: usize) {
+    fn save_updates(&mut self, updates: &Updates) {
         let mut new = 0;
-        for series in found {
+        for series in &updates.found {
             // It may have been taken out of the library meanwhile.
             if !self.library.series.iter().any(|s| s.key == series.id()) {
                 continue;
@@ -441,8 +472,11 @@ impl App {
             1 => "1 new chapter online.".to_owned(),
             new => format!("{new} new chapters online."),
         };
-        if failed > 0 {
-            text += &format!(" {failed} series could not be checked.");
+        if updates.failed > 0 {
+            text += &format!(" {} series could not be looked at.", updates.failed);
+        }
+        if updates.check {
+            text += " A site wants to check your browser. Open a series from it to do that.";
         }
         self.say(ViewportId::ROOT, text);
         self.reload();
@@ -462,14 +496,23 @@ impl App {
         let (send, updates) = channel();
         let (online, ctx) = (self.online.clone(), ctx.clone());
         std::thread::spawn(move || {
+            let mut check = false;
             let found: Vec<Series> = all
                 .iter()
-                .filter_map(|series| crate::no_panic(|| online.update(series)).ok())
+                .filter_map(|series| {
+                    crate::no_panic(|| online.update(series, true))
+                        .inspect_err(|error| check |= error.is::<Challenge>())
+                        .ok()
+                })
                 // A site that shows no chapters at all is more likely broken than empty.
                 .filter(|series| !series.chapters.is_empty())
                 .collect();
             let failed = all.len() - found.len();
-            let _ = send.send((found, failed));
+            let _ = send.send(Updates {
+                found,
+                failed,
+                check,
+            });
             ctx.request_repaint();
         });
         self.updates = Some(updates);
@@ -713,6 +756,12 @@ fn open_online(online: &Arc<Online>, series: Option<&Series>, id: &str) -> Resul
     });
     let book = online.open(series, place)?;
     Ok(Opened { book, next })
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.online.close();
+    }
 }
 
 impl eframe::App for App {

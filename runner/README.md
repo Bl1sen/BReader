@@ -6,7 +6,7 @@ This folder is a changed copy of the `host` folder of [NanoYomi](https://github.
 
 What was changed here:
 
-- Everything for passing Cloudflare checks is gone. A site that wants one is reported to the app as `challenge`.
+- Everything that passed Cloudflare checks by itself is gone. A site that wants one is reported to the app as `challenge`. The app lets the user pass it in a browser window, and hands over that browser's cookies and user agent with `session`. `forgetSessions` drops them.
 - There is no web view. An extension that needs one gets the error `NEEDS_BROWSER` at once.
 - Injekt is built from source, because it is only published on JitPack.
 

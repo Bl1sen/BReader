@@ -101,6 +101,8 @@ struct Browse {
     more: bool,
     problem: Option<String>,
     task: Option<Task<Found>>,
+    /// Its site is open in the browser window.
+    visit: Option<Task<()>>,
 }
 
 struct Opened {
@@ -134,6 +136,7 @@ pub struct Page {
     asked: bool,
     refresh: Option<Task<()>>,
     adding: Option<Task<String>>,
+    forgetting: Option<Task<()>>,
     /// Installing and removing, by package.
     busy: HashMap<String, Task<String>>,
     /// What went wrong with an extension last.
@@ -169,6 +172,7 @@ impl Browse {
             more: true,
             problem: None,
             task: None,
+            visit: None,
         }
     }
 
@@ -214,7 +218,7 @@ impl Opened {
         Self {
             series,
             problem: None,
-            task: Some(Task::new(ctx, move || online.update(&asked))),
+            task: Some(Task::new(ctx, move || online.update(&asked, false))),
         }
     }
 }
@@ -241,6 +245,7 @@ impl Page {
             asked: false,
             refresh: None,
             adding: None,
+            forgetting: None,
             busy: HashMap::new(),
             problems: HashMap::new(),
             problem: None,
@@ -354,6 +359,11 @@ impl Page {
                 say = Some(format!("{name} was added."));
             }
             Some(Err(error)) => self.problem = Some(format!("{error:#}.")),
+            None => {}
+        }
+        match take(&mut self.forgetting) {
+            Some(Ok(())) => say = Some("The app is signed out of all sites.".to_owned()),
+            Some(Err(error)) => say = Some(format!("{error:#}.")),
             None => {}
         }
         if let Some(Err(error)) = take(&mut self.refresh) {
@@ -492,6 +502,16 @@ impl Page {
                         theme::one_line(ui, &store.link, theme::text(14.0), theme::FAINT, width);
                     ui.label(link);
                 });
+            }
+            if self.forgetting.is_some() {
+                ui.add(egui::Spinner::new().size(24.0));
+            } else if self.online.has_sessions()
+                && theme::button(ui, None, "Forget site sessions", false)
+                    .on_hover_text("Signs out of every site, and clears the checks you passed")
+                    .clicked()
+            {
+                let online = self.online.clone();
+                self.forgetting = Some(Task::new(&ctx, move || online.forget_sessions()));
             }
 
             // One line per extension, first those that are installed.
@@ -657,6 +677,11 @@ impl Page {
         let grid = Grid::new(width, around.settings.cover_size, browse.found.len());
         let before = top + 62.0;
         let mut near = false;
+        match take(&mut browse.visit) {
+            Some(Ok(())) => browse.show(browse.list.clone()),
+            Some(Err(error)) => go = Some(Go::Say(format!("{error:#}."))),
+            None => {}
+        }
         let salt = (&browse.source.id, format!("{:?}", browse.list));
         ScrollArea::vertical()
             .id_salt(salt)
@@ -688,6 +713,18 @@ impl Page {
                             browse.show(chosen);
                         }
                     }
+                }
+                if browse.visit.is_some() {
+                    line.add(egui::Spinner::new().size(24.0));
+                } else if theme::button(&mut line, None, "Open its site", false)
+                    .on_hover_text(
+                        "Opens a small browser window, to sign in or to complete a check. The \
+                         source goes on with that once you close it",
+                    )
+                    .clicked()
+                {
+                    let (online, id) = (online.clone(), browse.source.id.clone());
+                    browse.visit = Some(Task::new(&ctx, move || online.open_site(&id)));
                 }
                 for place in grid.visible(view, before) {
                     let Some(manga) = browse.found.get(place) else {
