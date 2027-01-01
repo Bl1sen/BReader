@@ -664,7 +664,7 @@ impl Page {
                     self.home();
                     self.finder = true;
                 }
-                if !self.downloads.is_empty() || self.downloading {
+                {
                     let on = self.downloading && !self.online.is_open();
                     let mut row = Row::new(icons::DOWN, "Downloads").on(on);
                     let coming = queue::count(&self.downloads);

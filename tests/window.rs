@@ -3182,10 +3182,11 @@ fn the_downloads_page_shows_every_series() {
         w.query_by_label("Nothing is downloading.").is_some()
     });
     press(&mut window, "All series");
+    // Still there, to look in later.
     assert!(
         window
             .query_by_role_and_label(Role::Button, "Downloads")
-            .is_none()
+            .is_some()
     );
     let left = Store::open(&database).unwrap().wanted().unwrap();
     assert!(left.is_empty(), "{left:?}");
