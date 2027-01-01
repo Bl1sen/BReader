@@ -97,7 +97,7 @@ struct Opened {
 struct Opening {
     window: ViewportId,
     place: Place,
-    /// The book whose tab it takes, for `Place::Instead`.
+    /// The book before it, for `Place::Ahead`.
     after: Option<String>,
     result: Receiver<Result<Opened>>,
 }
@@ -226,6 +226,11 @@ impl App {
         self.panes[0].reader().map(|r| (r.page(), r.is_shown()))
     }
 
+    /// For tests: the book being read.
+    pub fn title(&self) -> Option<&str> {
+        self.panes[0].reader().map(|r| r.book.title.as_str())
+    }
+
     /// For tests: the panel being read, counted from 0, and how many there are on these pages.
     pub fn panel(&self) -> Option<(usize, usize)> {
         self.panes[0].reader().map(Reader::panel)
@@ -278,7 +283,7 @@ impl App {
     }
 
     fn open(&mut self, path: PathBuf, place: Place, window: ViewportId, ctx: &Context) {
-        let after = (place == Place::Instead)
+        let after = (place == Place::Ahead)
             .then(|| self.panes.iter().find(|p| p.id == window)?.reader())
             .flatten()
             .map(|reader| reader.book.id.clone());
@@ -306,10 +311,10 @@ impl App {
             let _ = send.send(opened);
             ctx.request_repaint();
         });
-        if place != Place::Behind {
+        if !matches!(place, Place::Behind | Place::Ahead) {
             // Only the last one chosen, after several clicks.
             self.opening
-                .retain(|o| o.window != window || o.place == Place::Behind || o.after != after);
+                .retain(|o| o.window != window || matches!(o.place, Place::Behind | Place::Ahead));
         }
         self.opening.push(Opening {
             window,
@@ -407,9 +412,10 @@ impl App {
                 }
                 Ok(Err(error)) => {
                     let Opening { window, after, .. } = self.opening.remove(at);
-                    self.say(window, format!("{error:#}"));
-                    if let Some((pane, tab)) = self.leaving(window, after.as_deref()) {
-                        self.panes[pane].tabs[tab].stay();
+                    let before = after.as_deref().and_then(|id| self.waiting(id));
+                    // Nobody has to know before the end is reached.
+                    if after.is_none() || before.is_some_and(Reader::stay) {
+                        self.say(window, format!("{error:#}"));
                     }
                 }
                 Err(TryRecvError::Disconnected) => {
@@ -490,10 +496,10 @@ impl App {
         self.updates = Some(updates);
     }
 
-    /// The window and the tab of a book that waits for the one after it.
-    fn leaving(&self, window: ViewportId, after: Option<&str>) -> Option<(usize, usize)> {
-        let pane = self.panes.iter().position(|p| p.id == window)?;
-        Some((pane, self.panes[pane].leaving(after?)?))
+    /// The open book of this name that waits for the one after it.
+    fn waiting(&mut self, id: &str) -> Option<&mut Reader> {
+        let mut tabs = self.panes.iter_mut().flat_map(|p| &mut p.tabs);
+        tabs.find_map(|reader| reader.waiting(id))
     }
 
     fn start(
@@ -504,11 +510,6 @@ impl App {
         window: ViewportId,
         ctx: &Context,
     ) {
-        let leaving = self.leaving(window, after);
-        if place == Place::Instead && leaving.is_none() {
-            // Closed or paged back in the meantime.
-            return;
-        }
         if let Some((series, at)) = self.library.find(&opened.book.id) {
             let label = &series.volumes[at].label;
             if *label != series.title {
@@ -526,7 +527,7 @@ impl App {
         let mut at = self.panes.iter().position(|p| p.id == window).unwrap_or(0);
         if place == Place::Window {
             at = self.add_window(ctx);
-        } else if place != Place::Instead
+        } else if place != Place::Ahead
             && let Some(tab) = self.panes[at].tabs.iter().position(|r| r.book.id == id)
         {
             let start = opened.book.start;
@@ -543,9 +544,12 @@ impl App {
             None
         });
         let reader = Reader::new(opened.book, opened.next, progress.unwrap_or_default(), ctx);
-        if let Some((pane, tab)) = leaving {
-            let mut old = self.panes[pane].replace(tab, reader);
-            self.save(&mut old, true, window);
+        if let Some(after) = after {
+            let settings = self.settings.clone();
+            // Unless it was closed in the meantime.
+            if let Some(before) = self.waiting(after) {
+                before.get_ready(reader, &settings);
+            }
         } else {
             self.panes[at].add(reader, place);
         }
@@ -574,6 +578,10 @@ impl App {
     }
 
     fn save(&mut self, reader: &mut Reader, now: bool, window: ViewportId) {
+        reader.each(&mut |reader| self.save_one(reader, now, window));
+    }
+
+    fn save_one(&mut self, reader: &mut Reader, now: bool, window: ViewportId) {
         let after = if now { Duration::ZERO } else { SAVE_AFTER };
         if let Some(progress) = reader.unsaved(after)
             && let Err(error) = self.store.save_progress(&reader.book.id, &progress)
@@ -723,16 +731,16 @@ impl App {
 
     fn show_pane(&mut self, at: usize, ui: &mut Ui, pads: &Pads) -> Vec<Wish> {
         let window = self.panes[at].id;
-        let shown = Shown {
-            library: &self.library,
-            settings: &mut self.settings,
-            recent: &self.recent,
-            busy: self.busy,
-            opening: self
-                .opening
-                .iter()
-                .any(|o| o.window == window && o.place != Place::Behind),
-        };
+        let shown =
+            Shown {
+                library: &self.library,
+                settings: &mut self.settings,
+                recent: &self.recent,
+                busy: self.busy,
+                opening: self.opening.iter().any(|o| {
+                    o.window == window && !matches!(o.place, Place::Behind | Place::Ahead)
+                }) || self.panes[at].reader().is_some_and(Reader::is_leaving),
+            };
         self.panes[at].show(ui, shown, pads)
     }
 }

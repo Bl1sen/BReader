@@ -31,8 +31,8 @@ const STRIP: f32 = 46.0;
 pub enum Place {
     /// In a new tab, shown at once.
     Here,
-    /// Instead of the book being read.
-    Instead,
+    /// Out of sight, to be read on into from the book before it.
+    Ahead,
     /// In a new tab, for later.
     Behind,
     Window,
@@ -144,23 +144,6 @@ impl Pane {
         }
     }
 
-    /// The tab that waits for the book after this one, unless it was closed or paged back.
-    pub fn leaving(&self, id: &str) -> Option<usize> {
-        let mut tabs = self.tabs.iter();
-        tabs.position(|r| r.is_leaving() && r.book.id == id)
-    }
-
-    /// Goes on in the same tab. Returns the book that was there.
-    pub fn replace(&mut self, at: usize, mut reader: Reader) -> Reader {
-        reader.take_over(&self.tabs[at]);
-        if self.active == Some(at) {
-            self.toast.say(reader.book.title.clone());
-        } else {
-            reader.rest();
-        }
-        std::mem::replace(&mut self.tabs[at], reader)
-    }
-
     pub fn show_tab(&mut self, tab: Option<usize>) {
         if self.active == tab {
             return;
@@ -173,8 +156,7 @@ impl Pane {
 
     /// Takes a tab out. Shows the library after a single book, and otherwise a neighbour.
     fn take(&mut self, at: usize, home: bool) -> Box<Reader> {
-        let mut reader = self.tabs.remove(at);
-        reader.settle();
+        let reader = self.tabs.remove(at);
         self.active = match self.active {
             Some(now) if now == at => {
                 (!home && !self.tabs.is_empty()).then(|| at.min(self.tabs.len() - 1))
@@ -435,7 +417,7 @@ impl Pane {
                     ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
                 }
             }
-            reader::Wish::Open(path) => wishes.push(Wish::Open(path, Place::Instead)),
+            reader::Wish::Ahead(path) => wishes.push(Wish::Open(path, Place::Ahead)),
             reader::Wish::Do(action) => {
                 self.general(action, &ctx, wishes);
             }

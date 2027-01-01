@@ -180,8 +180,19 @@ fn the_place_is_remembered_and_the_next_volume_follows() {
     until_page(&mut window, 1);
     window.key_press(Key::End);
     until_page(&mut window, 3);
+    // The first page of the next volume has been made by now, and is there at once.
+    settle(&mut window);
     window.key_press(Key::Space);
+    window.run_steps(2);
+    assert_eq!(window.state().reading(), Some((0, true)));
+    assert_eq!(window.state().title(), Some("Volume 2"));
+    // Back is the last page again, and on from there the first.
+    window.key_press(Key::ArrowRight);
+    until_page(&mut window, 3);
+    assert_eq!(window.state().title(), Some("Volume 1"));
+    window.key_press(Key::ArrowLeft);
     until_page(&mut window, 0);
+    assert_eq!(window.state().title(), Some("Volume 2"));
     window.key_press(Key::End);
     until_page(&mut window, 1);
     // Nothing comes after the last one.
@@ -218,6 +229,14 @@ fn the_next_volume_can_wait_for_a_click() {
     until_page(&mut window, 0);
 }
 
+/// Until what comes next has been made as well.
+fn settle(window: &mut Harness<'_, App>) {
+    for _ in 0..20 {
+        window.step();
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
 fn scroll(window: &mut Harness<'_, App>, lines: f32) {
     window.event(eframe::egui::Event::MouseWheel {
         unit: eframe::egui::MouseWheelUnit::Line,
@@ -244,40 +263,40 @@ fn a_webtoon_scrolls_on_into_the_next_chapter() {
     window.key_press(Key::H);
     window.run_steps(4);
 
-    // One long push stops at the end, and the next one goes on.
-    scroll(&mut window, 400.0);
+    // The next chapter goes on right below this one, without a stop.
+    window.key_press(Key::End);
     until_page(&mut window, 1);
-    window.run_steps(10);
-    assert_eq!(window.state().reading(), Some((1, true)));
-    scroll(&mut window, 2.0);
-    assert!(window.state().reading().is_some_and(|(page, _)| page == 1));
-    picture(&mut window, "strip on");
-    scroll(&mut window, 4.0);
+    settle(&mut window);
+    scroll(&mut window, 10.0);
+    settle(&mut window);
+    let image = picture(&mut window, "strip join");
+    assert_eq!(window.state().title(), Some("Chapter 1"));
+    assert_eq!(page_at(&image, 600, 395), Some(1));
+    assert_eq!(page_at(&image, 600, 405), Some(0));
+    assert_eq!(page_at(&image, 600, 795), Some(0));
+    scroll(&mut window, 11.0);
     until_page(&mut window, 0);
-    picture(&mut window, "strip next");
+    assert_eq!(window.state().title(), Some("Chapter 2"));
     assert!(
         window.query_by_label("Auto-scroll").is_none(),
         "the controls stay hidden"
     );
-
-    // Scrolled back up from the end, the space bar only scrolls.
-    window.key_press(Key::End);
-    until_page(&mut window, 2);
-    window.run_steps(10);
-    scroll(&mut window, -200.0);
-    window.run_steps(10);
-    let (page, _) = window.state().reading().unwrap();
-    assert!(page < 2);
-    window.key_press(Key::Space);
-    window.run_steps(10);
-    assert!(window.state().reading().is_some_and(|(page, _)| page > 0));
+    // And back up the same way.
+    scroll(&mut window, -11.0);
+    until_page(&mut window, 1);
+    assert_eq!(window.state().title(), Some("Chapter 1"));
+    assert_eq!(picture(&mut window, "strip back"), image);
+    // All of it in one go.
+    scroll(&mut window, 30.0);
+    until_page(&mut window, 0);
+    assert_eq!(window.state().title(), Some("Chapter 2"));
 
     // Auto-scroll goes on by itself, and is still on in the next chapter.
     window.key_press(Key::End);
     until_page(&mut window, 2);
     window.key_press(Key::S);
     until(&mut window, "the next chapter", |w| {
-        w.state().reading().is_some_and(|(page, _)| page == 0)
+        w.state().title() == Some("Chapter 3")
     });
     until(&mut window, "its second page", |w| {
         w.state().reading().is_some_and(|(page, _)| page == 1)

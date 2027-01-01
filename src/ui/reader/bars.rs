@@ -1,6 +1,6 @@
 //! The bars, the display options, and the cards that open over the pages.
 
-use super::{Leaving, PANEL, PAUSE, Reader, Wish, centered};
+use super::{PANEL, Reader, Wish, centered};
 use crate::{
     book::Direction,
     pairing::Spread,
@@ -421,31 +421,8 @@ impl Reader {
         });
     }
 
-    /// While it is scrolled beyond the end of a strip: what will come.
-    pub fn coming(&self, ui: &Ui, stage: Rect, settings: &Settings) {
-        let (past, at) = self.pushed;
-        let now = ui.input(|i| i.time);
-        let Some(next) = self.next.as_ref().filter(|_| settings.carry_on) else {
-            return;
-        };
-        if past == 0.0 || now - at > PAUSE || self.is_leaving() {
-            return;
-        }
-        let words = format!("Keep scrolling for {}", next.name);
-        let room = (stage.width() - 80.0).min(460.0);
-        let words = theme::one_line(ui, &words, theme::text(15.0), theme::TEXT, room);
-        let size = words.size() + vec2(36.0, 20.0);
-        let middle = pos2(stage.center().x, stage.bottom() - 16.0 - size.y / 2.0);
-        let area = Rect::from_center_size(middle, size);
-        theme::glass(ui.painter(), area, 20, true);
-        ui.painter()
-            .galley(area.min + vec2(18.0, 10.0), words, theme::TEXT);
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(200));
-    }
-
     /// Shown at the end of the book.
-    pub fn cards(&mut self, ui: &mut Ui, window: Rect) -> Option<Wish> {
+    pub fn cards(&mut self, ui: &mut Ui, window: Rect, settings: &Settings) -> Option<Wish> {
         if !self.end {
             return None;
         }
@@ -480,8 +457,7 @@ impl Reader {
         ui.add_space(14.0);
         ui.horizontal(|ui| {
             if self.next.is_some() && theme::button(ui, None, "Read the next one", true).clicked() {
-                self.end = false;
-                self.leaving = Leaving::Ask;
+                self.go_on(&ui.ctx().clone(), settings);
             }
             if theme::button(ui, None, "Close book", false).clicked() {
                 wish = Some(Wish::Close);
