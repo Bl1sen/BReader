@@ -3724,6 +3724,88 @@ fn the_page_turn_is_chosen() {
     assert_eq!(settings.turn, breader::store::Turn::Fade);
 }
 
+/// The queue can be paused, which is remembered, and its series dragged into another order.
+#[test]
+fn the_queue_is_paused_and_put_in_order() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let database = folder.path().join("reader.db");
+    {
+        let mut store = Store::open(&database).unwrap();
+        for (url, title, count) in [("/m/1", "First Manga", 2), ("/m/2", "Second Manga", 1)] {
+            let chapters = (1..=count)
+                .map(|n| {
+                    let chapter = serde_json::json!({"url": format!("{url}/{n}"), "name": format!("Chapter {n}")});
+                    serde_json::from_value(chapter).unwrap()
+                })
+                .collect();
+            // From a site that is not installed, so it fails once it is tried.
+            let series = breader::online::Series {
+                source: "9".into(),
+                site: "Gone Site".into(),
+                manga: breader::online::Manga(serde_json::json!({"url": url, "title": title})),
+                chapters,
+            };
+            store.save_online(&series).unwrap();
+            let ids: Vec<String> = series
+                .chapters
+                .iter()
+                .map(|c| series.chapter_id(c))
+                .collect();
+            store.want(&series.id(), &ids).unwrap();
+        }
+        let settings = Settings {
+            look_up: false,
+            downloads_paused: true,
+            ..Default::default()
+        };
+        store.save_settings(&settings).unwrap();
+    }
+    let mut window = window(folder.path(), None, SIZE);
+    window.run_steps(3);
+    until(&mut window, "the sidebar", |w| {
+        w.query_by_role_and_label(Role::Button, "Downloads")
+            .is_some()
+    });
+    window
+        .get_by_role_and_label(Role::Button, "Downloads")
+        .click();
+    window.run_steps(6);
+    until(&mut window, "the queue", |w| {
+        w.query_by_label("Second Manga").is_some()
+    });
+    assert!(
+        window
+            .query_by_role_and_label(Role::Button, "Resume")
+            .is_some()
+    );
+    let top = |w: &Harness<'_, App>, name: &str| w.get_by_label(name).rect().top();
+    assert!(top(&window, "First Manga") < top(&window, "Second Manga"));
+
+    // Dragged onto the first, the second goes first.
+    let handle = window
+        .get_by_role_and_label(Role::Button, "Move Second Manga")
+        .rect()
+        .center();
+    let target = window.get_by_label("First Manga").rect().center();
+    window.drag_at(handle);
+    window.run_steps(2);
+    window.hover_at(target);
+    window.run_steps(2);
+    window.drop_at(target);
+    window.run_steps(6);
+    picture(&mut window, "queue moved");
+    assert!(top(&window, "Second Manga") < top(&window, "First Manga"));
+
+    window.get_by_role_and_label(Role::Button, "Resume").click();
+    window.run_steps(4);
+    until(&mut window, "the queue to go on", |w| {
+        w.query_by_role_and_label(Role::Button, "Pause").is_some()
+    });
+    let settings = Store::open(&database).unwrap().settings().unwrap();
+    assert!(!settings.downloads_paused);
+}
+
 /// Selects everything.
 fn select_all(window: &mut Harness<'_, App>) {
     window.key_press_modifiers(Modifiers::COMMAND, Key::A);

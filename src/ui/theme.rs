@@ -141,7 +141,7 @@ pub fn drop(painter: &Painter, rect: Rect, radius: u8) {
     );
 }
 
-fn describe(response: &Response, kind: Role, label: &str, on: Option<bool>) {
+pub fn describe(response: &Response, kind: Role, label: &str, on: Option<bool>) {
     let enabled = response.enabled();
     response.widget_info(|| match on {
         Some(on) => WidgetInfo::selected(kind, enabled, on, label),

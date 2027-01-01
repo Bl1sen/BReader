@@ -237,6 +237,8 @@ struct Queue {
     states: HashMap<String, (String, State)>,
     /// The chapter being loaded, and what stops it.
     now: Option<(String, Arc<AtomicBool>)>,
+    /// Nothing more is loaded until it goes on.
+    paused: bool,
     closed: bool,
 }
 
@@ -284,6 +286,48 @@ impl Queue {
                 self.add(job);
             }
         }
+    }
+
+    /// Pauses, which gives up the one being loaded and puts it first again, or goes on.
+    fn pause(&mut self, pause: bool) {
+        self.paused = pause;
+        if !pause {
+            return;
+        }
+        let Some((chapter, stop)) = &self.now else {
+            return;
+        };
+        if stop.swap(true, Ordering::Relaxed) {
+            // Given up already.
+            return;
+        }
+        if let Some((series, state)) = self.states.get_mut(chapter) {
+            *state = State::Waiting;
+            let job = Job {
+                series: series.clone(),
+                chapter: chapter.clone(),
+                asked: false,
+            };
+            self.jobs.push_front(job);
+        }
+    }
+
+    /// Moves these waiting chapters, in the order they go, to before `before`, or to the end.
+    fn put(&mut self, chapters: &[String], before: Option<&str>) {
+        if before.is_some_and(|before| chapters.iter().any(|c| c == before)) {
+            return;
+        }
+        let (moved, mut rest): (VecDeque<Job>, VecDeque<Job>) = self
+            .jobs
+            .drain(..)
+            .partition(|job| chapters.contains(&job.chapter));
+        let at = before
+            .and_then(|before| rest.iter().position(|job| job.chapter == before))
+            .unwrap_or(rest.len());
+        let after = rest.split_off(at);
+        rest.extend(moved);
+        rest.extend(after);
+        self.jobs = rest;
     }
 
     fn stop(&self) {
@@ -399,6 +443,23 @@ impl Downloader {
         (self.shared.wake)();
     }
 
+    /// Stops loading until asked to go on, or goes on.
+    pub fn pause(&self, pause: bool) {
+        self.shared.queue().pause(pause);
+        self.shared.news.notify_all();
+        (self.shared.wake)();
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.shared.queue().paused
+    }
+
+    /// Moves these waiting chapters to before `before`, or to the end.
+    pub fn put(&self, chapters: &[String], before: Option<&str>) {
+        self.shared.queue().put(chapters, before);
+        (self.shared.wake)();
+    }
+
     /// The series and state of every chapter that is waiting, being loaded, or has failed.
     pub fn states(&self) -> HashMap<String, (String, State)> {
         self.shared.queue().states.clone()
@@ -424,6 +485,10 @@ struct Work {
 
 impl Work {
     fn run(&self, saved: &dyn Fn()) {
+        // Paused last time, it stays so.
+        if self.store.settings().is_ok_and(|s| s.downloads_paused) {
+            self.shared.queue().paused = true;
+        }
         for (series, chapter) in self.store.wanted().unwrap_or_default() {
             self.shared.queue().add(Job {
                 series,
@@ -439,7 +504,9 @@ impl Work {
                     if queue.closed {
                         return;
                     }
-                    if let Some(job) = queue.jobs.pop_front() {
+                    if !queue.paused
+                        && let Some(job) = queue.jobs.pop_front()
+                    {
                         queue.now = Some((job.chapter.clone(), stop.clone()));
                         break job;
                     }
@@ -595,6 +662,58 @@ mod tests {
             ]
         );
         assert_eq!(queue.jobs.len(), 3);
+    }
+
+    #[test]
+    fn a_paused_queue_puts_back_the_one_being_loaded() {
+        let mut queue = Queue::default();
+        for chapter in ["s1", "s2"] {
+            queue.add(job("s", chapter));
+        }
+        let first = queue.jobs.pop_front().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        queue.now = Some((first.chapter.clone(), stop.clone()));
+        queue
+            .states
+            .insert("s1".into(), ("s".into(), State::Loading(0.5)));
+        queue.pause(true);
+        assert!(queue.paused && stop.load(Ordering::Relaxed));
+        let order: Vec<_> = queue.jobs.iter().map(|j| j.chapter.as_str()).collect();
+        assert_eq!(order, ["s1", "s2"]);
+        assert_eq!(queue.states["s1"].1, State::Waiting);
+        // Paused again, it does not go in twice.
+        queue.pause(true);
+        assert_eq!(queue.jobs.len(), 2);
+        queue.pause(false);
+        assert!(!queue.paused);
+    }
+
+    #[test]
+    fn chapters_are_moved_in_the_queue() {
+        let mut queue = Queue::default();
+        for (series, chapter) in [
+            ("s", "s1"),
+            ("s", "s2"),
+            ("t", "t1"),
+            ("t", "t2"),
+            ("u", "u1"),
+        ] {
+            queue.add(job(series, chapter));
+        }
+        let order = |queue: &Queue| -> Vec<String> {
+            queue.jobs.iter().map(|j| j.chapter.clone()).collect()
+        };
+        // A whole series, before another.
+        queue.put(&["t1".into(), "t2".into()], Some("s1"));
+        assert_eq!(order(&queue), ["t1", "t2", "s1", "s2", "u1"]);
+        // To the end.
+        queue.put(&["t1".into()], None);
+        assert_eq!(order(&queue), ["t2", "s1", "s2", "u1", "t1"]);
+        // Before itself, or chapters not waiting, change nothing.
+        queue.put(&["s2".into(), "x9".into()], Some("s2"));
+        assert_eq!(order(&queue), ["t2", "s1", "s2", "u1", "t1"]);
+        queue.put(&["s2".into()], Some("t2"));
+        assert_eq!(order(&queue), ["s2", "t2", "s1", "u1", "t1"]);
     }
 
     fn series(site: &str, title: &str, chapters: &[(f64, &str, &str)]) -> Series {

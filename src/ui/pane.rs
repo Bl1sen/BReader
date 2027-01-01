@@ -62,6 +62,10 @@ pub enum Wish {
     Note(String, String),
     /// Opens the history.
     History,
+    /// Pauses downloading, or goes on.
+    PauseDownloads(bool),
+    /// Moves these waiting chapters to before the one named, or to the end.
+    PutDownloads(Vec<String>, Option<String>),
     /// Lets go of the display options kept for the series with this key.
     ForgetLook(String),
     /// Shows each chapter number of online series once, or every one.

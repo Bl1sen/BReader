@@ -9,7 +9,7 @@ use crate::{
     downloads::{Item, State},
     library::Library,
 };
-use eframe::egui::{Rect, Ui, vec2};
+use eframe::egui::{self, Rect, Sense, Ui, Vec2, vec2};
 
 /// What was clicked.
 pub enum Choice {
@@ -17,6 +17,47 @@ pub enum Choice {
     Open(usize),
     Cancel(Vec<String>),
     Retry(Vec<String>),
+    Pause(bool),
+    /// Moves these waiting chapters to before the one named, or to the end.
+    Put(Vec<String>, Option<String>),
+}
+
+/// What is dragged: waiting chapters, in the order they go.
+#[derive(Clone)]
+struct Moving(Vec<String>);
+
+/// Where `moving` goes when dropped on `target`: after it if it comes from before, or else before
+/// it. `waiting` is every waiting chapter in the order it goes.
+fn landing(waiting: &[&str], moving: &[String], target: &[String]) -> Option<Option<String>> {
+    let at = |chapter: &str| waiting.iter().position(|w| *w == chapter);
+    let from = moving.iter().filter_map(|c| at(c)).min()?;
+    let first = target.iter().filter_map(|c| at(c)).min()?;
+    let last = target.iter().filter_map(|c| at(c)).max()?;
+    if from < first {
+        let later = waiting[last + 1..]
+            .iter()
+            .find(|w| !moving.iter().any(|m| m == *w));
+        Some(later.map(|w| (*w).to_owned()))
+    } else {
+        Some(Some(waiting[first].to_owned()))
+    }
+}
+
+/// A handle to drag waiting chapters by.
+fn handle(ui: &mut Ui, label: &str, moving: Vec<String>) {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::drag());
+    theme::describe(&response, egui::Role::Button, label, None);
+    let color = if response.hovered() || response.dragged() {
+        theme::TEXT
+    } else {
+        theme::SOFT
+    };
+    let area = Rect::from_center_size(rect.center(), Vec2::splat(20.0));
+    super::icons::draw(ui.painter(), super::icons::MOVE, area, color);
+    response.dnd_set_drag_payload(Moving(moving));
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
 }
 
 /// How many are still to come.
@@ -48,6 +89,7 @@ fn by_series(items: &[Item]) -> Vec<(&str, Vec<&Item>)> {
 pub fn show(
     ui: &mut Ui,
     items: &[Item],
+    paused: bool,
     library: &Library,
     pictures: &mut Pictures,
     area: (f32, f32),
@@ -60,7 +102,27 @@ pub fn show(
             words(ui, "Nothing is downloading.");
             return;
         }
-        faint(ui, "One chapter at a time, in this order.");
+        let waiting: Vec<&str> = items
+            .iter()
+            .filter(|i| i.state == State::Waiting)
+            .map(|i| i.chapter.as_str())
+            .collect();
+        ui.horizontal(|ui| {
+            let (label, icon) = if paused {
+                ("Resume", super::icons::PLAY)
+            } else {
+                ("Pause", super::icons::PAUSE)
+            };
+            if theme::button(ui, Some(icon), label, false).clicked() {
+                chosen = Some(Choice::Pause(!paused));
+            }
+            let words = if paused {
+                "Paused. Nothing more downloads until you resume."
+            } else {
+                "One chapter at a time, in this order. Drag to change it."
+            };
+            faint(ui, words);
+        });
         for (at, (series, chapters)) in by_series(items).into_iter().enumerate() {
             ui.add_space(8.0);
             let found = chapters
@@ -84,6 +146,16 @@ pub fn show(
                 about.push(format!("{} failed", failed.len()));
             }
             let line = row(ui, name, &about.join(", "), &cover, pictures, true);
+            let mine: Vec<String> = chapters
+                .iter()
+                .filter(|c| c.state == State::Waiting)
+                .map(|c| c.chapter.clone())
+                .collect();
+            if let Some(Moving(moving)) = line.dnd_release_payload::<Moving>().as_deref()
+                && let Some(before) = landing(&waiting, moving, &mine)
+            {
+                chosen = Some(Choice::Put(moving.clone(), before));
+            }
             if line.clicked()
                 && let Some(place) = place
             {
@@ -92,6 +164,9 @@ pub fn show(
             let all: Vec<String> = chapters.iter().map(|c| c.chapter.clone()).collect();
             let buttons = ends(ui, line.rect, ("series", at), |ui| {
                 let mut choice = None;
+                if !mine.is_empty() {
+                    handle(ui, &format!("Move {name}"), mine.clone());
+                }
                 if theme::button(ui, None, "Cancel all", false).clicked() {
                     choice = Some(Choice::Cancel(all.clone()));
                 }
@@ -109,9 +184,19 @@ pub fn show(
                     .map_or("Chapter", |(s, v)| s.volumes[v].label.as_str());
                 let line = row(ui, label, &state(&chapter.state), "", pictures, false);
                 let one = vec![chapter.chapter.clone()];
+                let waits = chapter.state == State::Waiting;
+                if let Some(Moving(moving)) = line.dnd_release_payload::<Moving>().as_deref()
+                    && waits
+                    && let Some(before) = landing(&waiting, moving, &one)
+                {
+                    chosen = Some(Choice::Put(moving.clone(), before));
+                }
                 let failed = matches!(chapter.state, State::Failed(_));
                 let buttons = ends(ui, line.rect, ("chapter", &chapter.chapter), |ui| {
                     let mut choice = None;
+                    if waits {
+                        handle(ui, &format!("Move {label}"), one.clone());
+                    }
                     let cancel = format!("Cancel {label}");
                     if theme::icon_button(ui, super::icons::CROSS, &cancel, None).clicked() {
                         choice = Some(Choice::Cancel(one.clone()));
@@ -149,4 +234,31 @@ fn ends<T>(
         content(ui)
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_dragged_lands_beside_its_target() {
+        let waiting = ["a1", "a2", "b1", "c1"];
+        let some = |all: &[&str]| -> Vec<String> { all.iter().map(|&s| s.to_owned()).collect() };
+        // Up, it goes before the target.
+        assert_eq!(
+            landing(&waiting, &some(&["b1"]), &some(&["a1", "a2"])),
+            Some(Some("a1".into()))
+        );
+        // Down, after it.
+        assert_eq!(
+            landing(&waiting, &some(&["a1", "a2"]), &some(&["b1"])),
+            Some(Some("c1".into()))
+        );
+        assert_eq!(
+            landing(&waiting, &some(&["a1"]), &some(&["c1"])),
+            Some(None)
+        );
+        // Nothing that waits, nowhere.
+        assert_eq!(landing(&waiting, &some(&["x"]), &some(&["a1"])), None);
+    }
 }

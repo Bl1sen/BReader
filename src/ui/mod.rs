@@ -906,6 +906,13 @@ impl App {
             }
             Wish::Download(series, chapters) => self.download(&series, &chapters, window),
             Wish::Retry(chapters) => self.downloader.retry(&chapters),
+            Wish::PauseDownloads(pause) => {
+                self.settings.downloads_paused = pause;
+                self.downloader.pause(pause);
+            }
+            Wish::PutDownloads(chapters, before) => {
+                self.downloader.put(&chapters, before.as_deref());
+            }
             Wish::DropDownloads(chapters) => {
                 self.downloader.cancel(&chapters);
                 for chapter in &chapters {

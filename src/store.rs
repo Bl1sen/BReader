@@ -248,6 +248,8 @@ pub struct Settings {
     pub delete_read: bool,
     /// When that was turned on, in milliseconds since 1970. What was read before stays.
     pub delete_read_since: i64,
+    /// Nothing more is downloaded until it is turned off.
+    pub downloads_paused: bool,
     /// Points from the left to the right of a cover in the library.
     pub cover_size: f32,
     pub sort: Sort,
@@ -311,6 +313,7 @@ impl Default for Settings {
             one_each: true,
             delete_read: false,
             delete_read_since: 0,
+            downloads_paused: false,
             cover_size: 180.0,
             sort: Sort::LastRead,
             language: "en".into(),

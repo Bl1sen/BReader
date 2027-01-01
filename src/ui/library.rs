@@ -413,13 +413,19 @@ impl Page {
                 }
             } else if self.downloading {
                 let size = (width, EDGE + BAR + 18.0);
-                let items = &self.downloads;
-                match queue::show(ui, items, library, &mut self.pictures, size) {
+                let (items, paused) = (&self.downloads, settings.downloads_paused);
+                match queue::show(ui, items, paused, library, &mut self.pictures, size) {
                     Some(queue::Choice::Open(at)) => self.enter(&library.series[at]),
                     Some(queue::Choice::Cancel(all)) => {
                         wish = Wish::ask(pane::Wish::DropDownloads(all));
                     }
                     Some(queue::Choice::Retry(all)) => wish = Wish::ask(pane::Wish::Retry(all)),
+                    Some(queue::Choice::Pause(pause)) => {
+                        wish = Wish::ask(pane::Wish::PauseDownloads(pause));
+                    }
+                    Some(queue::Choice::Put(some, before)) => {
+                        wish = Wish::ask(pane::Wish::PutDownloads(some, before));
+                    }
                     None => {}
                 }
             } else if self.finder {
