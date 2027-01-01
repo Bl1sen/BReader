@@ -143,6 +143,7 @@ impl Settings {
         self.gap = usual.gap;
         self.crop = usual.crop;
         self.guided = usual.guided;
+        self.carry_on = usual.carry_on;
         self.spot_webtoons = usual.spot_webtoons;
         self.strip_width = usual.strip_width;
         self.scroll_speed = usual.scroll_speed;

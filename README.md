@@ -13,7 +13,7 @@ It opens folders of pictures, CBZ, CBR, 7z, PDF and EPUB, and never changes your
 - **Webtoons** open as one long strip by themselves, with auto-scroll.
 - **Sharp scaling, border cropping and a magnifier.**
 - **Your place** is kept for every book, and the next volume in the folder follows.
-- **Chapter after chapter:** the next chapter is loaded before you reach it, from your files and from online sources, and follows like one more page. Webtoons go on in the same strip, and you can go back the same way. "Continue to the next chapter" in the display options turns it off.
+- **Chapter after chapter:** the next chapter is loaded before you reach it, from your files and from online sources, and follows like one more page. Webtoons go on in the same strip, and you can go back the same way. "Continue to the next chapter" in the settings or the display options turns it off.
 
 - **Tabs and windows:** right-click a book to open it in a new tab or window, or click it with the middle mouse button. **M** moves a window to your other screen.
 - **Reading stats:** your time and pages by day and month, and what you read most. They stay on your PC.
@@ -27,7 +27,9 @@ The gear at the top right, or **Ctrl+,**, opens all settings: reading, look, lib
 
 AVIF and JPEG XL pages cannot be shown yet. The reader says so on the page.
 
-Online sources have some limits so far: sites that check your browser first (Cloudflare) and extensions that need a web view do not work, and there are no search filters or downloads for later.
+Some sites check your browser first (Cloudflare). Then a small window opens, you complete the check there yourself, and the app goes on with that session. "Open its site" on the page of a source opens the same window, for example to sign in. It uses the WebView2 that comes with Windows. The sessions are kept in your folder, and "Forget site sessions" in the settings clears them. Some sites turn the app away even after their check.
+
+Online sources have some limits so far: extensions that run a hidden web view do not work, and there are no search filters or downloads for later.
 
 Keep the `runner` folder next to `manga-reader.exe`. It runs the extensions. Extensions are programs made by other people, so only add stores you trust.
 
@@ -65,6 +67,7 @@ Older versions kept everything in `%LOCALAPPDATA%\Manga Reader`. It moves when y
 | `src/crop.rs`, `src/picture.rs` | Finding borders, decoding and scaling |
 | `src/loader.rs` | Background threads that prepare what is on screen |
 | `src/shelf.rs` | Working out series and volumes from folders and names |
+| `src/online` | Online sources. `runner.rs` talks to the program that runs extensions, `browser.rs` and `window.rs` are the window for site checks |
 | `src/library.rs` | The library, and the thread that keeps it up to date |
 | `src/about.rs`, `src/online/catalogue.rs`, `src/scout.rs` | Details of a series: what they are, asking AniList, and doing so in the background |
 | `src/search.rs` | The language of searches and categories |

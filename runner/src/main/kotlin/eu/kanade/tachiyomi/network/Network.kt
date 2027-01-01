@@ -35,8 +35,11 @@ fun POST(
 class HttpException(val code: Int) : IllegalStateException("HTTP error $code")
 
 class NetworkHelper(context: Context) {
-    /** Every extension builds its client from this one, so a solved challenge works for all of them. */
+    /** Every extension builds its client from this one, so a check that was passed counts for all of them. */
     val cookieJar = HostCookieJar(File(context.filesDir, "cookies.txt"))
+
+    /** Which browser each site has checked. Its session is only good for that one. */
+    val agents = Agents(File(context.filesDir, "agents.txt"))
 
     // keiyoushi's shared code looks for these three interceptors by name and adds its own gzip and brotli handling.
     val client: OkHttpClient = OkHttpClient.Builder()
@@ -47,6 +50,8 @@ class NetworkHelper(context: Context) {
         .addInterceptor(UncaughtExceptionInterceptor())
         .addInterceptor(UserAgentInterceptor())
         .addInterceptor(CloudflareInterceptor())
+        // The last one before the network, as extensions set their own user agent.
+        .addNetworkInterceptor(SessionInterceptor(agents))
         .cookieJar(cookieJar)
         .build()
 
@@ -73,7 +78,45 @@ class UserAgentInterceptor : okhttp3.Interceptor {
     }
 }
 
-/** The site wants its visitor checked in a browser. This app cannot do that, so it says so. */
+/** Goes on as the browser in which the user passed the site's check. */
+class SessionInterceptor(private val agents: Agents) : okhttp3.Interceptor {
+    override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
+        val req = chain.request()
+        val agent = agents.of(req.url.host) ?: return chain.proceed(req)
+        return chain.proceed(req.newBuilder().header("User-Agent", agent).build())
+    }
+}
+
+/** User agents by site, for the site's subdomains too. Saved to [file]. */
+class Agents(private val file: File) {
+    private val all = LinkedHashMap<String, String>()
+
+    init {
+        if (file.exists()) {
+            file.readLines().forEach { line ->
+                line.split('\t', limit = 2).takeIf { it.size == 2 }?.let { all[it[0]] = it[1] }
+            }
+        }
+    }
+
+    @Synchronized
+    fun of(host: String): String? =
+        all.entries.filter { (site, _) -> host == site || host.endsWith(".$site") }.maxByOrNull { it.key.length }?.value
+
+    @Synchronized
+    fun put(sites: Collection<String>, agent: String) {
+        sites.forEach { all[it] = agent }
+        replace(file, all.entries.joinToString("") { "${it.key}\t${it.value}\n" })
+    }
+
+    @Synchronized
+    fun clear() {
+        all.clear()
+        file.delete()
+    }
+}
+
+/** The site wants its visitor checked in a browser. The app opens one for the user, if they wait for it. */
 class CloudflareChallengeException(val url: String) :
     java.io.IOException("Cloudflare challenge at $url")
 
@@ -86,7 +129,8 @@ class CloudflareInterceptor : okhttp3.Interceptor {
             (res.header("cf-mitigated") == "challenge" || res.header("Content-Type").orEmpty().startsWith("text/html"))
         ) {
             res.close()
-            throw CloudflareChallengeException(req.url.toString())
+            // Where the site led to, as that is who asks.
+            throw CloudflareChallengeException(res.request.url.toString())
         }
         return res
     }
@@ -121,17 +165,28 @@ class HostCookieJar(private val file: File) : okhttp3.CookieJar {
         return cookies.values.filter { it.matches(url) }
     }
 
+    @Synchronized
+    fun clear() {
+        cookies.clear()
+        file.delete()
+    }
+
     fun add(url: HttpUrl, setCookies: List<String>) =
         saveFromResponse(url, setCookies.map { okhttp3.Cookie.parse(url, it) ?: throw IllegalArgumentException("bad cookie: $it") })
 
     private fun persist() {
-        val tmp = File(file.path + ".tmp")
-        tmp.writeText(
+        replace(
+            file,
             cookies.values.filter { it.persistent && it.expiresAt > System.currentTimeMillis() }
                 .joinToString("") { "${if (it.secure) "https" else "http"}://${it.domain}${it.path}\t$it\n" },
         )
-        java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
     }
+}
+
+private fun replace(file: File, text: String) {
+    val tmp = File(file.path + ".tmp")
+    tmp.writeText(text)
+    java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
 }
 
 class JavaScriptEngine(context: Context) {

@@ -58,6 +58,7 @@ pub enum Wish {
 pub struct Around<'a> {
     pub library: &'a Library,
     pub settings: &'a mut Settings,
+    pub online: &'a mut online::Page,
     /// Where everything is saved.
     pub saved_in: &'a Path,
     /// Buttons of the controller, while the card is open.
@@ -244,7 +245,7 @@ impl Card {
                 Section::Reading => reading(ui, around.settings, sliding),
                 Section::Look => look(ui, around.settings, sliding),
                 Section::Library => library(ui, &mut around, &mut wish),
-                Section::Online => sources(ui, around.settings, &mut wish),
+                Section::Online => sources(ui, &mut around, &mut wish),
                 Section::Shortcuts => {}
             }
             sliding.steps = 0.0;
@@ -288,6 +289,12 @@ fn reading(ui: &mut Ui, settings: &mut Settings, sliding: &mut Sliding) {
         "Crop borders",
         "Cuts away empty margins, so that the art is larger.",
         &mut settings.crop,
+    );
+    toggle(
+        ui,
+        "Continue to the next chapter",
+        "The next one follows by itself, like one more page.",
+        &mut settings.carry_on,
     );
     toggle(
         ui,
@@ -423,13 +430,13 @@ fn library(ui: &mut Ui, around: &mut Around<'_>, wish: &mut Wish) {
     ui.add_space(8.0);
 }
 
-fn sources(ui: &mut Ui, settings: &mut Settings, wish: &mut Wish) {
+fn sources(ui: &mut Ui, around: &mut Around<'_>, wish: &mut Wish) {
     heading(ui, "Extensions");
     let note = "Only extensions in this language are offered.";
     line(ui, "Language", note, CONTROL, |ui| {
-        online::language_button(ui, settings);
+        online::language_button(ui, around.settings);
     });
-    toggle(ui, "Show 18+ extensions", "", &mut settings.adult);
+    toggle(ui, "Show 18+ extensions", "", &mut around.settings.adult);
     ui.add_space(12.0);
     let label = "Stores and extensions";
     if theme::button(ui, Some(icons::WORLD), label, false).clicked() {
@@ -440,6 +447,15 @@ fn sources(ui: &mut Ui, settings: &mut Settings, wish: &mut Wish) {
         ui,
         "Add the links of extension stores there, and install sources from them.",
     );
+    if around.online.has_sessions() {
+        ui.add_space(18.0);
+        heading(ui, "Sites");
+        let note =
+            "Signs out of every site, and clears the checks you passed in the browser window.";
+        line(ui, "Site sessions", note, 190.0, |ui| {
+            around.online.forget_button(ui);
+        });
+    }
 }
 
 /// The name of a section, beside the card's content.

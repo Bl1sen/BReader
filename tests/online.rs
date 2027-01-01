@@ -4,16 +4,20 @@ use anyhow::{Result, bail};
 use manga_reader::{
     about::About,
     library::{Library, ONLINE},
-    online::{self, Answers, List, Manga, Online, Series},
+    online::{
+        self, Answers, List, Manga, Online, Series,
+        browser::{self, Challenge, Session},
+    },
     store::{Looked, Progress, Store},
 };
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 struct Site {
@@ -90,7 +94,7 @@ fn a_series_is_found_read_and_kept() {
         manga: found.manga[0].clone(),
         chapters: Vec::new(),
     };
-    let series = online.update(&series).unwrap();
+    let series = online.update(&series, false).unwrap();
     assert_eq!(
         series.manga.title(),
         "Akira",
@@ -227,4 +231,143 @@ fn a_real_extension_is_installed() {
     online.settings(&source.id).unwrap();
     online.uninstall(&package).unwrap();
     assert!(online.settings(&source.id).is_err());
+}
+
+/// A site that checks its visitors. Its pictures come from another one that does too.
+#[derive(Default)]
+struct Strict {
+    /// The sites that were given a session.
+    let_in: Mutex<Vec<String>>,
+}
+
+impl Answers for Strict {
+    fn call(&self, what: &str, with: Value, _: &dyn Fn() -> bool) -> Result<Value> {
+        let mut let_in = self.let_in.lock().unwrap();
+        let site = match what {
+            "load" => {
+                return Ok(json!([{"id": "7", "name": "Site", "lang": "en",
+                                  "baseUrl": "https://a.test"}]));
+            }
+            "session" => {
+                // Whoever closes the window too early has no cookies.
+                if with["cookies"] == json!(["cf_clearance=1"]) {
+                    assert_eq!(with["agent"], "Window");
+                    let_in.push(with["url"].as_str().unwrap().to_owned());
+                }
+                return Ok(json!(true));
+            }
+            "forgetSessions" => {
+                let_in.clear();
+                return Ok(json!(true));
+            }
+            "download" => "https://img.test/1.png",
+            _ => "https://a.test/list",
+        };
+        if !let_in
+            .iter()
+            .any(|known| browser::host(known) == browser::host(site))
+        {
+            let again = false;
+            return Err(Challenge {
+                url: site.into(),
+                again,
+            }
+            .into());
+        }
+        Ok(match what {
+            "pages" => json!([{"index": 0}, {"index": 1}, {"index": 2}]),
+            "download" => bail!("It fails"),
+            _ => json!({"mangas": [{"url": "/m/1"}]}),
+        })
+    }
+
+    fn is_running(&self) -> bool {
+        true
+    }
+}
+
+/// The addresses that the window was opened for, and the app with that window.
+/// Checks are passed while `pass` is set.
+fn strict(folder: &Path, pass: &Arc<AtomicBool>) -> (Arc<Mutex<Vec<String>>>, Arc<Online>) {
+    site(folder);
+    let runner: Arc<dyn Answers> = Arc::new(Strict::default());
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let (seen, pass) = (opened.clone(), pass.clone());
+    let online = Online::with(folder.into(), move |_| Ok(runner.clone()));
+    let online = online.browsing(move |visit, _| {
+        seen.lock().unwrap().push(visit.url.clone());
+        std::fs::create_dir_all(&visit.folder)?;
+        std::thread::sleep(Duration::from_millis(50));
+        let pass = pass.load(Ordering::Relaxed);
+        Ok(Session {
+            agent: "Window".into(),
+            cookies: pass
+                .then(|| "cf_clearance=1".to_owned())
+                .into_iter()
+                .collect(),
+        })
+    });
+    (opened, Arc::new(online))
+}
+
+#[test]
+fn a_check_is_passed_once_for_everybody() {
+    let folder = tempfile::tempdir().unwrap();
+    let (opened, online) = strict(folder.path(), &Arc::new(AtomicBool::new(true)));
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let found = online.list("7", &List::Popular, 1).unwrap();
+                assert_eq!(found.manga.len(), 1);
+            });
+        }
+    });
+    assert_eq!(*opened.lock().unwrap(), ["https://a.test/list"]);
+    assert_eq!((online.checks(), online.checking()), (1, None));
+
+    // What nobody waits for does not open a window.
+    let cover = online::cover_id("7", "https://img.test/1.png");
+    assert!(online.picture(&cover).unwrap_err().is::<Challenge>());
+    online.open_site("7").unwrap();
+    assert_eq!(opened.lock().unwrap()[1..], ["https://a.test"]);
+
+    assert!(online.has_sessions());
+    online.forget_sessions().unwrap();
+    assert!(!online.has_sessions());
+    online.list("7", &List::Popular, 1).unwrap();
+    assert_eq!(opened.lock().unwrap().len(), 3, "it has to be passed again");
+}
+
+#[test]
+fn a_check_that_is_not_passed_is_not_asked_for_over_and_over() {
+    let folder = tempfile::tempdir().unwrap();
+    let pass = Arc::new(AtomicBool::new(false));
+    let (opened, online) = strict(folder.path(), &pass);
+    let error = online.list("7", &List::Popular, 1).unwrap_err();
+    assert!(error.to_string().contains("a.test still asks"), "{error}");
+    assert_eq!(opened.lock().unwrap().len(), 1);
+
+    // Trying again opens it again.
+    pass.store(true, Ordering::Relaxed);
+    let chapter = json!({"url": "/c/1", "name": "Chapter 1"});
+    let series = Series {
+        source: "7".into(),
+        site: "Site".into(),
+        manga: Manga(json!({"url": "/m/1"})),
+        chapters: vec![serde_json::from_value(chapter).unwrap()],
+    };
+    let book = online.open(&series, 0).unwrap();
+    assert_eq!(opened.lock().unwrap().len(), 2);
+
+    // The site of the pictures is refused by the user, once for all pages.
+    pass.store(false, Ordering::Relaxed);
+    for page in 0..3 {
+        let error = book.picture(page).err().unwrap();
+        assert!(format!("{error:#}").contains("img.test"), "{error:#}");
+    }
+    assert_eq!(opened.lock().unwrap()[2..], ["https://img.test/1.png"]);
+
+    online.close();
+    let error = online.open_site("7").unwrap_err();
+    assert_eq!(error.to_string(), "Cancelled");
 }

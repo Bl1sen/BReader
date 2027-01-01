@@ -1,6 +1,6 @@
 //! A chapter as a book. Its pages are loaded once, in order or as they are wanted.
 
-use super::{Online, Series};
+use super::{Online, Series, browser::Challenge, take_file};
 use crate::book::{Book, Files};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -24,6 +24,8 @@ struct Pages {
     /// Whether a page has been loaded. Locked while it is, so nobody loads it twice.
     loaded: Vec<Mutex<bool>>,
     stop: AtomicBool,
+    /// The user closed the check of the site without passing it, so the other pages do not ask.
+    refused: AtomicBool,
 }
 
 impl Online {
@@ -31,7 +33,7 @@ impl Online {
     pub fn open(self: &Arc<Self>, series: &Series, place: usize) -> Result<Book> {
         let chapter = series.chapters.get(place);
         let chapter = chapter.context("This chapter is not there any more")?;
-        let answer = self.ask(
+        let answer = self.ask_checked(
             &series.source,
             "pages",
             json!({"chapter": chapter}),
@@ -49,6 +51,7 @@ impl Online {
             folder: crate::book::temporary_folder()?,
             loaded,
             stop: AtomicBool::new(false),
+            refused: AtomicBool::new(false),
         };
         Ok(Book::new(
             series.chapter_id(chapter),
@@ -82,8 +85,17 @@ impl Files for Pages {
             }
             tries += 1;
             let with = json!({"page": self.pages[page]});
-            match self.online.fetch(&self.source, with, &stop) {
+            let (online, source) = (&self.online, &self.source);
+            let file = match self.refused.load(Ordering::Relaxed) {
+                true => online.ask(source, "download", with, &stop),
+                false => online.ask_checked(source, "download", with, &stop),
+            };
+            match file.and_then(|file| take_file(&file)) {
                 Ok(bytes) => break bytes,
+                Err(error) if error.is::<Challenge>() => {
+                    self.refused.store(true, Ordering::Relaxed);
+                    return Err(error);
+                }
                 Err(error) if tries == TRIES => return Err(error),
                 Err(_) => {}
             }

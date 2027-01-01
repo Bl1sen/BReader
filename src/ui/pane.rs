@@ -255,9 +255,13 @@ impl Pane {
         let presses = if asleep { &pads.presses[..] } else { &[] };
         let before = (shown.settings.fit, shown.settings.guided);
         let before = (before, shown.settings.layout, shown.settings.direction);
+        if let Some(text) = self.page.online.forgotten() {
+            self.toast.say(text);
+        }
         let around = settings::Around {
             library: shown.library,
             settings: shown.settings,
+            online: &mut self.page.online,
             saved_in: &self.page.saved_in,
             pads: presses,
             toast: &mut self.toast,
