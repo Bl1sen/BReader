@@ -154,6 +154,10 @@ pub struct Settings {
     pub scroll_speed: f32,
     /// The window takes its colours from the cover.
     pub follow: bool,
+    /// How many chapters are unread, on covers.
+    pub badge_unread: bool,
+    /// How many chapters are downloaded, on covers.
+    pub badge_downloads: bool,
     /// Points from the left to the right of a cover in the library.
     pub cover_size: f32,
     pub sort: Sort,
@@ -209,6 +213,8 @@ impl Default for Settings {
             strip_width: 62.0,
             scroll_speed: 3.0,
             follow: true,
+            badge_unread: true,
+            badge_downloads: true,
             cover_size: 180.0,
             sort: Sort::LastRead,
             language: "en".into(),

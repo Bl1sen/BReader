@@ -234,6 +234,8 @@ pub struct Card<'a> {
     pub stars: Option<Stars>,
     /// The cover to show if the other one is not there.
     pub spare: Option<&'a str>,
+    /// Chapters unread and downloaded, to show on the cover.
+    pub badges: (usize, usize),
 }
 
 /// Asks whether to look for the words in the online sources: in all of them, or in the pinned ones
@@ -1008,6 +1010,14 @@ impl Page {
                         problem: series.volumes[0].problem.as_deref(),
                         finished: series.state() == State::Finished,
                         stars: series.stars,
+                        badges: (
+                            if settings.badge_unread { series.unread() } else { 0 },
+                            if settings.badge_downloads {
+                                library.downloaded(series)
+                            } else {
+                                0
+                            },
+                        ),
                         spare: (series.online.is_none() && id != series.volumes[0].id)
                             .then_some(&series.volumes[0].id),
                     };
@@ -1277,6 +1287,7 @@ impl Page {
                         finished: is_finished(volume),
                         stars: None,
                         spare: None,
+                        badges: (0, 0),
                     };
                     let rect = grid
                         .rect(place)
@@ -1462,6 +1473,19 @@ pub fn card(
 ) -> egui::Response {
     let response = ui.interact(rect, ui.scope_id().with(card.id), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, card.title));
+    let (unread, downloaded) = card.badges;
+    let mut told = Vec::new();
+    if unread > 0 {
+        told.push(format!("{unread} unread"));
+    }
+    if downloaded > 0 {
+        told.push(format!("{downloaded} downloaded"));
+    }
+    if !told.is_empty() {
+        let told = told.join(", ");
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_description(told));
+    }
     if response.gained_focus() {
         // Clear of the bar above and the edge below.
         ui.scroll_to_rect(rect.expand2(vec2(0.0, EDGE + BAR + 10.0)), None);
@@ -1489,8 +1513,24 @@ pub fn card(
     }
     let edge = if response.hovered() { 0.6 } else { 0.16 };
     outline(ui, picture, 6, edge, &response);
+    if unread > 0 {
+        badge(
+            ui,
+            picture.left_top() + vec2(8.0, 8.0),
+            None,
+            unread,
+            true,
+            card,
+            settings,
+        );
+    }
+    if downloaded > 0 {
+        let at = picture.right_top() + vec2(-8.0, 8.0);
+        badge(ui, at, Some(icons::DOWN), downloaded, false, card, settings);
+    }
+    // Where the unread ones are counted, as none are.
     if card.finished {
-        let middle = picture.right_top() + vec2(-18.0, 18.0);
+        let middle = picture.left_top() + vec2(18.0, 18.0);
         ui.painter()
             .circle_filled(middle, 12.0, Color32::from_black_alpha(190));
         let area = Rect::from_center_size(middle, vec2(15.0, 15.0));
@@ -1520,6 +1560,44 @@ pub fn card(
         Some(why) => response.on_hover_text(why),
         None => response,
     }
+}
+
+/// A number on a cover, from its corner at `at`: the left one if `left`.
+fn badge(
+    ui: &Ui,
+    at: Pos2,
+    icon: Option<&str>,
+    number: usize,
+    left: bool,
+    card: &Card<'_>,
+    settings: &Settings,
+) {
+    let words = ui
+        .painter()
+        .layout_no_wrap(number.to_string(), theme::bold(13.0), theme::TEXT);
+    let room = if icon.is_some() { 14.0 } else { 0.0 };
+    let size = vec2(words.size().x + room + 14.0, 22.0).max(vec2(22.0, 22.0));
+    let rect = if left {
+        Rect::from_min_size(at, size)
+    } else {
+        Rect::from_min_size(at - vec2(size.x, 0.0), size)
+    };
+    let fill = if left {
+        color(card.accent, settings)
+    } else {
+        Color32::from_black_alpha(190)
+    };
+    ui.painter().rect_filled(rect, 11, fill);
+    let mut x = rect.left() + 7.0;
+    if let Some(icon) = icon {
+        let area = Rect::from_min_size(pos2(x - 1.0, rect.center().y - 6.0), vec2(12.0, 12.0));
+        icons::draw(ui.painter(), icon, area, theme::TEXT);
+        x += room;
+    }
+    let text = if left { Color32::BLACK } else { theme::TEXT };
+    let y = rect.center().y - words.size().y / 2.0;
+    ui.painter()
+        .galley_with_override_text_color(pos2(x, y), words, text);
 }
 
 /// Tells whether a series stands on a shelf.

@@ -598,6 +598,18 @@ fn library(ui: &mut Ui, around: &mut Around<'_>, import: &mut import::Import, wi
     choose(ui, "Sort by", "", &mut around.settings.sort, &sorts);
     toggle(
         ui,
+        "Unread count on covers",
+        "How many chapters of a series you have not read yet.",
+        &mut around.settings.badge_unread,
+    );
+    toggle(
+        ui,
+        "Downloaded count on covers",
+        "How many chapters of a series are saved on this PC.",
+        &mut around.settings.badge_downloads,
+    );
+    toggle(
+        ui,
         "Look up details",
         "Sends the titles of your series to AniList, one by one, and keeps the answers on this PC.",
         &mut around.settings.look_up,

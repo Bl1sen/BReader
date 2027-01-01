@@ -240,6 +240,11 @@ impl Series {
         }
     }
 
+    /// Chapters or volumes not read to their end, of the translators chosen.
+    pub fn unread(&self) -> usize {
+        self.seen().filter(|(_, v)| !is_finished(v)).count()
+    }
+
     pub fn read_at(&self) -> i64 {
         self.volumes.iter().map(|v| v.read_at).max().unwrap_or(0)
     }
@@ -551,6 +556,12 @@ impl Library {
             }),
         }
         places
+    }
+
+    /// How many chapters of a series are downloaded.
+    pub fn downloaded(&self, series: &Series) -> usize {
+        let there = |v: &&Volume| self.downloads.contains_key(&v.id);
+        series.volumes.iter().filter(there).count()
     }
 
     /// Another random order, also after the library is read again.
@@ -866,6 +877,28 @@ mod tests {
             rated("d", Some(10)),
         ];
         assert_eq!(library.sorted(Sort::Stars, |_| true), [3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn covers_count_what_is_unread_and_downloaded() {
+        let store = Store::in_memory();
+        let mut library = Library::load(&store).unwrap();
+        let one = Series::new(
+            "s".into(),
+            "s".into(),
+            1,
+            vec![
+                volume("a", 1, Some(true)),
+                volume("b", 1, Some(false)),
+                volume("c", 0, None),
+            ],
+        );
+        library.downloads = Arc::new(HashMap::from([
+            ("b".to_owned(), PathBuf::from("b.cbz")),
+            ("x".to_owned(), PathBuf::from("x.cbz")),
+        ]));
+        assert_eq!(one.unread(), 2);
+        assert_eq!(library.downloaded(&one), 1);
     }
 
     #[test]

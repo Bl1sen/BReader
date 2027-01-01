@@ -3260,6 +3260,39 @@ fn a_series_gets_a_status_and_a_note() {
     assert_eq!(note, "Wait for the anime");
 }
 
+/// Covers say how many chapters are unread, unless that is turned off.
+#[test]
+fn covers_count_unread_chapters() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    let said = |window: &Harness<'_, App>| {
+        let by = egui_kittest::kittest::By::new()
+            .role(Role::Button)
+            .label("Akira");
+        let node = window.query_all(by).next();
+        node.and_then(|n| n.accesskit_node().description())
+    };
+    assert_eq!(said(&window).as_deref(), Some("2 unread"));
+    picture(&mut window, "badges");
+    window
+        .get_by_role_and_label(Role::Button, "Settings")
+        .click();
+    window.run_steps(6);
+    window.get_by_role_and_label(Role::Tab, "Library").click();
+    window.run_steps(6);
+    let toggle = window.get_by_label("Unread count on covers");
+    toggle.scroll_to_me();
+    toggle.click();
+    window.run_steps(4);
+    window.key_press(Key::Escape);
+    window.run_steps(6);
+    assert_eq!(said(&window), None);
+}
+
 /// Selects everything.
 fn select_all(window: &mut Harness<'_, App>) {
     window.key_press_modifiers(Modifiers::COMMAND, Key::A);
