@@ -8,7 +8,7 @@ use crate::{
     online,
     search::Words,
     shelf,
-    store::{Details, Looked, Progress, Sort, Store, Volume},
+    store::{Details, Looked, Progress, Settings, Sort, Store, Volume},
 };
 use anyhow::Result;
 use std::{
@@ -28,6 +28,8 @@ const TELL_EVERY: Duration = Duration::from_millis(700);
 pub const ONLINE: i64 = 0;
 /// Books under "Continue reading".
 const GOING: usize = 3;
+/// Books looked through for those.
+const RECENT: usize = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -87,7 +89,9 @@ pub struct Library {
     /// Duplicates, and what is missing.
     pub findings: Findings,
     /// The progress in online chapters by id, also of series that are not in the library.
-    pub online: HashMap<String, (Progress, i64)>,
+    pub online: Arc<HashMap<String, (Progress, i64)>>,
+    /// The books read last, newest first.
+    recent: Arc<Vec<(String, Progress)>>,
     /// Places of series and volume by id, in small letters.
     places: HashMap<String, (usize, usize)>,
 }
@@ -295,6 +299,19 @@ impl Library {
             }
         }
         series.sort_by(|a, b| natural(&a.title, &b.title).then_with(|| a.key.cmp(&b.key)));
+        let recent = Arc::new(store.recent(RECENT)?);
+        let mut library = Self::of(folders, series, Arc::new(online), recent);
+        library.going = library.going(|_| true);
+        Ok(library)
+    }
+
+    /// `series` are in order already. What to go on with is still to be found.
+    fn of(
+        folders: Vec<Folder>,
+        series: Vec<Series>,
+        online: Arc<HashMap<String, (Progress, i64)>>,
+        recent: Arc<Vec<(String, Progress)>>,
+    ) -> Self {
         let mut places = HashMap::new();
         for (s, one) in series.iter().enumerate() {
             for (v, volume) in one.volumes.iter().enumerate() {
@@ -308,25 +325,46 @@ impl Library {
             going: Vec::new(),
             findings: Findings::default(),
             online,
+            recent,
         };
         library.findings = finder::look(&library);
+        for one in &mut library.series {
+            one.gaps = false;
+        }
         for gap in &library.findings.gaps {
             for &at in &gap.series {
                 library.series[at].gaps = true;
             }
         }
-        library.going = library.going(store)?;
-        Ok(library)
+        library
     }
 
-    fn going(&self, store: &Store) -> Result<Vec<Going>> {
+    /// What the open profile shows of it, or `None` if there is only one profile.
+    pub fn in_profile(&self, settings: &Settings) -> Option<Self> {
+        if !settings.has_profiles() {
+            return None;
+        }
+        let here = |s: &&Series| settings.has_series(&s.key, s.folder);
+        let series: Vec<Series> = self.series.iter().filter(here).cloned().collect();
+        let used: HashSet<i64> = series.iter().map(|s| s.folder).collect();
+        let shown = |f: &&Folder| used.contains(&f.number) || settings.has_folder(f.number);
+        let folders = self.folders.iter().filter(shown).cloned().collect();
+        let mut library = Self::of(folders, series, self.online.clone(), self.recent.clone());
+        // Books outside the library are in no profile, so the first one has them.
+        let first = settings.profile == settings.first_profile();
+        library.going = library.going(|id| first && self.find(id).is_none());
+        Some(library)
+    }
+
+    /// `outside` tells of a book that is not in here whether to go on with it.
+    fn going(&self, outside: impl Fn(&str) -> bool) -> Vec<Going> {
         let mut going = Vec::new();
         let mut seen = HashSet::new();
-        for (id, progress) in store.recent(60)? {
+        for (id, progress) in self.recent.iter() {
             if going.len() == GOING {
                 break;
             }
-            if let Some((series, _)) = self.find(&id) {
+            if let Some((series, _)) = self.find(id) {
                 if !seen.insert((series.folder, &series.key)) {
                     continue;
                 }
@@ -346,11 +384,11 @@ impl Library {
                     pages: volume.pages.or(place.map(|p| p.pages)).unwrap_or(0),
                     accent: volume.accent.or(series.accent()),
                 });
-            } else if !progress.finished && Path::new(&id).exists() {
+            } else if !progress.finished && outside(id) && Path::new(id).exists() {
                 going.push(Going {
                     cover: id.clone(),
-                    id,
-                    title: progress.title,
+                    id: id.clone(),
+                    title: progress.title.clone(),
                     label: String::new(),
                     page: progress.page,
                     pages: progress.pages,
@@ -358,7 +396,7 @@ impl Library {
                 });
             }
         }
-        Ok(going)
+        going
     }
 
     /// A book by its id, with its series.

@@ -12,6 +12,7 @@ pub mod online;
 pub mod pairing;
 pub mod panels;
 pub mod picture;
+pub mod profiles;
 pub mod scout;
 pub mod search;
 pub mod shelf;

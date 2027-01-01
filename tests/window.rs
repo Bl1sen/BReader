@@ -1731,6 +1731,7 @@ fn settings_fit_a_small_window() {
         "Reading",
         "Look",
         "Library",
+        "Profiles",
         "Online",
         "Updates",
         "Shortcuts",
@@ -1742,4 +1743,116 @@ fn settings_fit_a_small_window() {
         window.run_steps(6);
         picture(&mut window, &format!("settings small {section}"));
     }
+}
+
+#[test]
+fn profiles_have_their_own_manga_and_categories() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let other = folder.path().join("Other");
+    std::fs::create_dir_all(other.join("Dorohedoro")).unwrap();
+    book(&other.join("Dorohedoro"), "Volume 1", &[PAGE; 4]);
+    let stored = || {
+        let store = Store::open(&folder.path().join("reader.db")).unwrap();
+        store.settings().unwrap()
+    };
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    let press = |window: &mut Harness<'_, App>, name: &str| {
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(6);
+    };
+    let here = |window: &Harness<'_, App>, name: &str| {
+        window.query_by_role_and_label(Role::Button, name).is_some()
+    };
+    let switch = |window: &mut Harness<'_, App>, from: &str, to: &str| {
+        press(window, &format!("Profile {from}"));
+        window.get_by_role_and_label(Role::RadioButton, to).click();
+        window.run_steps(6);
+    };
+    // Something to go on with, which the other profile must not show.
+    press(&mut window, "Berserk");
+    press(&mut window, "Start reading");
+    until_page(&mut window, 0);
+    window.key_press(Key::Space);
+    until_page(&mut window, 1);
+    window.key_press(Key::Escape);
+    window.run_steps(3);
+    window.key_press(Key::Escape);
+    window.run_steps(3);
+    assert!(here(&window, "Continue Berserk"));
+
+    // A new profile, from the shelves.
+    press(&mut window, "Profile Main");
+    picture(&mut window, "profile menu");
+    press(&mut window, "New or change");
+    picture(&mut window, "profile settings one");
+    let fields: Vec<_> = window.get_all_by_role(Role::TextInput).collect();
+    fields.last().unwrap().focus();
+    drop(fields);
+    window.run_steps(2);
+    let fields: Vec<_> = window.get_all_by_role(Role::TextInput).collect();
+    fields.last().unwrap().type_text("Second");
+    drop(fields);
+    window.run_steps(4);
+    press(&mut window, "Add profile");
+    assert_eq!(stored().profiles.len(), 2);
+    picture(&mut window, "profile settings");
+    press(&mut window, "Close settings");
+
+    // One series is in both.
+    window
+        .get_by_role_and_label(Role::Button, "Akira")
+        .click_secondary();
+    window.run_steps(4);
+    window.get_by_label_contains("Profiles").click();
+    window.run_steps(6);
+    picture(&mut window, "profile series menu");
+    window
+        .get_by_role_and_label(Role::CheckBox, "Second")
+        .click();
+    window.run_steps(4);
+    window.key_press(Key::Escape);
+    window.run_steps(4);
+
+    switch(&mut window, "Main", "Second");
+    assert!(here(&window, "Akira"));
+    for name in ["Berserk", "Chobits", "Continue Berserk"] {
+        assert!(!here(&window, name), "{name} is only in the first one");
+    }
+    // A folder goes into the profile that is open.
+    window.state_mut().add_folder(&other);
+    until_covers(&mut window, "Dorohedoro");
+    picture(&mut window, "profile second");
+    press(&mut window, "New category");
+    let name = |w: &Harness<'_, App>| w.get_all_by_role(Role::TextInput).next().unwrap().rect();
+    let at = name(&window).center();
+    click(&mut window, at.x, at.y);
+    window.run_steps(2);
+    window.event(eframe::egui::Event::Text("Mine".into()));
+    window.run_steps(4);
+    press(&mut window, "Save category");
+    assert!(here(&window, "Mine"));
+
+    switch(&mut window, "Second", "Main");
+    assert!(here(&window, "Berserk") && here(&window, "Akira"));
+    assert!(here(&window, "Continue Berserk"));
+    assert!(!here(&window, "Dorohedoro") && !here(&window, "Mine"));
+
+    // A folder around both takes their place, and the series stay where they were.
+    window.state_mut().add_folder(folder.path());
+    until_covers(&mut window, "Chobits");
+    assert!(here(&window, "Berserk") && !here(&window, "Dorohedoro"));
+
+    // Deleting asks again, and loses no manga.
+    press(&mut window, "Profile Main");
+    press(&mut window, "New or change");
+    press(&mut window, "Delete Second");
+    assert_eq!(stored().profiles.len(), 2);
+    press(&mut window, "Really delete Second");
+    assert_eq!(stored().profiles.len(), 1);
+    press(&mut window, "Close settings");
+    assert!(here(&window, "Dorohedoro"));
 }

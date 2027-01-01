@@ -6,6 +6,7 @@ use crate::{
     online::{self, Chapter},
     pairing::Fixes,
     picture::Scaling,
+    profiles::{Homes, Profile},
     shelf::Found,
 };
 use anyhow::{Context, Result, bail};
@@ -94,7 +95,13 @@ pub struct Settings {
     pub look_up: bool,
     /// Gets new versions of the app by itself.
     pub auto_update: bool,
+    /// Those of the open profile. The others keep theirs themselves.
     pub categories: Vec<Category>,
+    /// Never empty.
+    pub profiles: Vec<Profile>,
+    /// The open one, by its id.
+    pub profile: u32,
+    pub homes: Homes,
     /// Gaps and duplicates that are not to be shown again.
     pub hidden: BTreeSet<String>,
     /// Shortcuts that differ from the usual ones, as action and key names.
@@ -128,6 +135,9 @@ impl Default for Settings {
             look_up: true,
             auto_update: true,
             categories: Vec::new(),
+            profiles: vec![Profile::main()],
+            profile: 1,
+            homes: Homes::default(),
             hidden: BTreeSet::new(),
             keys: BTreeMap::new(),
             mouse: BTreeMap::new(),
