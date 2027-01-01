@@ -64,6 +64,10 @@ pub struct Series {
     pub one_each: bool,
     /// Ids of its chapters that are downloaded, which are shown before other copies.
     pub saved: HashSet<String>,
+    /// The chapter numbers of the volumes, as bits, worked out once.
+    numbers: Vec<Option<u64>>,
+    /// The places that `seen` gives, once `settle` has worked them out.
+    kept: Option<Vec<usize>>,
     /// Volumes or chapters are missing.
     pub gaps: bool,
     /// What a search looks through.
@@ -177,6 +181,12 @@ pub fn time_left(pages: usize, pace: Option<f64>) -> Option<String> {
     })
 }
 
+/// The chapter numbers of `volumes`, as bits.
+fn numbers(volumes: &[Volume]) -> Vec<Option<u64>> {
+    let number = |v: &Volume| crate::shelf::chapter_number(&v.label).map(f64::to_bits);
+    volumes.iter().map(number).collect()
+}
+
 /// Which chapters of a series are shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Only {
@@ -221,6 +231,7 @@ pub fn share(progress: Option<&Progress>) -> f32 {
 impl Series {
     pub fn new(key: String, title: String, folder: i64, volumes: Vec<Volume>) -> Self {
         Self {
+            numbers: numbers(&volumes),
             key,
             title,
             folder,
@@ -235,6 +246,7 @@ impl Series {
             chosen: BTreeSet::new(),
             one_each: false,
             saved: HashSet::new(),
+            kept: None,
             gaps: false,
             words: Words::default(),
         }
@@ -282,6 +294,22 @@ impl Series {
     /// Volumes by chosen translators, with their places, each number once if so chosen: the one
     /// begun, or else the first.
     fn seen(&self) -> impl Iterator<Item = (usize, &Volume)> + Clone {
+        let places: std::borrow::Cow<'_, [usize]> = match &self.kept {
+            Some(kept) => kept.into(),
+            None => self.places().into(),
+        };
+        (0..places.len()).map(move |i| (places[i], &self.volumes[places[i]]))
+    }
+
+    /// Works out once what `seen` gives, for when the chosen translators, `one_each` and `saved`
+    /// are set, as they stay until the library is read again.
+    pub fn settle(&mut self) {
+        self.kept = None;
+        self.kept = Some(self.places());
+    }
+
+    /// What `seen` gives, worked out.
+    fn places(&self) -> Vec<usize> {
         let chosen = |v: &Volume| self.chosen.contains(&v.translator);
         // A translator who has nothing here any more must not hide everything.
         let all = self.chosen.is_empty() || !self.volumes.iter().any(chosen);
@@ -289,23 +317,43 @@ impl Series {
             .filter(|&at| all || chosen(&self.volumes[at]))
             .collect();
         if self.one_each {
-            let number = |at: usize| crate::shelf::chapter_number(&self.volumes[at].label);
+            // Volumes may have changed since the numbers were worked out.
+            let numbers = if self.numbers.len() == self.volumes.len() {
+                std::borrow::Cow::Borrowed(&self.numbers)
+            } else {
+                std::borrow::Cow::Owned(numbers(&self.volumes))
+            };
+            let mut copies: HashMap<u64, Vec<usize>> = HashMap::new();
+            for &at in &places {
+                if let Some(n) = numbers[at] {
+                    copies.entry(n).or_default().push(at);
+                }
+            }
             let worth = |at: usize| {
                 let v = &self.volumes[at];
                 (v.progress.is_some(), self.saved.contains(&v.id))
             };
-            let mut kept: HashMap<u64, usize> = HashMap::new();
-            for &at in &places {
-                if let Some(n) = number(at) {
-                    let first = *kept.entry(n.to_bits()).or_insert(at);
-                    if worth(at) > worth(first) {
-                        kept.insert(n.to_bits(), at);
+            let mut hidden: HashSet<usize> = HashSet::new();
+            for same in copies.values().filter(|same| same.len() > 1) {
+                let by: HashSet<&str> = same
+                    .iter()
+                    .map(|&at| self.volumes[at].translator.as_str())
+                    .collect();
+                // Only copies by different groups are the same chapter.
+                if by.len() < same.len() {
+                    continue;
+                }
+                let mut best = same[0];
+                for &at in &same[1..] {
+                    if worth(at) > worth(best) {
+                        best = at;
                     }
                 }
+                hidden.extend(same.iter().filter(|&&at| at != best));
             }
-            places.retain(|&at| number(at).is_none_or(|n| kept[&n.to_bits()] == at));
+            places.retain(|at| !hidden.contains(at));
         }
-        places.into_iter().map(|at| (at, &self.volumes[at]))
+        places
     }
 
     /// Places of the volumes by chosen translators.
@@ -505,6 +553,7 @@ impl Library {
             one.one_each = settings.one_each && one.folder == ONLINE;
             let saved = one.volumes.iter().filter(|v| downloads.contains_key(&v.id));
             one.saved = saved.map(|v| v.id.clone()).collect();
+            one.settle();
         }
         let same = Same {
             online: Arc::new(online),
@@ -678,9 +727,15 @@ impl Library {
             .collect()
     }
 
-    /// Downloaded chapters read to their end and not bookmarked, in order.
-    pub fn spent(&self) -> Vec<String> {
-        let read = |id: &String| self.online.get(id).is_some_and(|(p, _)| p.finished);
+    /// Downloaded chapters finished, and read last after `since` and after they were downloaded,
+    /// which are not bookmarked, in order. `since` is in milliseconds, and `added` has the seconds
+    /// at which chapters were downloaded.
+    pub fn spent(&self, since: i64, added: &HashMap<String, i64>) -> Vec<String> {
+        let read = |id: &String| {
+            let got = added.get(id).copied().unwrap_or(0) * 1000;
+            let finished = self.online.get(id).filter(|(p, _)| p.finished);
+            finished.is_some_and(|&(_, at)| at > since && at >= got)
+        };
         let kept = |id: &String| self.bookmarks.contains_key(&id.to_lowercase());
         let mut spent: Vec<String> = self
             .downloads
@@ -692,6 +747,7 @@ impl Library {
         spent
     }
 
+    /// How many chapters of `series` are downloaded.
     pub fn downloaded(&self, series: &Series) -> usize {
         let there = |v: &&Volume| self.downloads.contains_key(&v.id);
         series.volumes.iter().filter(there).count()
@@ -1059,6 +1115,8 @@ mod tests {
         assert_eq!(one.shown(), [0, 1, 2, 3, 4]);
         one.one_each = true;
         assert_eq!(one.shown(), [1, 2, 4]);
+        // Reading on from chapter 1 goes to chapter 2, not to another chapter 1.
+        assert_eq!(one.shown().into_iter().find(|&at| at > 1), Some(2));
         assert_eq!(one.unread(), 3);
         // Chosen translators come first.
         one.chosen = ["B".to_owned()].into();
@@ -1069,6 +1127,22 @@ mod tests {
         assert_eq!(one.shown(), [1, 3, 4]);
         one.saved = ["a1".to_owned()].into();
         assert_eq!(one.shown(), [1, 2, 4]);
+
+        // A group with two chapters of a number numbers them again somewhere, as by season, so
+        // they are different ones. So are two of nobody's.
+        let mut seasons = Series::new(
+            "t".into(),
+            "t".into(),
+            1,
+            vec![
+                chapter("s1", "Season 1 Chapter 1", "A", false),
+                chapter("s2", "Season 2 Chapter 1", "A", false),
+                chapter("o1", "Chapter 5", "", false),
+                chapter("o2", "Chapter 5", "", false),
+            ],
+        );
+        seasons.one_each = true;
+        assert_eq!(seasons.shown(), [0, 1, 2, 3]);
     }
 
     #[test]
@@ -1094,27 +1168,35 @@ mod tests {
     }
 
     #[test]
-    fn read_downloads_are_spent_unless_bookmarked() {
+    fn only_downloads_finished_since_are_spent() {
         let store = Store::in_memory();
         let mut library = Library::load(&store).unwrap();
-        let progress = |finished| {
+        // Read at 5 s, downloaded at 1 s, unless said otherwise. The setting is on since 2 s.
+        let read = |id: &str, finished, at: i64| {
             let progress = Progress {
                 finished,
                 ..Default::default()
             };
-            (progress, 1)
+            (format!("online:s|{id}"), (progress, at))
         };
         library.online = Arc::new(HashMap::from([
-            ("online:s|a".to_owned(), progress(true)),
-            ("online:s|b".to_owned(), progress(false)),
-            ("online:s|c".to_owned(), progress(true)),
+            read("finished", true, 5000),
+            read("unfinished", false, 5000),
+            read("bookmarked", true, 5000),
+            read("before", true, 1500),
+            read("marked", true, 0),
+            read("again", true, 5000),
         ]));
-        let file = |id: &str| (id.to_owned(), PathBuf::from(format!("{id}.cbz")));
-        library.downloads = Arc::new(HashMap::from(
-            ["online:s|a", "online:s|b", "online:s|c", "online:s|d"].map(file),
-        ));
-        library.bookmarks = Arc::new(HashMap::from([("online:s|c".to_owned(), String::new())]));
-        assert_eq!(library.spent(), ["online:s|a"]);
+        let ids = library.online.keys().cloned();
+        let files = ids.map(|id| (id.clone(), PathBuf::from(format!("{id}.cbz"))));
+        library.downloads = Arc::new(files.collect());
+        let bookmark = ("online:s|bookmarked".to_owned(), String::new());
+        library.bookmarks = Arc::new(HashMap::from([bookmark]));
+        let mut added: HashMap<String, i64> =
+            library.online.keys().map(|id| (id.clone(), 1)).collect();
+        // Downloaded again after it was read.
+        added.insert("online:s|again".into(), 6);
+        assert_eq!(library.spent(2000, &added), ["online:s|finished"]);
     }
 
     #[test]

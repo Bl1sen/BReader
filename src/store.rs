@@ -173,6 +173,8 @@ pub struct Settings {
     pub one_each: bool,
     /// A downloaded chapter is deleted once it is read to its end, unless it is bookmarked.
     pub delete_read: bool,
+    /// When that was turned on, in milliseconds since 1970. What was read before stays.
+    pub delete_read_since: i64,
     /// Points from the left to the right of a cover in the library.
     pub cover_size: f32,
     pub sort: Sort,
@@ -232,6 +234,7 @@ impl Default for Settings {
             badge_downloads: true,
             one_each: true,
             delete_read: false,
+            delete_read_since: 0,
             cover_size: 180.0,
             sort: Sort::LastRead,
             language: "en".into(),
@@ -1018,6 +1021,15 @@ impl Store {
         Ok(())
     }
 
+    /// When chapters were downloaded, in seconds since 1970, by their ids.
+    pub fn download_times(&self) -> Result<HashMap<String, i64>> {
+        let mut query = self
+            .db
+            .prepare_cached("SELECT chapter, added_at FROM downloads")?;
+        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The series and paths of all files, as `save_download` got them.
     pub fn download_paths(&self) -> Result<Vec<(String, String)>> {
         let mut query = self
@@ -1247,7 +1259,6 @@ impl Store {
         })
     }
 
-    /// The books read last, newest first.
     /// The books opened last, newest first, without those taken out of the history since.
     pub fn history(&self, most: usize) -> Result<Vec<Seen>> {
         let mut query = self.db.prepare_cached(
@@ -1326,6 +1337,7 @@ impl Store {
         )?)
     }
 
+    /// The books read last, newest first.
     pub fn recent(&self, most: usize) -> Result<Vec<(String, Progress)>> {
         let mut query = self.db.prepare_cached(
             "SELECT id, progress FROM books WHERE read_at > 0 ORDER BY read_at DESC LIMIT ?1",

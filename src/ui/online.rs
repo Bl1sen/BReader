@@ -1032,6 +1032,7 @@ impl Page {
         let saved = as_library.volumes.iter().map(|v| &v.id);
         let saved = saved.filter(|id| around.library.downloads.contains_key(*id));
         as_library.saved = saved.cloned().collect();
+        as_library.settle();
         let shown = around.library.only(&as_library, opened.only);
         let volumes = &as_library.volumes;
         // The newest one first, as on the site.

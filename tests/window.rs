@@ -3495,54 +3495,103 @@ fn chapters_are_filtered_and_shown_once_each() {
     shows(&mut window, "3 chapters");
 }
 
-/// With the setting on, a downloaded chapter read to its end is deleted, unless bookmarked.
+/// With the setting on, a downloaded chapter read to its end is deleted once it is left, unless
+/// bookmarked, and what was read before the setting was on stays.
 #[test]
 fn read_downloads_are_deleted_when_chosen() {
+    use std::io::Write;
     let _one = one_at_a_time();
     let folder = tempfile::tempdir().unwrap();
     let database = folder.path().join("reader.db");
-    let files = ["downloads/s/1.cbz", "downloads/s/2.cbz"].map(|f| folder.path().join(f));
+    let files = [1, 2, 3].map(|n| folder.path().join(format!("downloads/s/{n}.cbz")));
+    let chapter = |url: &str, name: &str| -> breader::online::Chapter {
+        serde_json::from_value(serde_json::json!({"url": url, "name": name})).unwrap()
+    };
+    let series = breader::online::Series {
+        source: "9".into(),
+        site: "Gone Site".into(),
+        manga: breader::online::Manga(serde_json::json!({"url": "/m/1", "title": "Done"})),
+        chapters: vec![
+            chapter("/c/3", "Chapter 3"),
+            chapter("/c/2", "Chapter 2"),
+            chapter("/c/1", "Chapter 1"),
+        ],
+    };
+    let id = |n: usize| series.chapter_id(&series.chapters[3 - n]);
     {
         let mut store = Store::open(&database).unwrap();
-        let chapter = |url: &str, name: &str| {
-            serde_json::from_value(serde_json::json!({"url": url, "name": name})).unwrap()
-        };
-        let series = breader::online::Series {
-            source: "9".into(),
-            site: "Gone Site".into(),
-            manga: breader::online::Manga(serde_json::json!({"url": "/m/1", "title": "Done"})),
-            chapters: vec![chapter("/c/1", "Chapter 1"), chapter("/c/2", "Chapter 2")],
-        };
         store.save_online(&series).unwrap();
         std::fs::create_dir_all(files[0].parent().unwrap()).unwrap();
-        for (at, chapter) in series.chapters.iter().enumerate() {
-            let id = series.chapter_id(chapter);
-            std::fs::write(&files[at], b"pages").unwrap();
-            let path = format!("downloads/s/{}.cbz", at + 1);
-            store.save_download(&series.id(), &id, &path).unwrap();
-            let read = breader::store::Progress {
-                finished: true,
-                ..Default::default()
-            };
-            store.save_progress(&id, &read).unwrap();
+        for n in 1..=3 {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&files[n - 1]).unwrap());
+            for page in 0..2 {
+                zip.start_file(
+                    format!("{page}.png"),
+                    zip::write::SimpleFileOptions::default(),
+                )
+                .unwrap();
+                let mut png = std::io::Cursor::new(Vec::new());
+                image::RgbImage::from_pixel(40, 60, image::Rgb(shade(page)))
+                    .write_to(&mut png, image::ImageFormat::Png)
+                    .unwrap();
+                zip.write_all(png.get_ref()).unwrap();
+            }
+            zip.finish().unwrap();
+            let path = format!("downloads/s/{n}.cbz");
+            store.save_download(&series.id(), &id(n), &path).unwrap();
         }
-        let kept = series.chapter_id(&series.chapters[1]);
-        store.bookmark(&kept, Some("")).unwrap();
+        // Read before the setting was on.
+        let read = breader::store::Progress {
+            finished: true,
+            ..Default::default()
+        };
+        store.save_progress(&id(3), &read).unwrap();
+        store.bookmark(&id(2), Some("")).unwrap();
         let settings = Settings {
             look_up: false,
-            delete_read: true,
             ..Default::default()
         };
         store.save_settings(&settings).unwrap();
     }
     let mut window = window(folder.path(), None, SIZE);
     window.run_steps(3);
+    window
+        .get_by_role_and_label(Role::Button, "Settings")
+        .click();
+    window.run_steps(6);
+    window.get_by_role_and_label(Role::Tab, "Online").click();
+    window.run_steps(6);
+    let toggle = window.get_by_label("Delete chapters once read");
+    toggle.scroll_to_me();
+    toggle.click();
+    window.run_steps(4);
+    window.key_press(Key::Escape);
+    window.run_steps(6);
+    // The one read before stays, as does the bookmarked one when read.
+    until(&mut window, "the series", |w| {
+        w.query_by_role_and_label(Role::Button, "Done").is_some()
+    });
+    window.get_by_role_and_label(Role::Button, "Done").click();
+    window.run_steps(6);
+    for n in [1, 2] {
+        window
+            .get_by_role_and_label(Role::Button, &format!("Chapter {n}"))
+            .click();
+        until_page(&mut window, 0);
+        window.key_press(Key::End);
+        until_page(&mut window, 1);
+        window.run_steps(4);
+        assert!(files[n - 1].exists(), "still open");
+        window.key_press(Key::Escape);
+        window.run_steps(6);
+    }
     until(&mut window, "the read chapter to go", |_| {
         !files[0].exists()
     });
     assert!(files[1].exists(), "bookmarked, so kept");
+    assert!(files[2].exists(), "read before the setting was on");
     let left = Store::open(&database).unwrap().downloads().unwrap();
-    assert_eq!(left.len(), 1);
+    assert_eq!(left.len(), 2);
 }
 
 /// Selects everything.

@@ -400,14 +400,18 @@ impl App {
     /// Deletes downloaded chapters that were read to their end, except those open. Returns whether
     /// it deleted any.
     fn drop_spent(&mut self) -> bool {
-        let open: std::collections::HashSet<String> = self
-            .panes
-            .iter()
-            .flat_map(|p| &p.tabs)
-            .map(|reader| reader.book.id.to_lowercase())
-            .collect();
+        let mut open = std::collections::HashSet::new();
+        for pane in &mut self.panes {
+            for reader in &mut pane.tabs {
+                // Also those joined to it, which can be scrolled back to.
+                reader.each(&mut |one| _ = open.insert(one.book.id.to_lowercase()));
+            }
+        }
+        let Ok(added) = self.store.download_times() else {
+            return false;
+        };
         let mut dropped = false;
-        for chapter in self.library.spent() {
+        for chapter in self.library.spent(self.settings.delete_read_since, &added) {
             let Some(file) = self.library.downloads.get(&chapter) else {
                 continue;
             };
@@ -415,7 +419,6 @@ impl App {
             if open.contains(&chapter.to_lowercase()) || open.contains(&name) {
                 continue;
             }
-            // A file that is in use goes next time.
             if downloads::delete(file).is_ok() && self.store.forget_download(&chapter).is_ok() {
                 dropped = true;
             }
@@ -795,6 +798,11 @@ impl App {
     fn save_settings(&mut self) {
         if self.settings == self.saved_settings {
             return;
+        }
+        if self.settings.delete_read && !self.saved_settings.delete_read {
+            // What was read before stays.
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            self.settings.delete_read_since = now.map_or(0, |d| d.as_millis() as i64);
         }
         if let Err(error) = self.store.save_settings(&self.settings) {
             self.say(

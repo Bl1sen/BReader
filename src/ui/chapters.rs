@@ -97,7 +97,7 @@ fn missing(
 ) -> Vec<usize> {
     let number = |at: usize| chapters[at].number().map(f64::to_bits);
     let shown = series.shown();
-    let filtered = shown.len() < series.volumes.len();
+    let filtered = !series.chosen.is_empty();
     let here = shown.iter().filter(|&&at| there(&series.volumes[at].id));
     let mut seen: HashSet<u64> = here.filter_map(|&at| number(at)).collect();
     shown
