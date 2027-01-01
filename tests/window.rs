@@ -1067,7 +1067,19 @@ impl Answers for Site {
         Ok(match what {
             "load" => json!([{"id": "7", "name": "Some Site", "lang": "en"}]),
             "popular" => json!({"mangas": (0..12).map(manga).collect::<Vec<_>>()}),
+            "search" if !with["filters"].is_null() => {
+                std::fs::write(self.0.join("searched.json"), with["filters"].to_string())?;
+                json!({"mangas": [manga(7)]})
+            }
             "search" => json!({"mangas": [manga(5)]}),
+            "filters" => json!([
+                {"name": "Status", "type": "select", "values": ["Any", "Ongoing"], "state": 0},
+                {"name": "Genres", "type": "group", "filters": [
+                    {"name": "Comedy", "type": "tristate", "state": 0},
+                ]},
+                {"name": "Sort", "type": "sort", "values": ["Name", "Views"],
+                 "state": {"index": 0, "ascending": true}},
+            ]),
             "update" => {
                 let chapter = |n: usize| {
                     json!({"url": format!("/c/{n}"), "name": format!("Chapter {n}"),
@@ -3993,6 +4005,52 @@ fn a_category_downloads_new_chapters() {
     let category = &settings.categories[0];
     assert_eq!(category.name, "Following");
     assert!(category.auto_download);
+}
+
+/// A source's own filters narrow what it finds.
+#[test]
+fn a_source_is_searched_with_its_filters() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let list = serde_json::json!({"installed": [{
+        "package": "a.b", "name": "Some Site", "version": "1.6.2", "code": 1, "key": "ab",
+        "icon": "", "adult": false, "sources": [{"id": "7", "name": "Some Site", "lang": "en"}],
+    }]});
+    std::fs::write(folder.path().join("online.json"), list.to_string()).unwrap();
+    let database = folder.path().join("reader.db");
+    let place = folder.path().to_owned();
+    let mut window = Harness::builder()
+        .with_size(SIZE)
+        .with_step_dt(0.05)
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(move |cc| {
+            let files = place.clone();
+            let online = Online::with(place, move |_| Ok(std::sync::Arc::new(Site(files.clone()))))
+                .asking(Box::new(|_| anyhow::bail!("offline")));
+            App::with(cc, &database, None, online)
+        });
+    window.run_steps(3);
+    let press = |window: &mut Harness<'_, App>, name: &str| {
+        until(window, name, |w| {
+            w.query_by_role_and_label(Role::Button, name).is_some()
+        });
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(6);
+    };
+    for name in ["Online", "Some Site", "Filters", "Comedy"] {
+        press(&mut window, name);
+    }
+    picture(&mut window, "source filters");
+    press(&mut window, "Search with these filters");
+    until(&mut window, "what the filters found", |w| {
+        w.query_by_role_and_label(Role::Button, "Manga 7").is_some()
+    });
+    let sent: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(folder.path().join("searched.json")).unwrap())
+            .unwrap();
+    assert_eq!(sent[1]["filters"][0]["state"], 1);
+    assert_eq!(sent[0]["state"], 0);
 }
 
 /// Selects everything.

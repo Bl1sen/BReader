@@ -7,6 +7,7 @@ pub mod catalogue;
 mod chapter;
 #[cfg(windows)]
 mod devtools;
+pub mod filters;
 mod names;
 pub mod runner;
 pub mod shop;
@@ -255,6 +256,8 @@ pub enum List {
     Popular,
     Latest,
     Search(String),
+    /// A search with the source's own filters, as chosen.
+    Filtered(String, Vec<filters::Filter>),
 }
 
 /// Why a source is asked for the chapters of a series.
@@ -835,8 +838,18 @@ impl Online {
             List::Popular => ("popular", json!({"page": page})),
             List::Latest => ("latest", json!({"page": page})),
             List::Search(query) => ("search", json!({"page": page, "query": query})),
+            List::Filtered(query, filters) => (
+                "search",
+                json!({"page": page, "query": query, "filters": filters}),
+            ),
         };
         found(self.ask_checked(source, what, with, &|| false)?)
+    }
+
+    /// The filters the source has for its searches.
+    pub fn filters(&self, source: &str) -> Result<Vec<filters::Filter>> {
+        let json = self.ask_checked(source, "filters", json!({}), &|| false)?;
+        Ok(filters::read(&json))
     }
 
     /// The first page of a search among many. Unless it is `checked`, a site that wants a check is

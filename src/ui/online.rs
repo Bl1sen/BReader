@@ -14,7 +14,11 @@ use super::{
 use crate::{
     covers::RATIO,
     library::{Library, share},
-    online::{self, Chapter, Found, List, Online, Reason, Series, Setting, Source, shop},
+    online::{
+        self, Chapter, Found, List, Online, Reason, Series, Setting, Source,
+        filters::{Filter, Order},
+        shop,
+    },
     store::{Settings, Volume},
 };
 use anyhow::Result;
@@ -132,6 +136,11 @@ struct Browse {
     task: Option<Task<Found>>,
     /// Its site is open in the browser window.
     visit: Option<Task<()>>,
+    /// The source's own filters are shown, to be chosen.
+    filtering: bool,
+    /// The source's filters, once it has said them, with what is chosen in them.
+    filters: Option<Vec<Filter>>,
+    asking: Option<Task<Vec<Filter>>>,
 }
 
 struct Opened {
@@ -221,6 +230,9 @@ impl Browse {
             problem: None,
             task: None,
             visit: None,
+            filtering: false,
+            filters: None,
+            asking: None,
         }
     }
 
@@ -228,6 +240,7 @@ impl Browse {
         *self = Self {
             list,
             search: std::mem::take(&mut self.search),
+            filters: self.filters.take(),
             ..Self::new(self.source.clone())
         };
     }
@@ -279,6 +292,145 @@ impl Opened {
         self.problem = None;
         self.asked = reason == Reason::Wanted;
         self.task = Some(Task::new(ctx, move || online.update(&series, reason)));
+    }
+}
+
+/// The source's own filters, to choose from before searching with them.
+fn filter_page(ui: &mut Ui, browse: &mut Browse, online: &Arc<Online>, area: (f32, f32)) {
+    let ctx = ui.ctx().clone();
+    match take(&mut browse.asking) {
+        Some(Ok(filters)) => browse.filters = Some(filters),
+        Some(Err(error)) => browse.problem = Some(format!("{error:#}.")),
+        None => {}
+    }
+    if browse.filters.is_none() && browse.asking.is_none() && browse.problem.is_none() {
+        let (online, id) = (online.clone(), browse.source.id.clone());
+        browse.asking = Some(Task::new(&ctx, move || online.filters(&id)));
+    }
+    page(ui, "filters", area, |ui| {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        title(ui, "Filters");
+        let (mut search, mut reset) = (None, false);
+        match &mut browse.filters {
+            None if browse.asking.is_some() => {
+                ui.spinner();
+            }
+            None => {
+                let problem = browse.problem.clone().unwrap_or_default();
+                trouble(ui, &format!("The filters could not be read. {problem}"));
+            }
+            Some(filters) if filters.is_empty() => words(ui, "This source has no filters."),
+            Some(filters) => {
+                for (at, filter) in filters.iter_mut().enumerate() {
+                    ui.push_id(at, |ui| filter_ui(ui, filter));
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let label = "Search with these filters";
+                    if theme::button(ui, Some(icons::FILTER), label, true).clicked() {
+                        search = Some(filters.clone());
+                    }
+                    reset = theme::button(ui, None, "Reset", false).clicked();
+                });
+            }
+        }
+        if reset {
+            browse.filters = None;
+        }
+        if theme::button(ui, None, "Back", false).clicked() {
+            browse.filtering = false;
+            browse.problem = None;
+        }
+        if let Some(filters) = search {
+            let query = browse.search.trim().to_owned();
+            browse.show(List::Filtered(query, filters));
+        }
+    });
+}
+
+/// One filter, to change what is chosen in it.
+fn filter_ui(ui: &mut Ui, filter: &mut Filter) {
+    match filter {
+        Filter::Header { name } => faint(ui, name),
+        Filter::Separator { .. } => {
+            ui.separator();
+        }
+        Filter::Select {
+            name,
+            values,
+            state,
+        } => {
+            ui.horizontal(|ui| {
+                ui.label(name.as_str());
+                let shown = values.get(*state).cloned().unwrap_or_default();
+                egui::ComboBox::from_id_salt("select")
+                    .selected_text(shown)
+                    .show_ui(ui, |ui| {
+                        for (at, value) in values.iter().enumerate() {
+                            ui.selectable_value(state, at, value.as_str());
+                        }
+                    });
+            });
+        }
+        Filter::Text { name, state } => {
+            ui.horizontal(|ui| {
+                ui.label(name.as_str());
+                let field = ui.add(egui::TextEdit::singleline(state).desired_width(240.0));
+                let name = name.clone();
+                field.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, &name));
+            });
+        }
+        Filter::Check { name, state } => {
+            ui.checkbox(state, name.as_str());
+        }
+        Filter::Three { name, state } => {
+            // Either, then only these, then not these.
+            let label = match state {
+                2 => format!("Not {name}"),
+                _ => name.clone(),
+            };
+            let chip = theme::chip(ui, &label, *state != 0);
+            let name = name.clone();
+            chip.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+            if chip.clicked() {
+                *state = (*state + 1) % 3;
+            }
+        }
+        Filter::Group { name, filters } => {
+            ui.add_space(4.0);
+            words(ui, name);
+            ui.horizontal_wrapped(|ui| {
+                for (at, filter) in filters.iter_mut().enumerate() {
+                    ui.push_id(at, |ui| filter_ui(ui, filter));
+                }
+            });
+        }
+        Filter::Sort {
+            name,
+            values,
+            state,
+        } => {
+            ui.horizontal(|ui| {
+                ui.label(name.as_str());
+                let mut order = state.unwrap_or(Order {
+                    index: 0,
+                    ascending: true,
+                });
+                let shown = values.get(order.index).cloned().unwrap_or_default();
+                egui::ComboBox::from_id_salt("sort")
+                    .selected_text(shown)
+                    .show_ui(ui, |ui| {
+                        for (at, value) in values.iter().enumerate() {
+                            ui.selectable_value(&mut order.index, at, value.as_str());
+                        }
+                    });
+                ui.checkbox(&mut order.ascending, "Ascending");
+                if state.is_some() || order.index != 0 || !order.ascending {
+                    *state = Some(order);
+                }
+            });
+        }
+        Filter::Unknown => {}
     }
 }
 
@@ -849,6 +1001,10 @@ impl Page {
     fn browse(&mut self, ui: &mut Ui, browse: &mut Browse, around: Around<'_>) -> Option<Go> {
         let ctx = ui.ctx().clone();
         let online = self.online.clone();
+        if browse.filtering {
+            filter_page(ui, browse, &online, (around.width, around.top));
+            return None;
+        }
         let mut go = None;
         let (top, width) = (around.top, around.width);
         let grid = Grid::new(width, around.settings.cover_size, browse.found.len());
@@ -878,6 +1034,13 @@ impl Page {
                         let query = format!("Found for “{query}”");
                         heading(&line, line.max_rect().min + vec2(2.0, 8.0), &query);
                     }
+                    List::Filtered(query, _) => {
+                        let query = match query.is_empty() {
+                            true => "Found with filters".to_owned(),
+                            false => format!("Found for “{query}”, with filters"),
+                        };
+                        heading(&line, line.max_rect().min + vec2(2.0, 8.0), &query);
+                    }
                     list => {
                         let mut chosen = list.clone();
                         let mut all = vec![(0, None, "Popular")];
@@ -890,6 +1053,9 @@ impl Page {
                             browse.show(chosen);
                         }
                     }
+                }
+                if theme::button(&mut line, Some(icons::FILTER), "Filters", false).clicked() {
+                    browse.filtering = true;
                 }
                 if browse.visit.is_some() {
                     line.add(egui::Spinner::new().size(24.0));
