@@ -20,11 +20,13 @@ It opens folders of pictures, CBZ, CBR, 7z, PDF and EPUB, and never changes your
 - **Online sources:** add the link of an extension store, the same kind that Mihon uses, and install sources from it. Search them, read chapters, and add series to your library. The app comes without any store or source.
 - **Details of each series:** authors, genres, a description and more, read from your files (ComicInfo.xml and EPUB) and looked up at [AniList](https://anilist.co). Only the titles of your series are sent, one every few seconds. "Look up details" in the settings turns it off. AniList's cover stands in where the first page is not one. Series from online sources use its cover too, and you can change back to the source's on their page.
 - **Search and categories:** `genre:comedy -is:finished year:1990-2005 author:"Some Name"`, with small typing mistakes forgiven. Any search can be saved as a category that fills itself, and a right-click puts a series into one by hand.
+- **Profiles**, each with its own manga and categories. Choose one at the top of the shelves. A right-click puts a series into one or several, and the settings do the same for whole folders. Your place in each book and your stats are shared.
 - **Missing and duplicates:** gaps in your volumes and chapters, and books that are there twice. It never deletes anything.
 - **Updates itself:** new versions are downloaded in the background and used from the next start. "Updates" in the settings turns this off.
+- **Backups from Mihon:** "Import a backup" under "Library" in the settings, or drop the `.tachibk` file on the window. It brings in series, chapters, categories and how far you read. Combine it with your library, or replace your library with it. The library is saved first, and "Go back" brings it back. Sources whose extensions are missing are listed under "Online sources".
 - **Your own buttons** for keyboard, mouse and Xbox controller. The library works with a controller too.
 
-The gear at the top right, or **Ctrl+,**, opens all settings: reading, look, library folders, online sources and shortcuts. **K** goes straight to the shortcuts.
+The gear at the top right, or **Ctrl+,**, opens all settings: reading, look, library folders, profiles, online sources and shortcuts. **K** goes straight to the shortcuts.
 
 AVIF and JPEG XL pages cannot be shown yet. The reader says so on the page.
 
@@ -59,6 +61,7 @@ At the first start, the app asks for one folder and keeps everything there. "Cha
 | `manga-reader.db` | Settings, library, progress and reading time |
 | `covers.db` | Covers. It can be deleted; they are then made again |
 | `online` | Installed extensions and their settings |
+| `library-copies` | The library as it was before each import |
 
 Two things are elsewhere. `%LOCALAPPDATA%\Manga Reader\folder.json` only says where your folder is, so that a new version of the app finds it too. Pages of an open CBR, 7z or online chapter are in Windows' temporary folder until you close it.
 
@@ -77,9 +80,11 @@ Older versions kept everything in `%LOCALAPPDATA%\Manga Reader`. It moves when y
 | `src/online` | Online sources. `runner.rs` talks to the program that runs extensions, `browser.rs` and `window.rs` are the window for site checks |
 | `src/library.rs` | The library, and the thread that keeps it up to date |
 | `src/about.rs`, `src/online/catalogue.rs`, `src/scout.rs` | Details of a series: what they are, asking AniList, and doing so in the background |
+| `src/profiles.rs` | Which series, folders and categories are in which profile |
 | `src/search.rs` | The language of searches and categories |
 | `src/finder.rs` | Missing volumes and duplicates |
 | `src/covers.rs` | Making and keeping covers |
+| `src/mihon.rs`, `src/mine.rs`, `src/store/import.rs` | Reading backups of Mihon, what belongs to the open profile, and importing and going back |
 | `src/home.rs` | The folder everything is saved in, and moving it |
 | `src/store.rs` | Settings, progress and what is in the library |
 | `src/update.rs` | Getting new versions, and putting them in place at the next start |

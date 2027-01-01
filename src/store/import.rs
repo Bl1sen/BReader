@@ -2,7 +2,9 @@
 
 use super::{Category, Progress, Store};
 use crate::{
+    library::ONLINE,
     mihon::{Backup, Entry, Place},
+    mine::{Gone, Mine},
     online::{Chapter, chapter_id},
 };
 use anyhow::{Context, Result, bail};
@@ -19,19 +21,6 @@ pub enum Way {
     Replace,
     /// Both are kept, and the furthest place in each chapter.
     Union,
-}
-
-/// What an import changes: everything in the library.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Mine {
-    /// How many series there are, from folders too.
-    pub count: usize,
-    /// Ids of online series.
-    pub series: Vec<String>,
-    /// Numbers of library folders.
-    pub folders: Vec<i64>,
-    pub categories: Vec<Category>,
 }
 
 /// Written into each copy of the library.
@@ -52,6 +41,19 @@ pub struct Copy {
     pub why: String,
     pub series: usize,
     pub folders: usize,
+    /// The profile it is about, and its name if there were several.
+    pub profile: u32,
+    pub name: String,
+}
+
+/// What came back with a copy.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Restored {
+    pub mine: Mine,
+    /// The numbers that its folders have now.
+    pub folders: Vec<i64>,
+    /// Online series that were in the library anyway, because another profile has them.
+    pub there: BTreeSet<String>,
 }
 
 /// What came of an import.
@@ -59,9 +61,10 @@ pub struct Copy {
 pub struct Imported {
     /// These belong into the settings now.
     pub categories: Vec<Category>,
-    /// Ids of all series from the backup that are in the library now.
-    pub series: Vec<String>,
-    /// How many of them were not there before.
+    /// Ids of all series from the backup, and whether the library still had them, in this profile
+    /// or another one.
+    pub series: Vec<(String, bool)>,
+    /// How many of them the profile did not have before.
     pub new: usize,
     /// How many have no chapters yet.
     pub empty: usize,
@@ -113,13 +116,14 @@ impl Store {
         copy().context("Your library could not be copied first, so nothing was changed")
     }
 
-    /// Brings a backup in, after saving a copy of everything in `copies`. `mine` is what is in
-    /// the library. Files of books are never touched.
+    /// Brings a backup in, after saving a copy of everything in `copies`. `mine` is what the open
+    /// profile has, and `gone` what nobody has without it. Files of books are never touched.
     pub fn import(
         &mut self,
         backup: &Backup,
         way: Way,
         mine: &Mine,
+        gone: &Gone,
         copies: &Path,
     ) -> Result<Imported> {
         let why = match way {
@@ -132,7 +136,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut categories = match way {
             Way::Replace => {
-                take_out(&change, mine)?;
+                take_out(&change, gone)?;
                 Vec::new()
             }
             Way::Union => mine.categories.clone(),
@@ -151,17 +155,18 @@ impl Store {
                 })
             })
             .collect();
-        let old: BTreeSet<&String> = mine.series.iter().collect();
+        let old: BTreeSet<&String> = mine.online().collect();
         let mut done = Imported::default();
         for entry in &backup.entries {
             let id = entry.series.id();
             if entry.kept {
-                let chapters = save_series(&change, entry, &id)?;
+                let (chapters, there) = save_series(&change, entry, &id)?;
                 done.empty += usize::from(chapters == 0);
                 done.new += usize::from(!old.contains(&id));
                 for &at in &entry.categories {
                     categories[places[at]].picked.insert(id.clone());
                 }
+                done.series.push((id.clone(), there));
             }
             if way == Way::Replace {
                 // "}" comes right after "|", which begins the name of a chapter.
@@ -170,39 +175,54 @@ impl Store {
                     .execute([&id])?;
             }
             save_places(&change, entry, &id, before)?;
-            if entry.kept {
-                done.series.push(id);
-            }
         }
         change.commit()?;
         done.categories = categories;
         Ok(done)
     }
 
-    /// Makes the library what it was when this copy was made, after saving another copy of how it
-    /// is now. What was read online since then stays. Returns the categories it had.
-    pub fn restore(&mut self, file: &Path, mine: &Mine, copies: &Path) -> Result<Vec<Category>> {
+    /// Makes the profile what it was when this copy was made, after saving another copy of how it
+    /// is now. What was read online since then stays.
+    pub fn restore(
+        &mut self,
+        file: &Path,
+        mine: &Mine,
+        gone: &Gone,
+        copies: &Path,
+    ) -> Result<Restored> {
         let then = note(file)?;
         self.copy(copies, "Before going back to an older copy", mine)?;
         self.db
             .execute("ATTACH ?1 AS copy", [file.to_string_lossy()])?;
-        let result = self.bring_back(&then, mine);
+        let result = self.bring_back(then, gone);
         let _ = self.db.execute_batch("DETACH copy");
-        result.context("Your library could not be brought back, so nothing was changed")?;
-        Ok(then.mine.categories)
+        result.context("Your library could not be brought back, so nothing was changed")
     }
 
-    fn bring_back(&mut self, then: &Note, mine: &Mine) -> Result<()> {
+    fn bring_back(&mut self, then: Note, gone: &Gone) -> Result<Restored> {
         let change = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        take_out(&change, mine)?;
-        let series = serde_json::to_string(&then.mine.series)?;
+        take_out(&change, gone)?;
+        let mut there = BTreeSet::new();
+        let mut series = Vec::new();
+        for one in then.mine.online() {
+            if has(&change, one)? {
+                there.insert(one.clone());
+            } else {
+                series.push(one);
+            }
+        }
+        let series = serde_json::to_string(&series)?;
+        // A single series can be in a profile without its folder.
+        let mut wanted: BTreeSet<i64> = then.mine.series.iter().map(|(_, f)| *f).collect();
+        wanted.extend(&then.mine.folders);
+        wanted.remove(&ONLINE);
         for (table, key) in [("online", "id"), ("chapters", "series")] {
             let columns = columns(&change, table)?.join(", ");
             change.execute(
                 &format!(
-                    "INSERT OR REPLACE INTO main.{table}({columns})
+                    "INSERT OR IGNORE INTO main.{table}({columns})
                      SELECT {columns} FROM copy.{table}
                      WHERE {key} IN (SELECT value FROM json_each(?1))"
                 ),
@@ -212,21 +232,33 @@ impl Store {
         let mut columns = columns(&change, "volumes")?;
         columns.retain(|c| c != "folder");
         let columns = columns.join(", ");
-        for folder in &then.mine.folders {
+        let mut folders = Vec::new();
+        for folder in &wanted {
             change.execute(
                 "INSERT OR IGNORE INTO main.folders(number, path)
                  SELECT number, path FROM copy.folders WHERE number = ?1",
                 [folder],
             )?;
+            // It has another number if it was added again since then.
+            let now: Option<i64> = change
+                .query_row(
+                    "SELECT now.number FROM main.folders now JOIN copy.folders old
+                     ON now.path = old.path WHERE old.number = ?1",
+                    [folder],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(now) = now else { continue };
             change.execute(
                 &format!(
                     "INSERT OR IGNORE INTO main.volumes(folder, {columns})
-                     SELECT (SELECT now.number FROM main.folders now JOIN copy.folders old
-                             ON now.path = old.path WHERE old.number = ?1), {columns}
-                     FROM copy.volumes WHERE folder = ?1"
+                     SELECT ?2, {columns} FROM copy.volumes WHERE folder = ?1"
                 ),
-                [folder],
+                [*folder, now],
             )?;
+            if then.mine.folders.contains(folder) {
+                folders.push(now);
+            }
         }
         // An import only changes places in online chapters.
         change.execute(
@@ -238,7 +270,11 @@ impl Store {
              SELECT id, progress, read_at FROM copy.books WHERE id LIKE 'online:%'",
         )?;
         change.commit()?;
-        Ok(())
+        Ok(Restored {
+            mine: then.mine,
+            folders,
+            there,
+        })
     }
 }
 
@@ -262,8 +298,10 @@ pub fn copies(folder: &Path) -> Vec<Copy> {
                 file,
                 made: made.ok()?,
                 why: note.why,
-                series: note.mine.count,
+                series: note.mine.series.len(),
                 folders: note.mine.folders.len(),
+                profile: note.mine.profile,
+                name: note.mine.name,
             };
             Some((note.at, copy))
         })
@@ -285,14 +323,14 @@ fn note(file: &Path) -> Result<Note> {
 }
 
 /// Takes series and folders out of the library. Places in books stay, and so do all files.
-fn take_out(change: &Transaction<'_>, mine: &Mine) -> Result<()> {
+fn take_out(change: &Transaction<'_>, gone: &Gone) -> Result<()> {
     change.execute(
         "DELETE FROM online WHERE id IN (SELECT value FROM json_each(?1))",
-        [serde_json::to_string(&mine.series)?],
+        [serde_json::to_string(&gone.series)?],
     )?;
     change.execute(
         "DELETE FROM folders WHERE number IN (SELECT value FROM json_each(?1))",
-        [serde_json::to_string(&mine.folders)?],
+        [serde_json::to_string(&gone.folders)?],
     )?;
     Ok(())
 }
@@ -307,10 +345,18 @@ fn columns(change: &Transaction<'_>, table: &str) -> Result<Vec<String>> {
     Ok(names.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Whether an online series is in the library.
+fn has(change: &Transaction<'_>, id: &str) -> Result<bool> {
+    Ok(change
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM online WHERE id = ?1)")?
+        .query_row([id], |r| r.get(0))?)
+}
+
 /// Puts a series into the library, or adds the chapters that are missing there. Returns how many
-/// it has then.
-fn save_series(change: &Transaction<'_>, entry: &Entry, id: &str) -> Result<usize> {
+/// it has then, and whether it was there before.
+fn save_series(change: &Transaction<'_>, entry: &Entry, id: &str) -> Result<(usize, bool)> {
     let series = &entry.series;
+    let there = has(change, id)?;
     change
         .prepare_cached(
             "INSERT OR IGNORE INTO online(id, value, added_at)
@@ -342,7 +388,7 @@ fn save_series(change: &Transaction<'_>, entry: &Entry, id: &str) -> Result<usiz
         let value = serde_json::to_string(chapter)?;
         save.execute(params![one, id, places[one.as_str()], value, at])?;
     }
-    Ok(order.len())
+    Ok((order.len(), there))
 }
 
 /// Two lists in reading order as one. What only the second has follows what it follows there.

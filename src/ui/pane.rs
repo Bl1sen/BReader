@@ -78,7 +78,10 @@ pub enum Wish {
 
 /// What every window shows.
 pub struct Shown<'a> {
+    /// What the open profile has of the library.
     pub library: &'a Library,
+    /// All of it.
+    pub whole: &'a Library,
     pub settings: &'a mut Settings,
     pub recent: &'a [start::Recent],
     /// Covers made and to make.
@@ -236,6 +239,8 @@ impl Pane {
             self.read(&mut inside, at, &mut shown, &actions, pads, &mut wishes);
         } else if shown.library.folders.is_empty()
             && shown.library.series.is_empty()
+            // Or there would be no way to another profile.
+            && !shown.settings.has_profiles()
             && !self.page.online.is_open()
         {
             match start::show(&mut inside, shown.recent, shown.settings) {
@@ -256,6 +261,7 @@ impl Pane {
                 library::Wish::Do(action) => {
                     self.general(action, &ctx, &mut wishes);
                 }
+                library::Wish::Profiles => self.card.toggle(Some(Section::Profiles)),
                 library::Wish::Ask(wish) => wishes.push(*wish),
             }
             if let Some(text) = self.page.say.take() {
@@ -275,7 +281,7 @@ impl Pane {
             self.toast.say(text);
         }
         let around = settings::Around {
-            library: shown.library,
+            library: shown.whole,
             settings: shown.settings,
             online: &mut self.page.online,
             saved_in: &self.page.saved_in,

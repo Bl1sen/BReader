@@ -91,15 +91,15 @@ impl<T: Send + 'static> Task<T> {
 }
 
 impl<T> Task<T> {
-    /// Waits for it, for as long as it takes.
-    pub fn wait(self) -> Option<Result<T>> {
+    /// The result, if it is there. It comes only once.
+    pub fn ready(&self) -> Option<Result<T>> {
+        self.0.try_recv().ok()
+    }
+
+    /// Waits for the result, for as long as it takes.
+    pub fn wait(&self) -> Option<Result<T>> {
         self.0.recv().ok()
     }
-}
-
-/// The result, once it is there.
-pub fn try_take<T>(task: &Task<T>) -> Option<Result<T>> {
-    task.0.try_recv().ok()
 }
 
 /// Takes the result out once it is there.

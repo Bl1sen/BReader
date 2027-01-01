@@ -6,10 +6,11 @@ use backup::{bytes, chapter, manga, packed, page, read, sample};
 use manga_reader::{
     library::{Library, State, is_finished},
     mihon::{self, Backup},
+    mine::{Gone, Mine},
     online::{Manga, Series},
     store::{
-        Category, Progress, Store,
-        import::{self, Mine, Way},
+        Category, Progress, Settings, Store,
+        import::{self, Way},
     },
 };
 use serde_json::json;
@@ -28,7 +29,7 @@ fn category(name: &str, rule: &str, picked: &[&str]) -> Category {
 }
 
 /// A library with one folder, "Blue Sea" up to its fourth chapter, and a series of its own.
-fn fill(folder: &Path, store: &mut Store) -> Mine {
+fn fill(folder: &Path, store: &mut Store) -> Settings {
     let books = folder.join("Manga/Akira/Volume 1");
     std::fs::create_dir_all(&books).unwrap();
     std::fs::write(books.join("1.png"), "a page").unwrap();
@@ -67,15 +68,20 @@ fn fill(folder: &Path, store: &mut Store) -> Mine {
         .save_progress(&blue.chapter_id(&blue.chapters[0]), &place(4, false))
         .unwrap();
     store.save_progress(&found[0].id, &place(5, false)).unwrap();
-    Mine {
-        count: 3,
-        series: vec![blue.id(), own.id()],
-        folders: vec![number],
+    Settings {
         categories: vec![
             category("best", "genre:action", &[&own.id()]),
             category("Mine", "is:unread", &[]),
         ],
+        ..Default::default()
     }
+}
+
+fn mine(store: &Store, settings: &Settings) -> (Mine, Gone) {
+    let library = Library::load(store).unwrap();
+    let mine = Mine::of(&library, settings);
+    let gone = mine.gone(&library, settings);
+    (mine, gone)
 }
 
 fn of<'a>(library: &'a Library, title: &str) -> &'a manga_reader::library::Series {
@@ -149,10 +155,13 @@ fn anything_else_is_refused() {
 fn a_union_keeps_both_and_the_furthest_place() {
     let folder = tempfile::tempdir().unwrap();
     let mut store = store(folder.path());
-    let mine = fill(folder.path(), &mut store);
+    let mut settings = fill(folder.path(), &mut store);
+    let (mine, gone) = crate::mine(&store, &settings);
     let copies = folder.path().join("copies");
     let backup = mihon::read(&sample()).unwrap();
-    let done = store.import(&backup, Way::Union, &mine, &copies).unwrap();
+    let done = store
+        .import(&backup, Way::Union, &mine, &gone, &copies)
+        .unwrap();
     assert_eq!((done.new, done.series.len(), done.empty), (1, 2, 0));
 
     let library = Library::load(&store).unwrap();
@@ -179,21 +188,27 @@ fn a_union_keeps_both_and_the_furthest_place() {
     assert_eq!(akira.volumes[0].progress.as_ref().unwrap().page, 5);
 
     let (blue, red) = (&done.series[0], &done.series[1]);
-    let best = category("best", "genre:action", &[&mine.series[1], red]);
+    assert_eq!((blue.1, red.1), (true, false));
+    let own = &library
+        .series
+        .iter()
+        .find(|s| s.title == "My own")
+        .unwrap()
+        .key;
+    let best = category("best", "genre:action", &[own, &red.0]);
     let expected = [
         best,
         category("Mine", "is:unread", &[]),
-        category("Later", "", &[blue]),
+        category("Later", "", &[&blue.0]),
     ];
     assert_eq!(done.categories, expected);
 
     // Once more changes nothing.
-    let mine = Mine {
-        series: library.from_online().map(|s| s.id()).collect(),
-        categories: done.categories.clone(),
-        ..mine
-    };
-    let again = store.import(&backup, Way::Union, &mine, &copies).unwrap();
+    settings.categories.clone_from(&done.categories);
+    let (mine, gone) = crate::mine(&store, &settings);
+    let again = store
+        .import(&backup, Way::Union, &mine, &gone, &copies)
+        .unwrap();
     assert_eq!((again.new, &again.categories), (0, &done.categories));
     assert_eq!(Library::load(&store).unwrap(), library);
     assert_eq!(import::copies(&copies).len(), 2);
@@ -203,11 +218,14 @@ fn a_union_keeps_both_and_the_furthest_place() {
 fn a_replaced_library_can_be_brought_back() {
     let folder = tempfile::tempdir().unwrap();
     let mut store = store(folder.path());
-    let mine = fill(folder.path(), &mut store);
+    let mut settings = fill(folder.path(), &mut store);
+    let (mine, gone) = crate::mine(&store, &settings);
     let copies = folder.path().join("copies");
     let before = Library::load(&store).unwrap();
     let backup = mihon::read(&sample()).unwrap();
-    let done = store.import(&backup, Way::Replace, &mine, &copies).unwrap();
+    let done = store
+        .import(&backup, Way::Replace, &mine, &gone, &copies)
+        .unwrap();
 
     let library = Library::load(&store).unwrap();
     assert_eq!(titles(&library), ["Blue Sea", "Red Hill"]);
@@ -237,22 +255,23 @@ fn a_replaced_library_can_be_brought_back() {
 
     let all = import::copies(&copies);
     assert_eq!((all[0].series, all[0].folders), (3, 1));
-    let now = Mine {
-        count: 2,
-        series: done.series.clone(),
-        folders: Vec::new(),
-        categories: done.categories.clone(),
-    };
-    let categories = store.restore(&all[0].file, &now, &copies).unwrap();
-    assert_eq!(categories, mine.categories);
-    let mut after = Library::load(&store).unwrap();
-    assert_eq!(after.online.remove(&red).unwrap().0, place);
-    assert_eq!(after, before);
+    settings.categories.clone_from(&done.categories);
+    let (now, now_gone) = crate::mine(&store, &settings);
+    let back = store
+        .restore(&all[0].file, &now, &now_gone, &copies)
+        .unwrap();
+    assert_eq!(back.mine, mine);
+    assert_eq!(back.folders, mine.folders);
+    assert!(back.there.is_empty());
+    let after = Library::load(&store).unwrap();
+    assert_eq!(after.online[&red].0, place);
+    assert_eq!(after.series, before.series);
+    assert_eq!(after.folders, before.folders);
 
     // And forth again.
     let all = import::copies(&copies);
     assert_eq!(all.len(), 2);
-    store.restore(&all[0].file, &mine, &copies).unwrap();
+    store.restore(&all[0].file, &mine, &gone, &copies).unwrap();
     assert_eq!(
         titles(&Library::load(&store).unwrap()),
         ["Blue Sea", "Red Hill"]
@@ -260,17 +279,65 @@ fn a_replaced_library_can_be_brought_back() {
 }
 
 #[test]
+fn replacing_one_profile_leaves_the_others_alone() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = store(folder.path());
+    let mut settings = fill(folder.path(), &mut store);
+    let copies = folder.path().join("copies");
+    let blue = mine(&store, &settings)
+        .0
+        .series
+        .iter()
+        .find_map(|(key, _)| {
+            let library = Library::load(&store).unwrap();
+            (of(&library, "Blue Sea").key == *key).then(|| key.clone())
+        });
+    let blue = blue.unwrap();
+    // The second profile has "Blue Sea" too, and nothing else.
+    let second = settings.add_profile("Second");
+    settings.open_profile(second);
+    settings.share_series(&blue, 0);
+    settings.open_profile(1);
+
+    let (mine, gone) = crate::mine(&store, &settings);
+    let backup = mihon::read(&packed(&[manga(7, "/m/5", "New", &[chapter(1.0, 0, &[])])])).unwrap();
+    store
+        .import(&backup, Way::Replace, &mine, &gone, &copies)
+        .unwrap();
+    let library = Library::load(&store).unwrap();
+    assert_eq!(titles(&library), ["Blue Sea", "New"]);
+    assert_eq!(
+        labels(of(&library, "Blue Sea")),
+        ["Mine 2", "Mine 3", "Mine 4"]
+    );
+
+    let copy = &import::copies(&copies)[0];
+    assert_eq!((copy.profile, &copy.name[..]), (1, "Main"));
+    mine.leave(&gone, &mut settings);
+    settings.put_series(&backup.entries[0].series.id());
+    let (now, gone) = crate::mine(&store, &settings);
+    assert_eq!(now.series.len(), 1);
+    let back = store.restore(&copy.file, &now, &gone, &copies).unwrap();
+    assert!(back.there.contains(&blue), "it never left");
+    assert_eq!(
+        titles(&Library::load(&store).unwrap()),
+        ["Akira", "Blue Sea", "My own"]
+    );
+}
+
+#[test]
 fn nothing_changes_without_a_copy() {
     let folder = tempfile::tempdir().unwrap();
     let mut store = store(folder.path());
-    let mine = fill(folder.path(), &mut store);
+    let settings = fill(folder.path(), &mut store);
+    let (mine, gone) = crate::mine(&store, &settings);
     let before = Library::load(&store).unwrap();
     // A file is where the folder should be.
     let copies = folder.path().join("copies");
     std::fs::write(&copies, "").unwrap();
     let backup = mihon::read(&sample()).unwrap();
     store
-        .import(&backup, Way::Replace, &mine, &copies)
+        .import(&backup, Way::Replace, &mine, &gone, &copies)
         .unwrap_err();
     assert_eq!(Library::load(&store).unwrap(), before);
 }
@@ -280,8 +347,11 @@ fn series_without_chapters_wait_for_their_source() {
     let folder = tempfile::tempdir().unwrap();
     let mut store = store(folder.path());
     let backup = mihon::read(&packed(&[manga(7, "/m/1", "Blue Sea", &[])])).unwrap();
-    let (mine, copies) = (Mine::default(), folder.path().join("copies"));
-    let done = store.import(&backup, Way::Union, &mine, &copies).unwrap();
+    let (mine, gone) = (Mine::default(), Gone::default());
+    let copies = folder.path().join("copies");
+    let done = store
+        .import(&backup, Way::Union, &mine, &gone, &copies)
+        .unwrap();
     assert_eq!(done.empty, 1);
     let library = Library::load(&store).unwrap();
     assert!(library.series.is_empty());
@@ -299,9 +369,12 @@ fn a_large_backup_is_imported_quickly() {
     let backup: Backup = mihon::read(&packed(&all)).unwrap();
     let folder = tempfile::tempdir().unwrap();
     let mut store = store(folder.path());
-    let (mine, copies) = (Mine::default(), folder.path().join("copies"));
+    let (mine, gone) = (Mine::default(), Gone::default());
+    let copies = folder.path().join("copies");
     let start = std::time::Instant::now();
-    let done = store.import(&backup, Way::Replace, &mine, &copies).unwrap();
+    let done = store
+        .import(&backup, Way::Replace, &mine, &gone, &copies)
+        .unwrap();
     println!("100,000 chapters in {:?}", start.elapsed());
     assert_eq!(done.new, 1000);
     assert!(start.elapsed().as_secs() < 60);

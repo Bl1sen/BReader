@@ -4,6 +4,7 @@ use super::{Around, Wish, heading, line, words};
 use crate::{
     home::COPIES,
     mihon::{self, Backup, Needed},
+    mine::Mine,
     store::import::{self, Copy, Way},
     ui::{
         Picking, icons,
@@ -86,6 +87,12 @@ impl Import {
         };
     }
 
+    /// It is over, and another window tells about it.
+    pub fn end(&mut self) {
+        self.step = Step::Nothing;
+        self.copies = None;
+    }
+
     /// The card was closed. Nothing stays half chosen.
     pub fn forget(&mut self) {
         self.copies = None;
@@ -106,7 +113,14 @@ impl Import {
         });
         let folder = around.saved_in.join(COPIES);
         let copies = self.copies.get_or_insert_with(|| import::copies(&folder));
-        if copies.is_empty() {
+        // Each profile goes back to its own. Those of deleted ones can be used in any.
+        let settings = &around.settings;
+        let known = |id: u32| settings.profiles.iter().any(|p| p.id == id);
+        let mut copies = copies
+            .iter()
+            .filter(|c| c.profile == settings.profile || !known(c.profile))
+            .peekable();
+        if copies.peek().is_none() {
             return;
         }
         ui.add_space(10.0);
@@ -146,18 +160,25 @@ impl Import {
             Step::Reading(_) => wait(ui, "Reading the backup."),
             Step::Working => wait(ui, "Changing your library. Keep the app open."),
             Step::Choose { backup, way, sure } if *sure => {
-                let library = around.library;
-                let count = library.series.len() + library.empty.len();
+                let mine = Mine::of(around.library, around.settings);
+                let whose = match mine.name.is_empty() {
+                    true => "your library".to_owned(),
+                    false => format!("the library of the profile “{}”", mine.name),
+                };
                 online::words(
                     ui,
                     &format!(
-                        "Replace your library? All {} and {} leave it, and your categories too. \
-                         The {} from the backup take their place.",
-                        series(count),
-                        folders(library.folders.len()),
+                        "Replace {whose}? All {} and {} leave it, and your categories too. The {} \
+                         from the backup take their place.",
+                        series(mine.series.len()),
+                        folders(mine.folders.len()),
                         series(backup.kept()),
                     ),
                 );
+                if !mine.name.is_empty() {
+                    ui.add_space(4.0);
+                    online::words(ui, "Other profiles keep everything they have.");
+                }
                 ui.add_space(4.0);
                 online::words(
                     ui,
@@ -176,6 +197,11 @@ impl Import {
             }
             Step::Choose { backup, way, sure } => {
                 online::words(ui, &contents(backup));
+                if around.settings.has_profiles() {
+                    ui.add_space(4.0);
+                    let name = around.settings.profile_title();
+                    online::words(ui, &format!("It goes into the open profile, “{name}”."));
+                }
                 ui.add_space(14.0);
                 for (one, name, note) in [
                     (

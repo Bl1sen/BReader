@@ -13,6 +13,7 @@ mod online;
 mod pad;
 mod pane;
 mod pictures;
+mod profiles;
 mod reader;
 mod screens;
 mod settings;
@@ -26,10 +27,9 @@ use crate::{
     covers::Covers,
     home::{COVERS, ONLINE},
     library::{Ask, Librarian, Library},
-    mihon::Needed,
     online::{Online, Series, browser::Challenge, series_of},
     scout::{self, Job, Scout},
-    store::{Category, Settings, Store},
+    store::{Settings, Store},
     update::{self, Updater},
 };
 use anyhow::{Context as _, Result};
@@ -131,16 +131,6 @@ struct Updates {
     check: bool,
 }
 
-/// What an import, or going back to a copy, has changed.
-struct Changed {
-    categories: Vec<Category>,
-    text: String,
-    /// The sources that the new series use.
-    needed: Vec<Needed>,
-    /// Some series have no chapters yet.
-    empty: bool,
-}
-
 type Picked = (ViewportId, Picking, Receiver<Option<PathBuf>>);
 
 pub struct App {
@@ -162,14 +152,16 @@ pub struct App {
     jobs: Vec<Job>,
     library: Library,
     database: PathBuf,
+    /// What the open profile has of it, unless there is only one profile.
+    shown: Option<Library>,
     covers: PathBuf,
     online: Arc<Online>,
     /// Online series that a chapter was opened from, by id.
     reading: HashMap<String, Arc<Series>>,
     /// Looks for new chapters.
     updates: Option<Receiver<Updates>>,
-    /// Brings a backup in, or an older copy of the library back, for this window.
-    importing: Option<(ViewportId, online::Task<Changed>)>,
+    /// Brings a backup in, or an older copy of the library back.
+    importing: Option<import::Importing>,
     /// How many checks of sites there had been when covers were last tried again.
     checks: usize,
     /// Covers made and to make.
@@ -231,10 +223,13 @@ impl App {
             library::Page::new(covers.clone(), online.clone(), ctx),
         );
         main.toast = toast;
+        // Known at once, or the start page would flash up before the library.
+        let library = Library::load(&store).unwrap_or_default();
+        let shown = library.in_profile(&settings);
         let mut app = Self {
             leaving: false,
-            // Known at once, or the start page would flash up before the library.
-            library: Library::load(&store).unwrap_or_default(),
+            library,
+            shown,
             librarian,
             scout,
             jobs: Vec::new(),
@@ -302,8 +297,10 @@ impl App {
     /// For tests, which cannot use the folder window.
     pub fn add_folder(&mut self, path: &Path) {
         let path = book::whole_path(path);
+        let before: Vec<i64> = self.library.folders.iter().map(|f| f.number).collect();
         match self.store.add_folder(&path) {
             Ok(()) => {
+                self.sort_folders(&before);
                 self.librarian.ask(Ask::Scan);
                 self.reload();
             }
@@ -322,10 +319,47 @@ impl App {
         self.panes[at.unwrap_or(0)].toast.say(text);
     }
 
+    /// The library as the open profile has it.
+    fn shown(&self) -> &Library {
+        self.shown.as_ref().unwrap_or(&self.library)
+    }
+
+    fn show_profile(&mut self) {
+        self.shown = self.library.in_profile(&self.settings);
+    }
+
+    /// Puts a new folder into the open profile. `before` are the folders there were.
+    fn sort_folders(&mut self, before: &[i64]) {
+        let Ok(now) = self.store.folders() else {
+            return;
+        };
+        let now: Vec<i64> = now.into_iter().map(|(number, _)| number).collect();
+        // The new one may lie around old ones. Their series stay in their profiles.
+        for gone in before.iter().filter(|n| !now.contains(n)) {
+            if self.settings.has_profiles() {
+                let homes = self.settings.homes_of_folder(*gone);
+                for one in self.library.series.iter().filter(|s| s.folder == *gone) {
+                    let known = self.settings.homes.series.entry(one.key.clone());
+                    known.or_insert_with(|| homes.clone());
+                }
+            }
+            self.settings.homes.folders.remove(gone);
+        }
+        if self.settings.has_profiles() {
+            for new in now.into_iter().filter(|n| !before.contains(n)) {
+                let homes = [self.settings.profile].into();
+                self.settings.homes.folders.insert(new, homes);
+            }
+        }
+    }
+
     /// Shows a change at once, without waiting for the librarian.
     fn reload(&mut self) {
         match Library::load(&self.store) {
-            Ok(library) => self.library = library,
+            Ok(library) => {
+                self.library = library;
+                self.show_profile();
+            }
             Err(error) => self.say(
                 ViewportId::ROOT,
                 format!("Your library could not be read: {error:#}"),
@@ -434,14 +468,7 @@ impl App {
             Some(Err(TryRecvError::Disconnected)) => self.updates = None,
             _ => {}
         }
-        let ready = self.importing.as_mut().and_then(|(window, task)| {
-            let result = online::try_take(task)?;
-            Some((*window, result))
-        });
-        if let Some((window, result)) = ready {
-            self.importing = None;
-            self.finish_import(window, result, Some(ctx));
-        }
+        self.collect_import(Some(ctx));
         let checks = self.online.checks();
         let again = checks != std::mem::replace(&mut self.checks, checks);
         let waiting = self.online.checking().map(|site| {
@@ -457,6 +484,7 @@ impl App {
         match self.librarian.news() {
             Some(Ok(news)) => {
                 self.library = news.library;
+                self.show_profile();
                 self.busy = news.busy;
                 self.send_scout();
                 for pane in &mut self.panes {
@@ -712,6 +740,13 @@ impl App {
             );
         }
         let changed = self.settings.look_up != self.saved_settings.look_up;
+        let (new, old) = (&self.settings, &self.saved_settings);
+        let moved = new.profile != old.profile
+            || new.homes != old.homes
+            || new.profiles.len() != old.profiles.len();
+        if moved {
+            self.show_profile();
+        }
         self.saved_settings = self.settings.clone();
         if changed {
             self.send_scout();
@@ -742,10 +777,13 @@ impl App {
             Wish::Pick(what) => self.pick(what, window, ctx),
             Wish::RemoveFolder(number) => {
                 match self.store.remove_folder(number) {
-                    Ok(()) => self.say(
-                        window,
-                        "Removed from the library. Your files and progress are kept.",
-                    ),
+                    Ok(()) => {
+                        self.settings.homes.folders.remove(&number);
+                        self.say(
+                            window,
+                            "Removed from the library. Your files and progress are kept.",
+                        );
+                    }
                     Err(error) => {
                         self.say(window, format!("It could not be removed: {error:#}"));
                     }
@@ -769,14 +807,30 @@ impl App {
                 self.update_online(|_| true, ctx);
             }
             Wish::Follow(series) => {
-                let known = self.library.series.iter().any(|s| s.key == series.id());
+                let id = series.id();
+                let is_in = |library: &Library| library.series.iter().any(|s| s.key == id);
+                let (here, known) = (is_in(self.shown()), is_in(&self.library));
                 match self.store.save_online(&series) {
-                    Ok(_) if known => {}
-                    Ok(_) => self.say(window, "Added to your library."),
+                    Ok(_) if here => {}
+                    Ok(_) => {
+                        if known {
+                            self.settings.share_series(&id, crate::library::ONLINE);
+                        } else {
+                            self.settings.put_series(&id);
+                        }
+                        self.say(window, "Added to your library.");
+                    }
                     Err(error) => {
                         self.say(window, format!("It could not be added: {error:#}"));
                     }
                 }
+                self.reload();
+            }
+            Wish::Unfollow(id) if self.settings.take_series(&id, crate::library::ONLINE) => {
+                self.say(
+                    window,
+                    "Removed from this profile. Another one still has it.",
+                );
                 self.reload();
             }
             Wish::Unfollow(id) => {
@@ -835,7 +889,8 @@ impl App {
         let window = self.panes[at].id;
         let shown =
             Shown {
-                library: &self.library,
+                library: self.shown.as_ref().unwrap_or(&self.library),
+                whole: &self.library,
                 settings: &mut self.settings,
                 recent: &self.recent,
                 busy: self.busy,
@@ -929,11 +984,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         // Half an import would be a library without its categories.
-        if let Some((window, task)) = self.importing.take()
-            && let Some(result) = task.wait()
-        {
-            self.finish_import(window, result, None);
-        }
+        self.collect_import(None);
         self.save_all(true);
         self.save_settings();
         for pane in &mut self.panes {

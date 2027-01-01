@@ -6,6 +6,7 @@ use super::{
     Picking, Toast, icons, online,
     pad::Button,
     pane,
+    profiles::Profiles,
     shortcuts::Shortcuts,
     theme::{self, Room},
 };
@@ -37,15 +38,17 @@ pub enum Section {
     Reading,
     Look,
     Library,
+    Profiles,
     Online,
     Updates,
     Shortcuts,
 }
 
-const SECTIONS: [(Section, Option<&str>, &str); 6] = [
+const SECTIONS: [(Section, Option<&str>, &str); 7] = [
     (Section::Reading, None, "Reading"),
     (Section::Look, None, "Look"),
     (Section::Library, None, "Library"),
+    (Section::Profiles, None, "Profiles"),
     (Section::Online, None, "Online"),
     (Section::Updates, None, "Updates"),
     (Section::Shortcuts, None, "Shortcuts"),
@@ -63,6 +66,7 @@ pub enum Wish {
 
 /// What the card needs to know.
 pub struct Around<'a> {
+    /// Of all profiles.
     pub library: &'a Library,
     pub settings: &'a mut Settings,
     pub online: &'a mut online::Page,
@@ -81,6 +85,7 @@ pub struct Card {
     section: Section,
     shortcuts: Shortcuts,
     pub import: import::Import,
+    profiles: Profiles,
     /// The name of the section shown, where moving with keys or a controller begins.
     first: Option<Id>,
     /// The control the keyboard is on.
@@ -267,6 +272,9 @@ impl Card {
                     self.import.show(ui, &around, &mut wish);
                 }
                 Section::Library => library(ui, &mut around, &mut self.import, &mut wish),
+                Section::Profiles => {
+                    self.profiles.show(ui, around.library, around.settings);
+                }
                 Section::Online => sources(ui, &mut around, &mut wish),
                 Section::Updates => updates(ui, &mut around, &mut wish),
                 Section::Shortcuts => {}
@@ -551,7 +559,7 @@ fn tab(ui: &mut Ui, name: &str, on: bool) -> Response {
     response
 }
 
-fn heading(ui: &mut Ui, text: &str) {
+pub fn heading(ui: &mut Ui, text: &str) {
     ui.label(
         RichText::new(text)
             .font(theme::bold(18.0))
@@ -559,7 +567,7 @@ fn heading(ui: &mut Ui, text: &str) {
     );
 }
 
-fn words(ui: &mut Ui, text: &str) {
+pub fn words(ui: &mut Ui, text: &str) {
     ui.label(
         RichText::new(text)
             .font(theme::text(14.0))
@@ -595,7 +603,7 @@ fn row(ui: &mut Ui, label: &str, note: &str, control: f32, sense: Sense) -> (Rec
     (end, response)
 }
 
-fn line(ui: &mut Ui, label: &str, note: &str, control: f32, add: impl FnOnce(&mut Ui)) {
+pub fn line(ui: &mut Ui, label: &str, note: &str, control: f32, add: impl FnOnce(&mut Ui)) {
     let (end, _) = row(ui, label, note, control, Sense::hover());
     let mut ui = ui.new_child(
         UiBuilder::new()

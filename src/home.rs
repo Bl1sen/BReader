@@ -374,6 +374,8 @@ mod tests {
             .unwrap();
         fs::create_dir_all(folder.join("online/extensions")).unwrap();
         fs::write(folder.join("online/extensions/a.jar"), title).unwrap();
+        fs::create_dir_all(folder.join(COPIES)).unwrap();
+        fs::write(folder.join(COPIES).join("a.db"), title).unwrap();
         store
     }
 
@@ -432,6 +434,7 @@ mod tests {
                 .unwrap()
         );
         let jar = fs::read_to_string(new.join("online/extensions/a.jar")).unwrap();
+        assert!(new.join(COPIES).join("a.db").is_file() && !old.join(COPIES).exists());
         assert_eq!(jar, "mine");
         let mut left: Vec<_> = fs::read_dir(&old)
             .unwrap()
