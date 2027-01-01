@@ -582,7 +582,7 @@ impl Reader {
                     toast.say(if self.progress.fixes.is_empty() {
                         "Pairs back to normal."
                     } else {
-                        "Pairs shifted from this page on. Remembered for this book."
+                        "Pairs shifted from this page on. Remembered for this chapter."
                     });
                 } else {
                     toast.say("This page has no neighbour to pair with.");

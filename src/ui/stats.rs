@@ -94,7 +94,7 @@ fn tiles(ui: &mut Ui, stats: &Stats, library: &Library) {
     let all = [
         (time(stats.seconds), "read in all"),
         (stats.pages.to_string(), "pages turned"),
-        (finished.to_string(), "books finished"),
+        (finished.to_string(), "chapters finished"),
         (days(stats.streak), "in a row"),
     ];
     let width = ui.available_width();

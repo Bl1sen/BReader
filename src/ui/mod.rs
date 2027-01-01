@@ -449,7 +449,7 @@ impl App {
                 Picking::Folder | Picking::Library => window.pick_folder(),
                 Picking::File => window
                     .add_filter(
-                        "Books and pictures",
+                        "Chapters and pictures",
                         &[
                             "cbz", "zip", "cbr", "rar", "cb7", "7z", "pdf", "epub", "jpg", "jpeg",
                             "png", "webp", "gif", "bmp",
@@ -829,7 +829,7 @@ impl App {
                 ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Close);
             }
             Wish::Scan => {
-                self.say(window, "Looking for new books.");
+                self.say(window, "Looking for new chapters.");
                 self.librarian.ask(Ask::Scan);
                 self.update_online(|_| true, ctx);
             }

@@ -287,7 +287,7 @@ fn kind(path: &Path) -> Result<Kind> {
         Kind::Pdf
     } else {
         bail!(
-            "{} is not a book this app can open. It opens folders, CBZ, CBR, 7z, PDF and EPUB.",
+            "{} is not a chapter this app can open. It opens folders, CBZ, CBR, 7z, PDF and EPUB.",
             names::title(path)
         )
     })

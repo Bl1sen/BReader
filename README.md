@@ -2,29 +2,29 @@
 
 A manga and webtoon reader for Windows, made in Rust.
 
-It opens folders of pictures, CBZ, CBR, 7z, PDF and EPUB, and never changes your files. Add the folder that holds your manga, drop a book on the window, or start the program with a path.
+It opens folders of pictures, CBZ, CBR, 7z, PDF and EPUB, and never changes your files. Add the folder that holds your manga, drop a chapter on the window, or start the program with a path.
 
 ## What it does so far
 
 - **A library** of covers. Each folder in your manga folder becomes a series; loose files are grouped by their names. It shows how far you are in each series, and "Continue reading" goes on at your page.
 - **Colours from covers:** the window follows what you are reading.
-- **Pages side by side**, read from right to left. Wide spreads stand alone, and they also show how the pages before them pair up. **O** shifts the pairs from the page you are on, and the book remembers it.
+- **Pages side by side**, read from right to left. Wide spreads stand alone, and they also show how the pages before them pair up. **O** shifts the pairs from the page you are on, and the chapter remembers it.
 - **Panel by panel:** **P** fills the window with one panel after another, in reading order. Pages whose panels cannot be told apart are shown whole.
 - **Webtoons** open as one long strip by themselves, with auto-scroll.
 - **Sharp scaling, border cropping and a magnifier.**
-- **Your place** is kept for every book, and the next volume in the folder follows.
+- **Your place** is kept for every chapter, and the next volume in the folder follows.
 - **Chapter after chapter:** the next chapter is loaded before you reach it, from your files and from online sources, and follows like one more page. Webtoons go on in the same strip, and you can go back the same way. "Continue to the next chapter" in the settings or the display options turns it off.
 
-- **Tabs and windows:** right-click a book to open it in a new tab or window, or click it with the middle mouse button. **M** moves a window to your other screen.
+- **Tabs and windows:** right-click a chapter to open it in a new tab or window, or click it with the middle mouse button. **M** moves a window to your other screen.
 - **Reading stats:** your time and pages by day, by month and of all time, and what you read most. They stay on your PC.
 - **Online sources:** add the link of an extension store, the same kind that Mihon uses, and install sources from it. Search one of them or all at once, read chapters, and add series to your library. "Check for new chapters" on the page of a series asks its source again. Pinned sources come first and can be searched on their own. The app comes without any store or source.
 - **Downloads:** save chapters of online sources as CBZ files in your folder, as `Source/Series/Chapter1.cbz`. They open from there, without the internet, and share one place with the chapter online. If two groups translated the same chapter, the names say who: `Chapter1 [Group].cbz`. Downloads go on after a restart.
 - **Translators:** choose whose translations are shown and read on with, for online series and for your own files. For files it comes from ComicInfo.xml or from names such as `[Group] Title 1.cbz`.
 - **Details of each series:** authors, genres, a description and more, read from your files (ComicInfo.xml and EPUB) and looked up at [AniList](https://anilist.co). Only the titles of your series are sent, one every few seconds. "Look up details" in the settings turns it off. AniList's cover stands in where the first page is not one. Series from online sources use its cover too, and you can change back to the source's on their page.
 - **Search and categories:** `genre:comedy -is:finished year:1990-2005 author:"Some Name"`, with small typing mistakes forgiven. Any search can be saved as a category that fills itself, and a right-click puts a series into one by hand.
-- **Profiles**, each with its own manga and categories. Choose one at the top of the shelves. A right-click puts a series into one or several, and the settings do the same for whole folders. Your place in each book and your stats are shared.
+- **Profiles**, each with its own manga and categories. Choose one at the top of the shelves. A right-click puts a series into one or several, and the settings do the same for whole folders. Your place in each chapter and your stats are shared.
 - **Your rating:** up to 5 stars for a series, in halves. 0 stars is a rating too, and not the same as no rating. Sort by it, or search with `stars:>3.5` and `is:unrated`.
-- **Missing and duplicates:** gaps in your volumes and chapters, and books that are there twice. A chapter split into parts, such as 3.1 and 3.2, counts as chapter 3. "Hide" puts an entry away at the end of the page, and "Ignore" removes it from the list for good. Your files are never deleted.
+- **Missing and duplicates:** gaps in your volumes and chapters, and chapters that are there twice. A chapter split into parts, such as 3.1 and 3.2, counts as chapter 3. "Hide" puts an entry away at the end of the page, and "Ignore" removes it from the list for good. Your files are never deleted.
 - **Updates itself:** new versions are downloaded in the background and used from the next start. "Updates" in the settings turns this off.
 - **Backups from Mihon:** "Import a backup" under "Library" in the settings, or drop the `.tachibk` file on the window. It brings in series, chapters, categories and how far you read. Combine it with your library, replace your library with it, or import it as a new profile and keep the others as they are. The library is saved first, and "Go back" brings it back. Sources whose extensions are missing are listed under "Online sources".
 - **Your own buttons** for keyboard, mouse and Xbox controller. The library works with a controller too.
@@ -75,7 +75,7 @@ Older versions kept everything in `%LOCALAPPDATA%\Manga Reader`. It moves when y
 
 | Part | Holds |
 |---|---|
-| `src/book` | Opening every kind of book as a list of pages |
+| `src/book` | Opening every kind of chapter as a list of pages |
 | `src/pairing.rs` | Which pages belong side by side, and what a webtoon looks like |
 | `src/panels.rs` | Finding the panels of a page and their order |
 | `src/crop.rs`, `src/picture.rs` | Finding borders, decoding and scaling |

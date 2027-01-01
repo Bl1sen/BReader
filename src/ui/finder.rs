@@ -84,7 +84,7 @@ pub fn show(
         ui.add_space(20.0);
         title(ui, &format!("There twice ({})", found.copies.len()));
         if found.copies.is_empty() {
-            words(ui, "No book seems to be there twice.");
+            words(ui, "No chapter seems to be there twice.");
         } else {
             faint(
                 ui,
@@ -174,7 +174,7 @@ fn copies_rows(
         format!("{}, {label}", first.title)
     };
     let why = if copies.same {
-        "Exactly the same size, so most likely the same book"
+        "Exactly the same size, so most likely the same chapter"
     } else {
         "Named alike. They may be different editions"
     };

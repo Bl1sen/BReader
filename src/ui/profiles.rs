@@ -98,7 +98,7 @@ impl Profiles {
         words(
             ui,
             "Each profile shows its own manga and has its own categories. Your place in every \
-             book, your stats and all other settings are shared.",
+             chapter, your stats and all other settings are shared.",
         );
         ui.add_space(6.0);
         let (mut open, mut delete) = (None, None);

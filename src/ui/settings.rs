@@ -455,18 +455,18 @@ impl Card {
 }
 
 fn reading(ui: &mut Ui, settings: &mut Settings, sliding: &mut Sliding) {
-    heading(ui, "Books");
+    heading(ui, "Chapters");
     let ways = [
         (Direction::RightToLeft, None, "Right to left"),
         (Direction::LeftToRight, None, "Left to right"),
     ];
-    let note = "Books that say their own direction, or that you changed while reading, keep it.";
+    let note = "Chapters that say their own direction, or that you changed while reading, keep it.";
     choose(ui, "Direction", note, &mut settings.direction, &ways);
     let layouts = [
         (Layout::Single, None, "One page"),
         (Layout::Double, None, "Two pages"),
     ];
-    let note = "Books that you changed while reading keep their own layout.";
+    let note = "Chapters that you changed while reading keep their own layout.";
     choose(ui, "Layout", note, &mut settings.layout, &layouts);
     let fits = [
         (Fit::Page, None, "Page"),
@@ -576,7 +576,7 @@ fn library(ui: &mut Ui, around: &mut Around<'_>, import: &mut import::Import, wi
         if button(ui, Some(icons::PLUS), "Add a manga folder", true).clicked() {
             *wish = Wish::Ask(pane::Wish::Pick(Picking::Library));
         }
-        if button(ui, Some(icons::AGAIN), "Look for new books", false).clicked() {
+        if button(ui, Some(icons::AGAIN), "Look for new chapters", false).clicked() {
             *wish = Wish::Ask(pane::Wish::Scan);
         }
     });
@@ -623,7 +623,7 @@ fn library(ui: &mut Ui, around: &mut Around<'_>, import: &mut import::Import, wi
     ui.horizontal(|ui| {
         let change = button(ui, None, "Change save folder", false);
         if change
-            .on_hover_text("Asks where to move everything. Open books are closed.")
+            .on_hover_text("Asks where to move everything. Open chapters are closed.")
             .clicked()
         {
             *wish = Wish::Ask(pane::Wish::MoveHome);

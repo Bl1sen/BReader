@@ -135,7 +135,7 @@ impl Reader {
         let label = hint(
             settings,
             Action::NewTab,
-            "Library, keeping this book in a tab",
+            "Library, keeping this chapter in a tab",
         );
         if theme::icon_button(&mut row, icons::PLUS, &label, None).clicked() {
             *wish = Some(Action::NewTab);
@@ -464,7 +464,7 @@ impl Reader {
             if self.next.is_some() && theme::button(ui, None, "Read the next one", true).clicked() {
                 self.go_on(&ui.ctx().clone(), settings);
             }
-            if theme::button(ui, None, "Close book", false).clicked() {
+            if theme::button(ui, None, "Close chapter", false).clicked() {
                 wish = Some(Wish::Close);
             }
         });
