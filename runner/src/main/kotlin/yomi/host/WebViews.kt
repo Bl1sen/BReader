@@ -24,7 +24,14 @@ import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import eu.kanade.tachiyomi.network.NetworkHelper
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.jsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 
 /** Replies and the host's own requests to the app share stdout, one line at a time. */
 object Protocol {
@@ -33,11 +40,12 @@ object Protocol {
     fun send(line: String) = synchronized(lock) { out.println(line) }
 }
 
-/** Relays Android WebViews to the app's hidden WebKit views. Events run on the main Looper, like Android's callbacks. */
+/** Relays Android WebViews to the app's hidden WebView2 views. Events run on the main Looper, like Android's callbacks. */
 object WebViews {
     private val views = ConcurrentHashMap<Int, WebView>()
     private val callbacks = ConcurrentHashMap<Long, ValueCallback<String>>()
     private val nextCallback = AtomicLong(1)
+    private val nextView = AtomicInteger(1)
     private val main by lazy { Handler(Looper.getMainLooper()) }
     private val javaBridge = Executors.newCachedThreadPool { Thread(it, "JavaBridge").apply { isDaemon = true } }
 
@@ -55,8 +63,7 @@ object WebViews {
         send("unpresent", id) {}
     }
 
-    /** This app has no web view, so such an extension is told at once instead of waiting in vain. */
-    fun register(view: WebView): Int = throw UnsupportedOperationException("NEEDS_BROWSER")
+    fun register(view: WebView): Int = nextView.getAndIncrement().also { views[it] = view }
     fun unregister(view: WebView) { views.remove(view.id) }
     fun callback(cb: ValueCallback<String>): Long = nextCallback.getAndIncrement().also { callbacks[it] = cb }
 
@@ -99,6 +106,7 @@ object WebViews {
                 val url = s("url")
                 val method = s("method").ifEmpty { "GET" }
                 val isMain = msg["main"]?.jsonPrimitive?.booleanOrNull ?: false
+                val headers = runCatching { msg["headers"]!!.jsonObject.mapValues { it.value.jsonPrimitive.content } }.getOrDefault(emptyMap())
                 javaBridge.execute {
                     if (v.destroyed) return@execute
                     val request = object : android.webkit.WebResourceRequest {
@@ -107,21 +115,36 @@ object WebViews {
                         override fun isRedirect() = false
                         override fun hasGesture() = false
                         override fun getMethod() = method
-                        override fun getRequestHeaders(): Map<String, String> = emptyMap()
+                        override fun getRequestHeaders(): Map<String, String> = headers
                     }
                     val response = runCatching { v.getWebViewClient().shouldInterceptRequest(v, request) }
                         .onFailure { System.err.println("shouldInterceptRequest: $it") }
                         .getOrNull()
-                    // Only fetch() waits for an answer. Tell it to go ahead or use this response.
+                    // The request waits for this: go ahead, or use this response.
                     val id = msg["id"]?.jsonPrimitive?.content ?: return@execute
-                    if (v.destroyed) return@execute
-                    // Offered to every frame, but only the one that asked has this id.
-                    val script = "(function deliver(w) { try { w.__yomiIntercepted && w.__yomiIntercepted(${JsonPrimitive(id)}, ${answer(response)}); } catch (e) {} " +
-                        "try { for (let i = 0; i < w.frames.length; i++) deliver(w.frames[i]); } catch (e) {} })(window)"
-                    send("eval", v.id) { put("script", script) }
+                    send("answer", v.id) {
+                        put("id", id)
+                        put("response", answer(response))
+                    }
                 }
             }
-            "call" -> view?.let { v -> javaBridge.execute { callInterface(v, s("name"), s("method"), msg["args"]?.jsonArray.orEmpty()) } }
+            "call" -> view?.let { v ->
+                javaBridge.execute {
+                    val value = callInterface(v, s("name"), s("method"), msg["args"]?.jsonArray.orEmpty())
+                    // The page waits for what the method returns.
+                    val id = msg["id"]?.jsonPrimitive?.content ?: return@execute
+                    send("answer", v.id) {
+                        put("id", id)
+                        put("value", value)
+                    }
+                }
+            }
+            // What the page's site set, for the extension's own requests.
+            "cookies" -> {
+                val url = s("url").toHttpUrlOrNull() ?: return
+                val lines = msg["cookies"]?.jsonArray.orEmpty().map { it.jsonPrimitive.content }
+                Injekt.get<NetworkHelper>().cookieJar.saveFromResponse(url, lines.mapNotNull { okhttp3.Cookie.parse(url, it) })
+            }
             "message" -> view?.let { v -> main.post { postMessage(v, s("name"), s("data"), s("origin"), msg["main"]?.jsonPrimitive?.booleanOrNull ?: true) } }
             "presentClosed" -> presented[msg["view"]?.jsonPrimitive?.intOrNull ?: -1]?.let { d -> main.post { d.cancel() } }
                         "gone" -> view?.let { v ->
@@ -137,30 +160,36 @@ object WebViews {
         }
     }
 
-    /** null lets the fetch go ahead. Otherwise it's the response, with the body in base64. */
-    private fun answer(r: android.webkit.WebResourceResponse?): String {
-        if (r == null) return "null"
-        val data = r.data ?: return """{"error":true}"""
-        val body = runCatching { data.use { it.readBytes() } }.getOrDefault(ByteArray(0))
+    /** null lets the request go ahead. Otherwise it's the response, with the body in base64. A response without data fails the request, as on Android. */
+    private fun answer(r: android.webkit.WebResourceResponse?): JsonElement {
+        if (r == null) return JsonNull
+        val body = runCatching { r.data?.use { it.readBytes() } }.getOrNull()
         return buildJsonObject {
-            put("status", r.statusCode)
+            put("status", if (body == null) 404 else r.statusCode)
             put("reason", r.reasonPhrase ?: "OK")
             put("headers", json((r.responseHeaders ?: emptyMap()) + listOfNotNull(r.mimeType?.let { "Content-Type" to it }).toMap()))
-            put("body", java.util.Base64.getEncoder().encodeToString(body))
-        }.toString()
+            put("body", java.util.Base64.getEncoder().encodeToString(body ?: ByteArray(0)))
+        }
     }
 
-    /** A page called `window.<name>.<method>(...)` on an object added with addJavascriptInterface. */
-    private fun callInterface(view: WebView, name: String, method: String, args: List<JsonElement>) {
-        val target = view.interfaces[name] ?: return
+    /** A page called `window.<name>.<method>(...)` on an object added with addJavascriptInterface. Returns what it returned. */
+    private fun callInterface(view: WebView, name: String, method: String, args: List<JsonElement>): JsonElement {
+        val target = view.interfaces[name] ?: return JsonNull
         val m = target.javaClass.methods.firstOrNull {
             it.name == method && it.parameterCount == args.size && it.isAnnotationPresent(JavascriptInterface::class.java)
-        } ?: return
-        try {
+        } ?: return JsonNull
+        return try {
             m.isAccessible = true
-            m.invoke(target, *m.parameterTypes.zip(args).map { (type, arg) -> convert(type, arg) }.toTypedArray())
+            when (val result = m.invoke(target, *m.parameterTypes.zip(args).map { (type, arg) -> convert(type, arg) }.toTypedArray())) {
+                null, is Unit -> JsonNull
+                is String -> JsonPrimitive(result)
+                is Number -> JsonPrimitive(result)
+                is Boolean -> JsonPrimitive(result)
+                else -> JsonPrimitive(result.toString())
+            }
         } catch (e: Throwable) {
             System.err.println("JavaScript interface $name.$method failed: $e")
+            JsonNull
         }
     }
 

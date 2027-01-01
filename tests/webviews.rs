@@ -221,12 +221,13 @@ impl Browser {
     /// The first event that `matches`, passing over others.
     pub fn wait(&mut self, matches: impl Fn(&Value) -> bool, secs: u64) -> Value {
         let end = Instant::now() + Duration::from_secs(secs);
+        let mut passed = Vec::new();
         loop {
             let left = end.saturating_duration_since(Instant::now());
             match self.next(left) {
                 Some(event) if matches(&event) => return event,
-                Some(_) => {}
-                None => panic!("no such event in {secs} s"),
+                Some(event) => passed.push(event),
+                None => panic!("no such event in {secs} s, only {passed:#?}"),
             }
         }
     }
@@ -471,7 +472,15 @@ fn a_check_window_and_hidden_views_share_the_folder() {
     let site = Site::new();
     site.page("/a", html("<title>A</title>"));
     let folder = tempfile::tempdir().unwrap();
-    let mut check = Command::new(PROGRAM)
+    /// Closes the window even when the test fails.
+    struct Closing(Child);
+    impl Drop for Closing {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let check = Command::new(PROGRAM)
         .args(["--check", &site.url("/a")])
         .arg(folder.path())
         .arg("stay")
@@ -479,13 +488,28 @@ fn a_check_window_and_hidden_views_share_the_folder() {
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
+    let check = Closing(check);
     // The window has started its browser before the hidden one starts.
-    assert!(wait_for(|| seen_windows(check.id()).len() == 1, 20));
+    assert!(wait_for(|| seen_windows(check.0.id()).len() == 1, 20));
+    site.page("/b", html("<title>B</title>"));
     let mut browser = Browser::start_in(folder);
-    browser.open(1, &site.url("/a"));
+    browser.send(json!({"wv": "create", "view": 1, "width": 800, "height": 600}));
+    browser.send(json!({"wv": "load", "view": 1, "url": site.url("/a"), "headers": {}}));
+    if !browser.comes(|e| is(e, "pageFinished", 1), 30) {
+        let asked: Vec<String> = site
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|a| a.path.clone())
+            .collect();
+        panic!(
+            "no page; the site was asked {asked:?}; seen {:#?}",
+            browser.seen
+        );
+    }
     assert_eq!(browser.eval(1, "document.title"), "\"A\"");
-    let _ = check.kill();
-    let _ = check.wait();
+    drop(check);
 }
 
 /// A response for the `answer` line.

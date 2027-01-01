@@ -255,7 +255,9 @@ fn why(line: &Value) -> Option<Error> {
     let error = line.get("error")?.as_str().unwrap_or_default();
     let has = |part: &str| error.contains(part);
     let known = if has("NEEDS_BROWSER") {
-        "This source needs a hidden browser for its own use, which this app does not have yet"
+        // Only runners from before the hidden browser say this.
+        "This source needs a browser of its own. Update the app, and keep its \"runner\" folder \
+         next to it"
     } else if has("UnknownHostException") || has("ConnectException") {
         "The site could not be reached. Is your internet connection working?"
     } else if has("SocketTimeoutException") || has("InterruptedIOException") {

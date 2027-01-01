@@ -36,7 +36,7 @@ AVIF and JPEG XL pages cannot be shown yet. The reader says so on the page.
 
 Some sites check your browser first (Cloudflare). Then a small window opens, you complete the check there yourself, and the app goes on with that session. "Open its site" on the page of a source opens the same window, for example to sign in. It uses the WebView2 that comes with Windows. The sessions are kept in your folder, and "Forget site sessions" in the settings clears them. Some sites turn the app away even after their check.
 
-Online sources have some limits so far: extensions that run a hidden web view do not work, and there are no search filters.
+Some sources need a browser of their own, to run a site's scripts. They get a hidden one, with the same WebView2 and site sessions as the check window. If such a source wants you to do something on its page, such as sign in, its window shows itself, and closing it goes back. Online sources have one limit so far: there are no search filters.
 
 Keep the `runner` folder next to `manga-reader.exe`. It runs the extensions. Extensions are programs made by other people, so only add stores you trust.
 
@@ -82,7 +82,7 @@ Older versions kept everything in `%LOCALAPPDATA%\Manga Reader`. It moves when y
 | `src/crop.rs`, `src/picture.rs` | Finding borders, decoding and scaling |
 | `src/loader.rs` | Background threads that prepare what is on screen |
 | `src/shelf.rs` | Working out series and volumes from folders and names |
-| `src/online` | Online sources. `runner.rs` talks to the program that runs extensions, `browser.rs` and `window.rs` are the window for site checks |
+| `src/online` | Online sources. `runner.rs` talks to the program that runs extensions, `browser.rs` and `window.rs` are the window for site checks, `bridge.rs` and `webviews` the hidden browser of extensions |
 | `src/downloads.rs` | Downloading chapters in the background, and the names of their files |
 | `src/library.rs` | The library, and the thread that keeps it up to date |
 | `src/about.rs`, `src/online/catalogue.rs`, `src/scout.rs` | Details of a series: what they are, asking AniList, and doing so in the background |

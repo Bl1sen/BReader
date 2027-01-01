@@ -525,3 +525,37 @@ fn a_check_that_is_not_passed_is_not_asked_for_over_and_over() {
     let error = online.open_site("7").unwrap_err();
     assert_eq!(error.to_string(), "Cancelled");
 }
+
+/// Notes what it is asked, and when its hidden browser is closed.
+#[derive(Default)]
+struct Noting {
+    said: Mutex<Vec<String>>,
+}
+
+impl Answers for Noting {
+    fn call(&self, what: &str, _: Value, _: &dyn Fn() -> bool) -> Result<Value> {
+        self.said.lock().unwrap().push(what.into());
+        Ok(json!(true))
+    }
+
+    fn is_running(&self) -> bool {
+        true
+    }
+
+    fn stop_browser(&self) {
+        self.said.lock().unwrap().push("stop_browser".into());
+    }
+}
+
+#[test]
+fn forgetting_sessions_closes_the_hidden_browser_first() {
+    let folder = tempfile::tempdir().unwrap();
+    let noting = Arc::new(Noting::default());
+    let runner: Arc<dyn Answers> = noting.clone();
+    let online = Online::with(folder.path().into(), move |_| Ok(runner.clone()));
+    online.forget_sessions().unwrap();
+    assert_eq!(
+        *noting.said.lock().unwrap(),
+        ["stop_browser", "forgetSessions"]
+    );
+}

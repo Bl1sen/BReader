@@ -11,7 +11,10 @@ import java.lang.reflect.InvocationHandler
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Android's WebView, backed by a hidden WebKit view in Nano. shouldInterceptRequest is never called. */
+/**
+ * Android's WebView, backed by a hidden WebView2 in the app. shouldInterceptRequest sees every request, JavaScript
+ * interfaces return their values, and cookies are shared with the extensions' client.
+ */
 open class WebView(context: Context?) : ViewGroup(context) {
     internal val id: Int = WebViews.register(this)
     private val settings = WebSettings()
@@ -63,6 +66,8 @@ open class WebView(context: Context?) : ViewGroup(context) {
         WebViews.send("load", id) {
             put("url", url)
             put("headers", WebViews.json(additionalHttpHeaders))
+            // The page starts with the cookies the extension has, as Android shares them.
+            CookieManager.getInstance().getCookie(url)?.let { put("cookies", it) }
         }
     }
 
