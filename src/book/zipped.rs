@@ -1,5 +1,5 @@
 use super::{
-    Files, LARGEST_PAGE,
+    Files, INFO, LARGEST_PAGE,
     names::{is_picture, natural},
 };
 use anyhow::{Context, Result, bail};
@@ -58,7 +58,7 @@ impl Zipped {
         let place = self
             .names
             .iter()
-            .position(|n| n.rsplit('/').next() == Some("ComicInfo.xml"))?;
+            .position(|n| n.rsplit('/').next() == Some(INFO))?;
         self.text(place).ok()
     }
 

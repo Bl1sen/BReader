@@ -3,7 +3,7 @@
 use eframe::egui::{Key, Modifiers, PointerButton, Vec2, accesskit::Role, pos2, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use manga_reader::{
-    online::{Answers, Online},
+    online::{Answers, Online, catalogue::Reply},
     ui::{App, Button},
 };
 use std::{
@@ -25,7 +25,20 @@ fn window(folder: &Path, open: Option<PathBuf>, size: Vec2) -> Harness<'static, 
         .with_step_dt(0.05)
         .allow_missing_glyphs()
         .wgpu()
-        .build_eframe(move |cc| App::new(cc, &database, open))
+        .build_eframe(move |cc| {
+            App::with(
+                cc,
+                &database,
+                open,
+                offline(database.with_file_name("online")),
+            )
+        })
+}
+
+/// Without the real internet, whatever is asked.
+fn offline(folder: PathBuf) -> Online {
+    Online::with(folder, |_| anyhow::bail!("offline"))
+        .asking(Box::new(|_| anyhow::bail!("offline")))
 }
 
 fn until(window: &mut Harness<'_, App>, what: &str, done: impl Fn(&Harness<'_, App>) -> bool) {
@@ -919,7 +932,8 @@ fn a_chapter_is_read_from_an_online_source() {
         .wgpu()
         .build_eframe(move |cc| {
             let files = place.clone();
-            let online = Online::with(place, move |_| Ok(std::sync::Arc::new(Site(files.clone()))));
+            let online = Online::with(place, move |_| Ok(std::sync::Arc::new(Site(files.clone()))))
+                .asking(Box::new(|_| anyhow::bail!("offline")));
             App::with(cc, &database, None, online)
         });
     window.run_steps(3);
@@ -987,4 +1001,149 @@ fn a_chapter_is_read_from_an_online_source() {
     picture(&mut window, "online-library");
     press(&mut window, "Continue Manga 1");
     until_page(&mut window, 0);
+}
+
+/// A catalogue that knows two series.
+fn catalogue(question: &serde_json::Value) -> anyhow::Result<Reply> {
+    use serde_json::json;
+    let media = |id: u32, title: &str, genres: &[&str], volumes: u32| {
+        json!({"id": id, "title": {"english": title, "romaji": format!("{title} no Hon")},
+               "genres": genres, "status": "FINISHED", "format": "MANGA", "volumes": volumes,
+               "averageScore": 84, "startDate": {"year": 2003},
+               "tags": [{"name": "Ocean", "rank": 90}],
+               "siteUrl": format!("https://anilist.co/manga/{id}"),
+               "description": "A girl finds a boat that nobody owns, and a map that shows only \
+                   water.<br><br>".repeat(8),
+               "staff": {"edges": [
+                   {"role": "Story & Art", "node": {"name": {"full": "Some Author"}}}]}})
+    };
+    let blue = media(1, "Blue Sea", &["Adventure", "Drama"], 5);
+    let red = media(2, "Red Hill", &["Comedy"], 1);
+    let title = question["variables"]["search"].as_str().unwrap_or_default();
+    let found = match title {
+        "Blue Sea" => json!([blue]),
+        "Red Hill" => json!([red]),
+        "Sea" => json!([red, blue]),
+        _ => json!([]),
+    };
+    Ok(Reply {
+        status: 200,
+        wait: None,
+        text: json!({"data": {"Page": {"media": found}}}).to_string(),
+    })
+}
+
+#[test]
+fn series_are_described_sorted_into_categories_and_checked() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("Manga");
+    for (series, volumes) in [
+        ("Blue Sea", &["Volume 1", "Volume 2", "Volume 4"][..]),
+        ("Red Hill", &["Volume 1", "Volume 1 (new)"]),
+        ("Notes", &["Volume 1"]),
+    ] {
+        let place = root.join(series);
+        std::fs::create_dir_all(&place).unwrap();
+        for (n, volume) in volumes.iter().enumerate() {
+            let path = book(&place, volume, &vec![PAGE; 3 + n]);
+            // No two of the same size, or they would count as copies.
+            let text = "x".repeat(10 * usize::from(series.as_bytes()[0]) + n);
+            std::fs::write(path.join("about.txt"), text).unwrap();
+        }
+    }
+    let info = "<ComicInfo><Series>Notes</Series><Writer>A Friend</Writer>\
+                <Genre>Drama</Genre><Summary>Only for friends.</Summary></ComicInfo>";
+    std::fs::write(root.join("Notes/Volume 1/ComicInfo.xml"), info).unwrap();
+    let database = folder.path().join("reader.db");
+    let mut window = Harness::builder()
+        .with_size(SIZE)
+        .with_step_dt(0.05)
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(move |cc| {
+            let online = offline(database.with_file_name("online")).asking(Box::new(catalogue));
+            App::with(cc, &database, None, online)
+        });
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Red Hill");
+    let press = |window: &mut Harness<'_, App>, name: &str| {
+        until(window, name, |w| {
+            w.query_by_role_and_label(Role::Button, name).is_some()
+        });
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(6);
+    };
+    let here = |window: &Harness<'_, App>, name: &str| {
+        window.query_by_role_and_label(Role::Button, name).is_some()
+    };
+
+    // Found by itself.
+    press(&mut window, "Blue Sea");
+    until(&mut window, "details", |w| {
+        w.query_by_role_and_label(Role::Button, "Adventure")
+            .is_some()
+    });
+    window.run_steps(4);
+    picture(&mut window, "details");
+    press(&mut window, "More");
+    picture(&mut window, "details-long");
+    press(&mut window, "Less");
+
+    // A genre leads to everything like it, also what only its own file knows about.
+    press(&mut window, "Drama");
+    assert!(here(&window, "Notes") && here(&window, "Blue Sea"));
+    assert!(!here(&window, "Red Hill"));
+    picture(&mut window, "search");
+    press(&mut window, "Save as category");
+    picture(&mut window, "category");
+    press(&mut window, "Save category");
+    assert!(here(&window, "Drama"), "the category is on the shelves");
+    assert!(here(&window, "Notes") && !here(&window, "Red Hill"));
+    picture(&mut window, "category-shelf");
+
+    // By hand.
+    press(&mut window, "All series");
+    window
+        .get_by_role_and_label(Role::Button, "Red Hill")
+        .click_secondary();
+    window.run_steps(4);
+    window.get_by_label_contains("Categories").click();
+    window.run_steps(6);
+    picture(&mut window, "category-menu");
+    window
+        .get_by_role_and_label(Role::CheckBox, "Drama")
+        .click();
+    window.run_steps(4);
+    window.key_press(Key::Escape);
+    window.run_steps(4);
+    press(&mut window, "Drama");
+    assert!(here(&window, "Red Hill"));
+
+    press(&mut window, "Missing and duplicates");
+    picture(&mut window, "finder");
+    assert!(
+        window
+            .query_by_label_contains("Exactly the same size")
+            .is_none()
+    );
+    assert!(window.query_by_label_contains("There twice (1)").is_some());
+    assert!(window.query_by_label_contains("Missing (1)").is_some());
+    press(&mut window, "Blue Sea");
+
+    // The wrong one is replaced.
+    press(&mut window, "Wrong details?");
+    until(&mut window, "an answer", |w| {
+        w.query_by_role_and_label(Role::Button, "Blue Sea")
+            .is_some()
+    });
+    picture(&mut window, "matcher");
+    press(&mut window, "Use no details");
+    until(&mut window, "no details", |w| {
+        w.query_by_role_and_label(Role::Button, "Find details")
+            .is_some()
+    });
+    window.run_steps(4);
+    assert!(!here(&window, "Adventure"));
+    picture(&mut window, "details-none");
 }

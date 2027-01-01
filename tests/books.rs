@@ -66,6 +66,30 @@ fn rar_and_7z_open() {
 }
 
 #[test]
+fn every_kind_of_comic_says_what_it_is() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("a.cbz");
+    let text = b"<ComicInfo><Series>Blue Sea</Series><Genre>Drama</Genre></ComicInfo>";
+    zip(&path, &[("1.png", b""), ("ComicInfo.xml", text)]);
+    std::fs::write(folder.path().join("ComicInfo.xml"), text).unwrap();
+    let files = [
+        path,
+        folder.path().into(),
+        file("info.cbr"),
+        file("info.cb7"),
+    ];
+    for path in files {
+        let about = book::about(&path).unwrap_or_default();
+        assert_eq!(about.names, ["Blue Sea"], "{}", path.display());
+        assert_eq!(about.genres, ["Drama"]);
+    }
+    for name in ["solid.cbr", "solid.cb7", "pages.pdf", "locked.cbr"] {
+        assert_eq!(book::about(&file(name)), None, "{name}");
+    }
+    assert_eq!(book::size_of(&file("solid.cbr")), 587);
+}
+
+#[test]
 fn temporary_files_are_removed() {
     let before = leftovers();
     let book = book::open(&file("solid.cb7")).unwrap();

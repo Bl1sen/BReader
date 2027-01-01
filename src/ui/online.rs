@@ -62,10 +62,10 @@ fn language(code: &str) -> &str {
 }
 
 /// Something slow that another thread does.
-struct Task<T>(Receiver<Result<T>>);
+pub struct Task<T>(Receiver<Result<T>>);
 
 impl<T: Send + 'static> Task<T> {
-    fn new(ctx: &Context, work: impl FnOnce() -> Result<T> + Send + 'static) -> Self {
+    pub fn new(ctx: &Context, work: impl FnOnce() -> Result<T> + Send + 'static) -> Self {
         let (send, receive) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -77,7 +77,7 @@ impl<T: Send + 'static> Task<T> {
 }
 
 /// Takes the result out once it is there.
-fn take<T>(task: &mut Option<Task<T>>) -> Option<Result<T>> {
+pub fn take<T>(task: &mut Option<Task<T>>) -> Option<Result<T>> {
     match task.as_ref()?.0.try_recv() {
         Err(TryRecvError::Empty) => None,
         Err(TryRecvError::Disconnected) => {
@@ -704,6 +704,7 @@ impl Page {
                         accent: None,
                         problem: None,
                         finished: false,
+                        spare: None,
                     };
                     let rect = grid
                         .rect(place)
@@ -779,6 +780,7 @@ impl Page {
                     added_at: 0,
                     pages: progress.as_ref().map(|p| p.pages),
                     accent: None,
+                    size: None,
                     problem: None,
                     progress,
                     read_at,
@@ -786,13 +788,9 @@ impl Page {
                 }
             })
             .collect();
-        let as_library = crate::library::Series {
-            key: id.clone(),
-            title: series.manga.title().to_owned(),
-            folder: crate::library::ONLINE,
-            volumes,
-            online: None,
-        };
+        let title = series.manga.title().to_owned();
+        let as_library =
+            crate::library::Series::new(id.clone(), title, crate::library::ONLINE, volumes);
         let volumes = &as_library.volumes;
         let read = |id: &str, place| {
             library::Wish::ask(pane::Wish::Read(
@@ -1075,7 +1073,7 @@ fn install(
 }
 
 /// A page that is laid out from top to bottom.
-fn page(ui: &mut Ui, name: &str, (width, top): (f32, f32), content: impl FnOnce(&mut Ui)) {
+pub fn page(ui: &mut Ui, name: &str, (width, top): (f32, f32), content: impl FnOnce(&mut Ui)) {
     ScrollArea::vertical()
         .id_salt(name)
         .auto_shrink(false)
@@ -1087,7 +1085,7 @@ fn page(ui: &mut Ui, name: &str, (width, top): (f32, f32), content: impl FnOnce(
         });
 }
 
-fn title(ui: &mut Ui, text: &str) {
+pub fn title(ui: &mut Ui, text: &str) {
     ui.label(
         RichText::new(text)
             .font(theme::bold(20.0))
@@ -1095,7 +1093,7 @@ fn title(ui: &mut Ui, text: &str) {
     );
 }
 
-fn words(ui: &mut Ui, text: &str) {
+pub fn words(ui: &mut Ui, text: &str) {
     ui.label(
         RichText::new(text)
             .font(theme::text(15.0))
@@ -1103,7 +1101,7 @@ fn words(ui: &mut Ui, text: &str) {
     );
 }
 
-fn faint(ui: &mut Ui, text: &str) {
+pub fn faint(ui: &mut Ui, text: &str) {
     ui.label(
         RichText::new(text)
             .font(theme::text(14.0))
@@ -1111,7 +1109,7 @@ fn faint(ui: &mut Ui, text: &str) {
     );
 }
 
-fn trouble(ui: &mut Ui, text: &str) {
+pub fn trouble(ui: &mut Ui, text: &str) {
     ui.label(
         RichText::new(text)
             .font(theme::text(15.0))
@@ -1119,7 +1117,7 @@ fn trouble(ui: &mut Ui, text: &str) {
     );
 }
 
-fn field(
+pub fn field(
     ui: &mut Ui,
     name: &str,
     text: &mut String,
@@ -1176,7 +1174,7 @@ fn draw_field(
 }
 
 /// A line with an icon, a name, and something under it.
-fn row(
+pub fn row(
     ui: &mut Ui,
     name: &str,
     under: &str,
@@ -1194,6 +1192,9 @@ fn row(
     if button {
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
         theme::focus(ui, &response, 14);
+    }
+    if !ui.is_rect_visible(rect) {
+        return response;
     }
     let strength = if button && response.hovered() {
         0.12
@@ -1231,7 +1232,7 @@ fn row(
 }
 
 /// Room for buttons at the end of a line.
-fn side(ui: &mut Ui, row: Rect) -> Ui {
+pub fn side(ui: &mut Ui, row: Rect) -> Ui {
     let area = row.shrink2(vec2(10.0, 0.0));
     ui.new_child(
         UiBuilder::new()

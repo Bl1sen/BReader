@@ -1,6 +1,9 @@
 //! The windows, and what they share: the library, the settings and the controller.
 
+mod categories;
 mod controls;
+mod details;
+mod finder;
 mod graphics;
 mod icons;
 mod library;
@@ -20,6 +23,7 @@ use crate::{
     covers::Covers,
     library::{Ask, Librarian, Library},
     online::{Online, Series, series_of},
+    scout::{self, Job, Scout},
     store::{Settings, Store},
 };
 use anyhow::{Context as _, Result};
@@ -115,6 +119,9 @@ pub struct App {
     opening: Vec<Opening>,
     picking: Option<Picked>,
     librarian: Librarian,
+    scout: Scout,
+    /// What the scout was asked last.
+    jobs: Vec<Job>,
     library: Library,
     covers: PathBuf,
     online: Arc<Online>,
@@ -166,6 +173,10 @@ impl App {
             wake.request_repaint();
         });
         librarian.ask(Ask::Scan);
+        let asks = librarian.asks();
+        let scout = Scout::new(database.to_owned(), online.clone(), move || {
+            let _ = asks.send(Ask::Refresh);
+        });
         let mut main = Pane::new(
             ViewportId::ROOT,
             graphics::window(),
@@ -176,6 +187,8 @@ impl App {
             // Known at once, or the start page would flash up before the library.
             library: Library::load(&store).unwrap_or_default(),
             librarian,
+            scout,
+            jobs: Vec::new(),
             busy: None,
             recent: start::recent(&store),
             store,
@@ -346,6 +359,7 @@ impl App {
             Some(Ok(news)) => {
                 self.library = news.library;
                 self.busy = news.busy;
+                self.send_scout();
                 for pane in &mut self.panes {
                     pane.page.pictures.look_again();
                 }
@@ -378,6 +392,20 @@ impl App {
                     self.opening.remove(at);
                 }
             }
+        }
+    }
+
+    /// Keeps the scout busy with what is not known yet.
+    fn send_scout(&mut self) {
+        let jobs: Vec<Job> = if self.settings.look_up && self.busy.is_none() {
+            // Files are read first, as they may know the right title.
+            self.library.series.iter().filter_map(scout::job).collect()
+        } else {
+            Vec::new()
+        };
+        if jobs != self.jobs {
+            self.scout.look(jobs.clone());
+            self.jobs = jobs;
         }
     }
 
@@ -538,7 +566,11 @@ impl App {
                 format!("Your settings could not be saved: {error:#}"),
             );
         }
+        let changed = self.settings.look_up != self.saved_settings.look_up;
         self.saved_settings = self.settings.clone();
+        if changed {
+            self.send_scout();
+        }
     }
 
     fn grant(&mut self, wish: Wish, window: ViewportId, ctx: &Context) {
@@ -603,6 +635,22 @@ impl App {
             Wish::Read(series, path, place) => {
                 self.reading.insert(series.id(), Arc::new(*series));
                 self.open(path, place, window, ctx);
+            }
+            Wish::Look(series, looked) => {
+                let looked = crate::store::Looked {
+                    // Or a change of the cover alone would not be stored.
+                    chosen: true,
+                    ..*looked
+                };
+                if let Err(error) = self.store.save_looked(&series, &looked) {
+                    self.say(window, format!("That could not be saved: {error:#}"));
+                }
+                self.reload();
+            }
+            Wish::Reveal(path) => {
+                if let Err(error) = finder::reveal(&path) {
+                    self.say(window, format!("The folder could not be opened: {error}"));
+                }
             }
             Wish::Mark(volumes, read) => {
                 if let Err(error) = self.store.mark(&volumes, read) {

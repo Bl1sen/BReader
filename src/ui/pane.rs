@@ -13,7 +13,7 @@ use super::{
 use crate::{
     library::Library,
     online::Series,
-    store::{Settings, Volume},
+    store::{Looked, Settings, Volume},
     ui::icons,
 };
 use eframe::egui::{
@@ -58,6 +58,10 @@ pub enum Wish {
     /// Opens a chapter of a series that may not be in the library.
     Read(Box<Series>, PathBuf, Place),
     Stats,
+    /// Stores details chosen for a series, by its key.
+    Look(String, Box<Looked>),
+    /// Shows a file in its folder.
+    Reveal(PathBuf),
 }
 
 /// What every window shows.

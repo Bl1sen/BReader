@@ -295,6 +295,34 @@ fn parse(name: &str) -> Name {
     }
 }
 
+/// The numbers in a label, each from the first to the last one in the book.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Part {
+    pub volume: Option<(f64, f64)>,
+    pub chapter: Option<(f64, f64)>,
+    /// Of a book that says neither.
+    pub number: Option<(f64, f64)>,
+}
+
+/// Reads a label made here, such as "Volume 2, chapter 10.5" or "Volume 1-3".
+pub fn part(label: &str) -> Part {
+    let numbers = |text: &str| {
+        let (from, to) = text.split_once('-').unwrap_or((text, text));
+        Some((from.parse().ok()?, to.parse().ok()?))
+    };
+    let mut part = Part::default();
+    if let Some(rest) = label.strip_prefix("Volume ") {
+        let (volume, chapter) = rest.split_once(", chapter ").unwrap_or((rest, ""));
+        part.volume = numbers(volume);
+        part.chapter = numbers(chapter);
+    } else if let Some(rest) = label.strip_prefix("Chapter ") {
+        part.chapter = numbers(rest);
+    } else if let Some(rest) = label.strip_prefix("No. ") {
+        part.number = numbers(rest);
+    }
+    part
+}
+
 /// "003" is "3". Also takes "1.5" and "1-3".
 fn number(text: &str) -> Option<String> {
     let text = text.trim_matches([',', '-', '.']);
@@ -325,6 +353,21 @@ fn japanese(word: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_are_numbers_again() {
+        let part_of = |name| part(&parse(name).label.unwrap());
+        let some = |a, b| Some((a, b));
+        assert_eq!(part_of("A v03").volume, some(3.0, 3.0));
+        assert_eq!(part_of("A v01-03").volume, some(1.0, 3.0));
+        let both = part_of("A v2 ch10.5");
+        assert_eq!(
+            (both.volume, both.chapter),
+            (some(2.0, 2.0), some(10.5, 10.5))
+        );
+        assert_eq!(part_of("A 012").number, some(12.0, 12.0));
+        assert_eq!(part("Volume of essays"), Part::default());
+    }
 
     #[test]
     fn names_are_understood() {
