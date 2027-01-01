@@ -3678,6 +3678,52 @@ fn reader_settings_are_kept_for_a_series() {
     assert!(settings.looks.is_empty());
 }
 
+/// How pages turn is chosen with the display options.
+#[test]
+fn the_page_turn_is_chosen() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let database = folder.path().join("reader.db");
+    let root = small_library(folder.path());
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    window
+        .get_by_role_and_label(Role::Button, "Berserk")
+        .click();
+    window.run_steps(6);
+    window
+        .get_by_role_and_label(Role::Button, "Volume 1")
+        .click();
+    until_page(&mut window, 0);
+    window.key_press(Key::D);
+    window.run_steps(6);
+    let fade = window.get_by_role_and_label(Role::RadioButton, "Fade");
+    fade.scroll_to_me();
+    window.run_steps(40);
+    window
+        .get_by_role_and_label(Role::RadioButton, "Fade")
+        .hover();
+    window.run_steps(4);
+    window
+        .get_by_role_and_label(Role::RadioButton, "Fade")
+        .click();
+    window.run_steps(4);
+    picture(&mut window, "page turn");
+    window.key_press(Key::D);
+    window.run_steps(4);
+    // Turned, the next pages fade in.
+    window.key_press(Key::Space);
+    window.run_steps(2);
+    until_page(&mut window, 1);
+    for _ in 0..2 {
+        window.key_press(Key::Escape);
+        window.run_steps(6);
+    }
+    let settings = Store::open(&database).unwrap().settings().unwrap();
+    assert_eq!(settings.turn, breader::store::Turn::Fade);
+}
+
 /// Selects everything.
 fn select_all(window: &mut Harness<'_, App>) {
     window.key_press_modifiers(Modifiers::COMMAND, Key::A);

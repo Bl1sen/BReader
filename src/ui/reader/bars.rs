@@ -5,7 +5,7 @@ use crate::{
     book::Direction,
     pairing::Spread,
     picture::Scaling,
-    store::{Behind, Fit, Layout, Settings},
+    store::{Behind, Fit, Layout, Settings, Turn},
     ui::{
         controls::{Action, hint},
         icons,
@@ -397,6 +397,15 @@ impl Reader {
                 "%",
             );
             range(ui, "Warmth", &mut settings.warmth, 0.0..=80.0, "%");
+            if layout != Layout::Strip {
+                caption(ui, "Page turn");
+                let turns = [
+                    (Turn::None, None, "None"),
+                    (Turn::Slide, None, "Slide"),
+                    (Turn::Fade, None, "Fade"),
+                ];
+                theme::choice(ui, "turn", &mut settings.turn, &turns, Room::All(width));
+            }
             caption(ui, "Scaling");
             let ways = [
                 (Scaling::Sharp, None, "Sharp"),

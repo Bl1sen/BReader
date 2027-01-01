@@ -32,6 +32,15 @@ pub enum Layout {
     Strip,
 }
 
+/// How a page comes into view when it is turned to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Turn {
+    None,
+    #[default]
+    Slide,
+    Fade,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Fit {
     Page,
@@ -158,6 +167,8 @@ pub struct Look {
     pub warmth: f32,
     pub scaling: Scaling,
     pub strip_width: f32,
+    #[serde(default)]
+    pub turn: Turn,
 }
 
 impl Look {
@@ -174,6 +185,7 @@ impl Look {
             warmth: settings.warmth,
             scaling: settings.scaling,
             strip_width: settings.strip_width,
+            turn: settings.turn,
         }
     }
 
@@ -189,6 +201,7 @@ impl Look {
         settings.warmth = self.warmth;
         settings.scaling = self.scaling;
         settings.strip_width = self.strip_width;
+        settings.turn = self.turn;
     }
 }
 
@@ -214,6 +227,7 @@ pub struct Settings {
     pub carry_on: bool,
     pub scaling: Scaling,
     pub behind: Behind,
+    pub turn: Turn,
     /// Points between two pages.
     pub gap: f32,
     /// Percent.
@@ -285,6 +299,7 @@ impl Default for Settings {
             carry_on: true,
             scaling: Scaling::Sharp,
             behind: Behind::Cover,
+            turn: Turn::Slide,
             gap: 0.0,
             brightness: 100.0,
             warmth: 0.0,
@@ -381,6 +396,7 @@ impl Settings {
         self.brightness = usual.brightness;
         self.warmth = usual.warmth;
         self.scaling = usual.scaling;
+        self.turn = usual.turn;
     }
 }
 

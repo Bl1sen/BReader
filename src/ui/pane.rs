@@ -543,11 +543,12 @@ impl Pane {
         }
         let done = reader.show(ui, settings, &mut self.toast, &input);
         let now = Look::of(settings);
-        usual.apply(settings);
-        if let (Some(keeper), Some(look)) = (&keeper, kept)
-            && now != look
-        {
-            settings.keep(keeper, Some(now));
+        if let (Some(keeper), Some(look)) = (&keeper, kept) {
+            // Changes go to what keeps them, and the usual settings stay as they were.
+            usual.apply(settings);
+            if now != look {
+                settings.keep(keeper, Some(now));
+            }
         }
         match reader.keep.asked.take() {
             Some(reader::KeepAsk::Series) => {

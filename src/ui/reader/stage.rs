@@ -4,7 +4,7 @@ use super::{Arrive, Asked, NEAR, Reader, guide};
 use crate::{
     loader::{Job, PIECE, Shape},
     pairing::Spread,
-    store::{Behind, Fit, Layout, Settings},
+    store::{Behind, Fit, Layout, Settings, Turn},
     ui::theme,
 };
 use eframe::egui::{
@@ -147,14 +147,13 @@ impl Reader {
 
         let (mut slide, mut strength) = (Vec2::ZERO, 1.0);
         if let Some((start, side)) = self.turned {
-            let share = ((now - start) / TURN).min(1.0) as f32;
-            if share < 1.0 {
-                let left = (1.0 - share).powi(3);
-                slide.x = side * 46.0 * left;
-                strength = 1.0 - left * 0.75;
-                ui.ctx().request_repaint();
-            } else {
-                self.turned = None;
+            let share = ((now - start) / TURN) as f32;
+            match turning(settings.turn, side, share) {
+                Some((by, now)) => {
+                    (slide.x, strength) = (by, now);
+                    ui.ctx().request_repaint();
+                }
+                None => self.turned = None,
             }
         }
         self.paint_all(ui, painter, &placed, stage, settings, slide, strength);
@@ -633,6 +632,20 @@ fn pieces(base: Shape, rect: Rect) -> impl Iterator<Item = (Shape, Rect)> {
     })
 }
 
+/// How far a page that is turned to is moved to `side`, and how strongly it is shown, `share` of the
+/// way through turning. Nothing once it is over, or if pages do not move.
+fn turning(turn: Turn, side: f32, share: f32) -> Option<(f32, f32)> {
+    if share >= 1.0 {
+        return None;
+    }
+    let left = (1.0 - share.max(0.0)).powi(3);
+    match turn {
+        Turn::None => None,
+        Turn::Slide => Some((side * 120.0 * left, 1.0 - left * 0.75)),
+        Turn::Fade => Some((0.0, 1.0 - left)),
+    }
+}
+
 fn tint(settings: &Settings, strength: f32) -> Color32 {
     let light = settings.brightness / 100.0;
     let warm = settings.warmth / 100.0;
@@ -707,6 +720,19 @@ fn cut(shape: &[Pos2], area: Rect, texture: TextureId, tint: Color32) -> Paint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_turns_as_chosen() {
+        // Just turned, forwards to the right.
+        assert_eq!(turning(Turn::None, 1.0, 0.0), None);
+        assert_eq!(turning(Turn::Slide, 1.0, 0.0), Some((120.0, 0.25)));
+        assert_eq!(turning(Turn::Slide, -1.0, 0.0), Some((-120.0, 0.25)));
+        assert_eq!(turning(Turn::Fade, 1.0, 0.0), Some((0.0, 0.0)));
+        // Half way, and over.
+        let (slide, strength) = turning(Turn::Fade, 1.0, 0.5).unwrap();
+        assert!(slide == 0.0 && strength > 0.5 && strength < 1.0);
+        assert_eq!(turning(Turn::Slide, 1.0, 1.0), None);
+    }
 
     #[test]
     fn a_circle_is_cut_at_the_edge_of_a_page() {

@@ -741,7 +741,14 @@ impl Reader {
         } else {
             -1.0
         };
-        self.turned = Some((ctx.input(|i| i.time), side));
+        // Held down, pages go by too fast to be shown turning.
+        let held = ctx.input(|i| {
+            let held = |e: &eframe::egui::Event| {
+                matches!(e, eframe::egui::Event::Key { repeat: true, .. })
+            };
+            i.events.iter().any(held)
+        });
+        self.turned = (!held).then(|| (ctx.input(|i| i.time), side));
     }
 
     fn mouse(
