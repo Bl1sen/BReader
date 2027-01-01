@@ -16,7 +16,10 @@ use breader::{
     update::Updater,
 };
 use eframe::egui::{Key, Modifiers, PointerButton, Vec2, accesskit::Role, pos2, vec2};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -1347,6 +1350,60 @@ fn an_empty_search_offers_the_sources() {
     drop(window);
     let settings = Store::open(&database).unwrap().settings().unwrap();
     assert!(settings.only_pinned);
+}
+
+/// An installed extension says which store it came from, known by the key it was signed with.
+#[test]
+fn an_installed_extension_names_its_store() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let extension = |name: &str, package: &str, key: &str| {
+        serde_json::json!({
+            "package": package, "name": name, "version": "1.6.2", "code": 1, "key": key,
+            "icon": "", "adult": false, "sources": [{"id": package, "name": name, "lang": "en"}],
+        })
+    };
+    let list = serde_json::json!({
+        "stores": [
+            {"link": "https://127.0.0.1:1/other.json", "name": "Other Store", "key": "cd"},
+            {"link": "https://127.0.0.1:1/good.json", "name": "Good Store", "key": "ab"},
+        ],
+        "installed": [extension("Some Site", "a.b", "ab"), extension("Lost Site", "c.d", "zz")],
+    });
+    std::fs::create_dir_all(folder.path().join("online")).unwrap();
+    std::fs::write(folder.path().join("online/online.json"), list.to_string()).unwrap();
+    let mut window = window(folder.path(), None, SIZE);
+    window.run_steps(3);
+    let press = |window: &mut Harness<'_, App>, name: &str| {
+        until(window, name, |w| {
+            w.query_by_role_and_label(Role::Button, name).is_some()
+        });
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(4);
+    };
+    press(&mut window, "Online");
+    press(&mut window, "Stores and extensions");
+    let said = |window: &Harness<'_, App>, name: &str| {
+        let by = egui_kittest::kittest::By::new()
+            .role(Role::ListItem)
+            .label(name);
+        let node = window.query_all(by).next();
+        node.and_then(|n| n.accesskit_node().description())
+    };
+    window.run_steps(10);
+    picture(&mut window, "extension stores named");
+    until(&mut window, "the extensions", |w| {
+        said(w, "Lost Site").is_some()
+    });
+    picture(&mut window, "extension stores named");
+    assert_eq!(
+        said(&window, "Some Site").as_deref(),
+        Some("English, version 1.6.2, from Good Store")
+    );
+    assert_eq!(
+        said(&window, "Lost Site").as_deref(),
+        Some("English, version 1.6.2, from a store you removed")
+    );
 }
 
 /// The same site, which puts up one more chapter each time the user asks what is new, and then

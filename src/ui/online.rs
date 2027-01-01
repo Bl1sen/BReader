@@ -780,11 +780,25 @@ impl Page {
             [one] => language(one),
             _ => "Several languages",
         };
-        let under = match self.problems.get(package) {
+        // Known by the key the extension was signed with, which its store keeps.
+        let from = match line {
+            Line::Installed(i) => Some(
+                state
+                    .stores
+                    .iter()
+                    .find(|s| !s.key.is_empty() && s.key == i.key)
+                    .map_or_else(|| "a store you removed".to_owned(), |s| s.name.clone()),
+            ),
+            Line::Offer(..) => None,
+        };
+        let mut under = match self.problems.get(package) {
             Some(problem) => problem.clone(),
             None if adult => format!("{spoken}, version {version}, 18+"),
             None => format!("{spoken}, version {version}"),
         };
+        if let Some(from) = from.filter(|_| !self.problems.contains_key(package)) {
+            under = format!("{under}, from {from}");
+        }
         let row = row(ui, name, &under, &online::icon_id(icon), pictures, false);
         if self.problems.contains_key(package) {
             row.clone().on_hover_text(&under);
@@ -1516,7 +1530,12 @@ pub fn row(
     if button {
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
         theme::focus(ui, &response, 14);
+    } else {
+        response.widget_info(|| WidgetInfo::labeled(Role::ListItem, true, name));
     }
+    // What is written below the name, for those who cannot see it.
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_description(under));
     if !ui.is_rect_visible(rect) {
         return response;
     }
