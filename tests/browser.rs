@@ -7,7 +7,10 @@ use std::{
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -23,10 +26,16 @@ const SLOW: &str = "<body style='font:24px sans-serif;padding:40px'><h1>Are you 
 type Requests = Arc<Mutex<Vec<(String, String, String)>>>;
 /// The pass that the site takes now.
 type Valid = Arc<Mutex<String>>;
+/// No pass is ever given twice.
+static PASSES: AtomicUsize = AtomicUsize::new(1);
 
 fn answer(mut stream: TcpStream, requests: &Requests, valid: &Valid) -> std::io::Result<()> {
     let mut lines = BufReader::new(stream.try_clone()?).lines();
     let first = lines.next().unwrap_or_else(|| Ok(String::new()))?;
+    if first.is_empty() {
+        // Browsers open spare connections, and close them unused.
+        return Ok(());
+    }
     let path = first.split(' ').nth(1).unwrap_or_default().to_owned();
     let (mut cookies, mut agent) = (String::new(), String::new());
     for line in lines {
@@ -38,14 +47,11 @@ fn answer(mut stream: TcpStream, requests: &Requests, valid: &Valid) -> std::io:
             None => break,
         }
     }
-    let count = {
-        let mut all = requests.lock().unwrap();
-        all.push((path.clone(), cookies.clone(), agent));
-        all.len()
-    };
+    let request = (path.clone(), cookies.clone(), agent);
+    requests.lock().unwrap().push(request);
     let mut valid = valid.lock().unwrap();
     if path == "/passed" {
-        *valid = format!("cf_clearance=n{count}");
+        *valid = format!("cf_clearance=n{}", PASSES.fetch_add(1, Ordering::Relaxed));
     }
     let passed = cookies.split("; ").any(|c| c == *valid);
     let (head, body) = match &path[..] {
@@ -123,7 +129,10 @@ fn a_passed_check_comes_back_as_a_session() {
     assert!(late, "the page after the check counts too");
     let seen = std::mem::take(&mut *requests.lock().unwrap());
     assert!(!first.agent.is_empty());
-    assert!(seen.iter().all(|(.., agent)| *agent == first.agent));
+    assert!(
+        seen.iter().all(|(.., agent)| *agent == first.agent),
+        "{seen:?}"
+    );
 
     // Later the site does not take the old pass any more, which the browser still has.
     "another".clone_into(&mut valid.lock().unwrap());
