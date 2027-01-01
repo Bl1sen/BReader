@@ -1231,21 +1231,28 @@ fn a_chapter_is_read_from_an_online_source() {
     press(&mut window, "Some Site");
     press(&mut window, "Sources");
     press(&mut window, "Library");
-    std::thread::sleep(Duration::from_millis(300));
-    window.run_steps(10);
-    // The same cover is there twice, in two shapes, and both stay as they are.
-    for _ in 0..6 {
-        std::thread::sleep(Duration::from_millis(50));
-        window.run_steps(1);
-        let image = picture(&mut window, "online-library");
+    // How much of the cover is its green end. Its title is below the cover.
+    let end = |window: &mut Harness<'_, App>| {
+        let image = picture(window, "online-library");
         let tile = window.get_by_role_and_label(Role::Button, "Manga 1").rect();
         let green = |y: f32| {
             let [r, g, b, _] = image.get_pixel(tile.center().x as u32, y as u32).0;
             g > 200 && r < 60 && b < 60
         };
-        // Its title is below the cover.
         let rows = (tile.top() as u32..tile.bottom() as u32).filter(|y| green(*y as f32));
-        let share = rows.count() as f32 / (tile.width() / 0.7);
+        rows.count() as f32 / (tile.width() / 0.7)
+    };
+    // The AniList cover fails first, which takes Windows about two seconds for a closed port.
+    let start = Instant::now();
+    while !(0.07..0.13).contains(&end(&mut window)) && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(100));
+        window.run_steps(2);
+    }
+    // The same cover is there twice, in two shapes, and both stay as they are.
+    for _ in 0..6 {
+        std::thread::sleep(Duration::from_millis(50));
+        window.run_steps(1);
+        let share = end(&mut window);
         assert!(
             (0.07..0.13).contains(&share),
             "{share} of the cover is its end"
