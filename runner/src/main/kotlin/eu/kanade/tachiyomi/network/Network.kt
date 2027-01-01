@@ -55,6 +55,11 @@ class NetworkHelper(context: Context) {
         .cookieJar(cookieJar)
         .build()
 
+    /** Answers are kept for some minutes. After this, sites are asked again. */
+    fun forgetAnswers() {
+        runCatching { client.cache?.evictAll() }.onFailure { it.printStackTrace() }
+    }
+
     companion object {
         const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"

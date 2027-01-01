@@ -6,7 +6,7 @@ use manga_reader::{
     downloads::{self, Downloader},
     library::{Library, ONLINE},
     online::{
-        self, Answers, List, Manga, Online, Series,
+        self, Answers, List, Manga, Online, Reason, Series,
         browser::{self, Challenge, Session},
     },
     store::{Looked, Progress, Store},
@@ -95,7 +95,7 @@ fn a_series_is_found_read_and_kept() {
         manga: found.manga[0].clone(),
         chapters: Vec::new(),
     };
-    let series = online.update(&series, false).unwrap();
+    let series = online.update(&series, Reason::Opened).unwrap();
     assert_eq!(
         series.manga.title(),
         "Akira",

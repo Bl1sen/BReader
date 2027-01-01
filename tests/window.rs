@@ -21,7 +21,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -1253,6 +1253,100 @@ fn a_chapter_is_read_from_an_online_source() {
     }
     press(&mut window, "Continue Manga 1");
     until_page(&mut window, 0);
+}
+
+/// The same site, which puts up one more chapter each time the user asks what is new, and then
+/// shows none at all.
+struct Growing(Site, AtomicUsize);
+
+impl Answers for Growing {
+    fn call(
+        &self,
+        what: &str,
+        with: serde_json::Value,
+        stop: &dyn Fn() -> bool,
+    ) -> anyhow::Result<serde_json::Value> {
+        let fresh = with["fresh"] == true;
+        let mut answer = self.0.call(what, with, stop)?;
+        if what == "update" {
+            let asked =
+                self.1.fetch_add(usize::from(fresh), Ordering::Relaxed) + usize::from(fresh);
+            let chapters = answer["chapters"].as_array_mut().unwrap();
+            match asked {
+                0 => {}
+                1 | 2 => chapters.insert(
+                    0,
+                    serde_json::json!({"url": "/c/4", "name": "Chapter 4", "chapterNumber": 4, "scanlator": "Some Group"}),
+                ),
+                _ => chapters.clear(),
+            }
+        }
+        Ok(answer)
+    }
+
+    fn is_running(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn new_chapters_are_looked_for_with_a_button() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let list = serde_json::json!({"installed": [{
+        "package": "a.b", "name": "Some Site", "version": "1.6.2", "code": 1, "key": "ab",
+        "icon": "", "adult": false, "sources": [{"id": "7", "name": "Some Site", "lang": "en"}],
+    }]});
+    std::fs::write(folder.path().join("online.json"), list.to_string()).unwrap();
+    let database = folder.path().join("reader.db");
+    let (place, stored) = (folder.path().to_owned(), database.clone());
+    let mut window = Harness::builder()
+        .with_size(SIZE)
+        .with_step_dt(0.05)
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(move |cc| {
+            let files = place.clone();
+            let online = Online::with(place, move |_| {
+                let site = Growing(Site(files.clone()), AtomicUsize::new(0));
+                Ok(std::sync::Arc::new(site))
+            })
+            .asking(Box::new(|_| anyhow::bail!("offline")));
+            App::with(cc, &database, None, online)
+        });
+    window.run_steps(3);
+    let has =
+        |w: &Harness<'_, App>, name: &str| w.query_by_role_and_label(Role::Button, name).is_some();
+    let press = |window: &mut Harness<'_, App>, name: &str| {
+        until(window, name, |w| has(w, name));
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(4);
+    };
+    let check = "Check for new chapters";
+    for name in ["Online", "Some Site", "Manga 1", "Add to library"] {
+        press(&mut window, name);
+    }
+    until(&mut window, "the button", |w| has(w, check));
+    assert!(has(&window, "Chapter 3") && !has(&window, "Chapter 4"));
+
+    press(&mut window, check);
+    until(&mut window, "the new chapter", |w| has(w, "Chapter 4"));
+    picture(&mut window, "new chapters");
+    let saved = Store::open(&stored).unwrap().online().unwrap();
+    assert_eq!(saved[0].0.chapters.len(), 4);
+
+    press(&mut window, check);
+    until(&mut window, "the same again", |w| has(w, check));
+    window.run_steps(4);
+    picture(&mut window, "no new chapters");
+    assert!(has(&window, "Chapter 4"));
+
+    // A site that is broken does not empty the list.
+    press(&mut window, check);
+    until(&mut window, "the problem", |w| {
+        w.query_by_label_contains("sent no chapters").is_some()
+    });
+    assert!(has(&window, "Chapter 4") && has(&window, "Try again") && !has(&window, check));
 }
 
 #[test]
