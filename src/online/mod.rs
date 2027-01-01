@@ -9,6 +9,8 @@ mod names;
 pub mod runner;
 pub mod shop;
 #[cfg(windows)]
+mod webviews;
+#[cfg(windows)]
 mod window;
 
 use crate::home::write_whole;
@@ -904,6 +906,13 @@ impl Online {
         let link = names::icon_of(id).context("This is not an online picture")?;
         self.download(&link, LARGEST_ICON)
     }
+}
+
+/// Makes this program the hidden browser of the extensions, until its input ends.
+#[cfg_attr(not(windows), allow(unused_variables))]
+pub fn show_webviews(folder: PathBuf) {
+    #[cfg(windows)]
+    webviews::run(folder);
 }
 
 #[cfg_attr(not(windows), allow(unused_variables))]

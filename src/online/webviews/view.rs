@@ -1,0 +1,230 @@
+//! One web view of an extension: a hidden window with a WebView2 in it.
+
+use super::{scripts, send};
+use crate::online::{browser::host, window::BROWSER_ARGS};
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+use webview2_com::{
+    Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+        ICoreWebView2, ICoreWebView2Settings2,
+    },
+    NavigationCompletedEventHandler, NavigationStartingEventHandler, ProcessFailedEventHandler,
+    take_pwstr,
+};
+use windows_core::{HSTRING, Interface, PWSTR};
+use winit::{
+    dpi::LogicalSize,
+    event_loop::ActiveEventLoop,
+    platform::windows::{WindowAttributesExtWindows, WindowExtWindows},
+    window::{Window, WindowId},
+};
+use wry::{
+    NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
+    WebViewExtWindows,
+    http::{HeaderMap, HeaderName, HeaderValue},
+};
+
+pub struct View {
+    id: i64,
+    // Goes before its window does.
+    webview: WebView,
+    page: ICoreWebView2,
+    window: Window,
+    /// Whether the user sees it.
+    shown: bool,
+    /// Whether pictures load, as the extension set it.
+    pub images: bool,
+}
+
+impl View {
+    pub fn new(
+        id: i64,
+        width: f64,
+        height: f64,
+        context: &mut WebContext,
+        events: &ActiveEventLoop,
+    ) -> Result<Self> {
+        let attributes = Window::default_attributes()
+            .with_title("")
+            .with_visible(false)
+            .with_decorations(false)
+            .with_skip_taskbar(true)
+            .with_inner_size(LogicalSize::new(width.max(1.0), height.max(1.0)));
+        let window = events.create_window(attributes)?;
+        let webview = WebViewBuilder::new_with_web_context(context)
+            // The same as the check window's, or WebView2 turns the shared folder down.
+            .with_additional_browser_args(BROWSER_ARGS)
+            .with_devtools(false)
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_download_started_handler(|_, _| false)
+            .with_initialization_script(scripts::CONSOLE)
+            .with_ipc_handler(move |request| from_page(id, request.body()))
+            .build(&window)?;
+        let page = webview.webview();
+        // SAFETY: Calls to the view that was just made, on the thread that made it.
+        unsafe { listen(id, &page)? };
+        Ok(Self {
+            id,
+            webview,
+            page,
+            window,
+            shown: false,
+            images: true,
+        })
+    }
+
+    pub fn window(&self) -> WindowId {
+        self.window.id()
+    }
+
+    /// Does what a line of the runner says.
+    pub fn handle(&mut self, op: &str, line: &Value) -> Result<()> {
+        let text = |key: &str| line[key].as_str().unwrap_or_default();
+        match op {
+            "settings" => {
+                if let Some(images) = line["images"].as_bool() {
+                    self.images = images;
+                }
+                let agent = text("userAgent");
+                if !agent.is_empty() {
+                    // SAFETY: A call to this view, on its own thread.
+                    unsafe {
+                        let settings = self.page.Settings()?.cast::<ICoreWebView2Settings2>()?;
+                        settings.SetUserAgent(&HSTRING::from(agent))?;
+                    }
+                }
+            }
+            "load" => {
+                let mut headers = HeaderMap::new();
+                for (name, value) in line["headers"].as_object().into_iter().flatten() {
+                    let name = HeaderName::from_bytes(name.as_bytes());
+                    let value = HeaderValue::from_str(value.as_str().unwrap_or_default());
+                    if let (Ok(name), Ok(value)) = (name, value) {
+                        headers.insert(name, value);
+                    }
+                }
+                match headers.is_empty() {
+                    true => self.webview.load_url(text("url"))?,
+                    false => self.webview.load_url_with_headers(text("url"), headers)?,
+                }
+            }
+            "loadHtml" => self.webview.load_html(text("html"))?,
+            // SAFETY: A call to this view, on its own thread.
+            "stop" => unsafe { self.page.Stop()? },
+            "resize" => {
+                let width = line["width"].as_f64().unwrap_or(1.0).max(1.0);
+                let height = line["height"].as_f64().unwrap_or(1.0).max(1.0);
+                let _ = self.window.request_inner_size(LogicalSize::new(width, height));
+            }
+            "eval" | "read" => {
+                let script = text("script");
+                match line["cb"].as_i64() {
+                    Some(cb) => {
+                        let id = self.id;
+                        self.webview.evaluate_script_with_callback(script, move |value| {
+                            send(json!({"wvEvent": "eval", "view": id, "cb": cb, "value": value}));
+                        })?
+                    }
+                    None => self.webview.evaluate_script(script)?,
+                }
+            }
+            "present" => self.show(),
+            "unpresent" => self.hide(),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn show(&mut self) {
+        let url = self.webview.url().unwrap_or_default();
+        self.window.set_title(host(&url));
+        self.window.set_decorations(true);
+        self.window.set_skip_taskbar(false);
+        let _ = self.window.request_inner_size(LogicalSize::new(620.0, 760.0));
+        self.window.set_visible(true);
+        self.window.focus_window();
+        self.shown = true;
+    }
+
+    fn hide(&mut self) {
+        self.window.set_visible(false);
+        self.window.set_decorations(false);
+        self.window.set_skip_taskbar(true);
+        self.shown = false;
+    }
+
+    /// The user closed the window. It is hidden again, and the extension is told, like Back.
+    pub fn closed(&mut self) {
+        if self.shown {
+            self.hide();
+            send(json!({"wvEvent": "presentClosed", "view": self.id}));
+        }
+    }
+}
+
+/// Tells the runner what happens to the page.
+///
+/// # Safety
+/// `page` must belong to this thread.
+unsafe fn listen(id: i64, page: &ICoreWebView2) -> Result<()> {
+    let mut token = 0;
+    // SAFETY: As the caller promised.
+    unsafe {
+        page.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut uri = PWSTR::null();
+                    args.Uri(&mut uri)?;
+                    let url = take_pwstr(uri);
+                    send(json!({"wvEvent": "pageStarted", "view": id, "url": url}));
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        page.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |page, _| {
+                if let Some(page) = page {
+                    let mut uri = PWSTR::null();
+                    page.Source(&mut uri)?;
+                    let url = take_pwstr(uri);
+                    send(json!({"wvEvent": "pageFinished", "view": id, "url": url}));
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        page.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                if let Some(args) = args {
+                    args.ProcessFailedKind(&mut kind)?;
+                }
+                let crashed = kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+                send(json!({"wvEvent": "gone", "view": id, "crashed": crashed}));
+                Ok(())
+            })),
+            &mut token,
+        )
+        .context("The page's crashes cannot be heard")?;
+    }
+    Ok(())
+}
+
+/// A message that the page posted, through the scripts put into it.
+fn from_page(id: i64, body: &str) {
+    let Ok(message) = serde_json::from_str::<Value>(body) else {
+        return;
+    };
+    if message["kind"] == "console" {
+        send(json!({
+            "wvEvent": "console",
+            "view": id,
+            "level": message["level"],
+            "message": message["message"],
+            "source": message["source"],
+            "line": message["line"],
+        }));
+    }
+}

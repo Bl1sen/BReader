@@ -36,7 +36,7 @@ webview2-com = "0.39.1"
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 wry = { version = "0.58.3", default-features = false, features = ["os-webview"] }
 windows-core = "0.62.2"
-windows-sys = { version = "0.61", features = ["Win32_UI_Input_XboxController", "Win32_Graphics_Gdi", "Win32_Foundation"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_XboxController", "Win32_Graphics_Gdi", "Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.dev.package."*"]
 opt-level = 2

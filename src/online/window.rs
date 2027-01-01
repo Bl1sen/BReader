@@ -28,11 +28,13 @@ use wry::{
     WebViewExtWindows,
 };
 
+/// What WebView2 is started with. Every browser on one folder must use the same.
+pub(super) const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI";
 /// How often to look whether the check is passed.
 const LOOK: Duration = Duration::from_millis(400);
 /// The page loads again once it is passed, and may leave more cookies then.
 const SETTLE: Duration = Duration::from_millis(1500);
-const MISSING: &str = "Site checks need Microsoft's WebView2, which this PC does not have. You can \
+pub(super) const MISSING: &str = "Site checks need Microsoft's WebView2, which this PC does not have. You can \
                        get it for free at https://developer.microsoft.com/microsoft-edge/webview2";
 
 /// Shows the window until it is done, and says on the standard output how that went.
@@ -116,7 +118,7 @@ impl Open {
         let mut context = WebContext::new(Some(visit.folder.clone()));
         let view = WebViewBuilder::new_with_web_context(&mut context)
             // Like the usual ones of wry, but SmartScreen stays on.
-            .with_additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI")
+            .with_additional_browser_args(BROWSER_ARGS)
             .with_devtools(false)
             .with_navigation_handler(|url| is_web(&url) || url.starts_with("about:"))
             // Advertisements, mostly.

@@ -2,11 +2,21 @@
 
 use manga_reader::{
     home::Home,
-    online::{self, browser::Visit},
+    online::{
+        self,
+        browser::{Visit, WEBVIEWS_FLAG},
+    },
     ui, update,
 };
 
 fn main() -> eframe::Result {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|flag| flag == WEBVIEWS_FLAG) {
+        if let Some(folder) = args.next() {
+            online::show_webviews(folder.into());
+        }
+        return Ok(());
+    }
     if let Some(visit) = Visit::from_args(std::env::args_os().skip(1)) {
         online::show_browser(visit);
         return Ok(());
