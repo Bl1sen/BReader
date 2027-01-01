@@ -677,6 +677,8 @@ impl Online {
         if !stay && closed.get(&site).is_some_and(|at| *at >= began) {
             return Ok(());
         }
+        // The folder is not moved while the browser writes in it.
+        let _using = crate::home::using(&self.folder);
         *lock(&self.checking) = Some(site.clone());
         (self.wake)();
         let visit = Visit {
