@@ -25,8 +25,6 @@ pub const DOWN: &str = "M10 3v13M5 11l5 5 5-5";
 pub const WORLD: &str = "M17 10l-2 5-5 2-5-2-2-5 2-5 5-2 5 2zM3 10h14M10 3l-3 7 3 7 3-7z";
 /// Books on a shelf.
 pub const SHELF: &str = "M3 3h3.5v14h-3.5zM6.5 3h3.5v14h-3.5zM12 4l2.8-0.8 3.2 12.6-2.8 0.8z";
-pub const OPEN: &str = "M10 5.5v11M10 5.5l-2.5-1.5h-5.5v11h5.5l2.5 1.5 2.5-1.5h5.5v-11h-5.5z";
-pub const SHUT: &str = "M4 3h12v14h-12zM7 3v14";
 pub const BARS: &str = "M4 17v-6M10 17v-13M16 17v-9";
 /// Moves something up or down a list.
 pub const MOVE: &str = "M10 2v16M6 6l4-4 4 4M6 14l4 4 4-4";
@@ -37,7 +35,6 @@ pub const MISSING: &str = "M2.5 4h4v12h-4zM13.5 4h4v12h-4zM10 4v2M10 9v2M10 14v2
 pub const TAG: &str = "M3 3h7l7 7-7 7-7-7zM6 6h1.5";
 pub const SEEK: &str =
     "M8.5 3l3.9 1.6 1.6 3.9-1.6 3.9-3.9 1.6-3.9-1.6-1.6-3.9 1.6-3.9zM12.6 12.6l5 5";
-pub const UNFOLDED: &str = "M5 8l5 5 5-5";
 pub const FOLDED: &str = "M8 5l5 5-5 5";
 pub const PIN: &str = "M6 3h8M8 3v5l-3 4h10l-3-4v-5M10 12v6";
 pub const MENU: &str = "M3 5h14M3 10h14M3 15h14";
@@ -45,7 +42,6 @@ pub const CROSS: &str = "M4 4l12 12M16 4l-12 12";
 pub const PANELS: &str = "M3 3h14v14h-14zM3 9h14M11 9v8";
 pub const PLUS: &str = "M10 4v12M4 10h12";
 pub const PLAY: &str = "M6 3.5l10 6.5-10 6.5z";
-pub const PERSON: &str = "M8.5 3h3l2 2v3l-2 2h-3l-2-2v-3zM3.5 17v-2l2.5-2h8l2.5 2v2";
 pub const CHECK: &str = "M3.5 10.5l4.5 4.5 8.5-10";
 pub const SORT: &str = "M6 3v14M3 14l3 3 3-3M11 5h7M11 10h5M11 15h3";
 pub const AGAIN: &str = "M16.5 10l-2 4.5-4.5 2-4.5-2-2-4.5 2-4.5 4.5-2 4.5 2 1.5 2M16.5 3v4.5h-4.5";

@@ -11,45 +11,8 @@ use crate::{
     profiles::Profile,
     store::Settings,
 };
-use eframe::egui::{self, PopupCloseBehavior, Rect, Role, Sense, Ui, Vec2, WidgetInfo, pos2, vec2};
+use eframe::egui::{self, PopupCloseBehavior, Role, Ui, WidgetInfo};
 use std::collections::BTreeSet;
-
-/// The open profile, at the top of the shelves. A click offers the others. Returns whether their
-/// settings are wanted.
-pub fn button(ui: &mut Ui, settings: &mut Settings) -> bool {
-    let size = vec2(ui.available_width(), 42.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let name = settings.profile_title().to_owned();
-    let label = format!("Profile {name}");
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
-    let strength = if response.hovered() { 0.2 } else { 0.1 };
-    ui.painter().rect_filled(rect, 18, theme::white(strength));
-    let icon = Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), Vec2::splat(18.0));
-    icons::draw(ui.painter(), icons::PERSON, icon, theme::SOFT);
-    let fold = Rect::from_center_size(
-        pos2(rect.right() - 21.0, rect.center().y),
-        Vec2::splat(14.0),
-    );
-    icons::draw(ui.painter(), icons::UNFOLDED, fold, theme::FAINT);
-    let room = rect.width() - 42.0 - 38.0;
-    let words = theme::one_line(ui, &name, theme::bold(15.0), theme::TEXT, room);
-    let at = pos2(rect.left() + 42.0, rect.center().y - words.size().y / 2.0);
-    ui.painter().galley(at, words, theme::TEXT);
-    theme::focus(ui, &response, 18);
-    let response = response.on_hover_text("Each profile has its own manga and categories");
-
-    let mut more = false;
-    let mut open = settings.profile;
-    egui::Popup::menu(&response).show(|ui| {
-        for profile in &settings.profiles {
-            ui.radio_value(&mut open, profile.id, profile.title());
-        }
-        ui.separator();
-        more = ui.button("New or change").clicked();
-    });
-    settings.open_profile(open);
-    more
-}
 
 /// The profile's line in a menu, with the list of profiles beside it. Returns whether their
 /// settings were asked for.

@@ -28,6 +28,7 @@ mod shortcuts;
 mod stars;
 mod start;
 mod stats;
+mod tabs;
 mod theme;
 mod updates;
 

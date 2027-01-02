@@ -1168,7 +1168,8 @@ fn a_chapter_is_read_from_an_online_source() {
     drop(store);
     let place = folder.path().to_owned();
     let mut window = Harness::builder()
-        .with_size(SIZE)
+        // Tall enough that the whole cover is above the bar along the bottom.
+        .with_size(vec2(1200.0, 1000.0))
         .with_step_dt(0.05)
         .allow_missing_glyphs()
         .wgpu()
@@ -2046,7 +2047,7 @@ fn series_are_described_sorted_into_categories_and_checked() {
         .get_by_role_and_label(Role::Button, "Red Hill")
         .click_secondary();
     window.run_steps(4);
-    window.get_by_label_contains("Categories").click();
+    from_menu(&mut window, "Categories");
     window.run_steps(6);
     picture(&mut window, "category-menu");
     window
@@ -2055,6 +2056,7 @@ fn series_are_described_sorted_into_categories_and_checked() {
     window.run_steps(4);
     window.key_press(Key::Escape);
     window.run_steps(4);
+    press(&mut window, "Categories");
     press(&mut window, "Drama");
     assert!(here(&window, "Red Hill"));
 
@@ -2551,58 +2553,113 @@ fn a_setting_is_found_by_a_word() {
 }
 
 #[test]
-fn parts_of_the_left_menu_fold_up() {
+fn shelves_are_tabs() {
     let _one = one_at_a_time();
     let folder = tempfile::tempdir().unwrap();
     let root = small_library(folder.path());
-    let other = folder.path().join("Other");
-    std::fs::create_dir_all(other.join("Dorohedoro")).unwrap();
-    book(&other.join("Dorohedoro"), "Volume 1", &[PAGE; 4]);
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    let here = |window: &Harness<'_, App>, name: &str| {
+        window.query_by_role_and_label(Role::Button, name).is_some()
+    };
+    let tab = |window: &mut Harness<'_, App>, name: &str| {
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(6);
+    };
+    assert!(here(&window, "All series") && here(&window, "Unread"));
+    assert!(!here(&window, "Plan to read"));
+
+    // Berserk, read to its end.
+    window
+        .get_by_role_and_label(Role::Button, "Berserk")
+        .click_secondary();
+    window.run_steps(4);
+    window.get_by_label("Mark as read").click();
+    window.run_steps(6);
+    tab(&mut window, "Finished");
+    until(&mut window, "the finished one", |w| {
+        w.query_by_role_and_label(Role::Button, "Akira").is_none()
+    });
+    assert!(here(&window, "Berserk") && !here(&window, "Chobits"));
+    picture(&mut window, "tabs");
+    tab(&mut window, "All series");
+    assert!(here(&window, "Akira") && here(&window, "Berserk") && here(&window, "Chobits"));
+
+    // A status has its tab once a series has it.
+    window
+        .get_by_role_and_label(Role::Button, "Akira")
+        .click_secondary();
+    window.run_steps(4);
+    from_menu(&mut window, "Status");
+    window.get_by_label("Plan to read").click();
+    window.run_steps(6);
+    until(&mut window, "its tab", |w| {
+        w.query_by_role_and_label(Role::Button, "Plan to read")
+            .is_some()
+    });
+    tab(&mut window, "Plan to read");
+    assert!(here(&window, "Akira") && !here(&window, "Berserk"));
+}
+
+#[test]
+fn categories_and_folders_are_dropdowns() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
     {
         let store = Store::open(&folder.path().join("reader.db")).unwrap();
         let mut settings = Settings::default();
-        for name in ["Favourites", "For later"] {
-            settings.categories.push(breader::store::Category {
-                name: name.into(),
-                ..Default::default()
-            });
-        }
+        settings.categories.push(breader::store::Category {
+            name: "Shelf".into(),
+            rule: "Berserk".into(),
+            ..Default::default()
+        });
         store.save_settings(&settings).unwrap();
     }
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
     let here = |window: &Harness<'_, App>, name: &str| {
         window.query_by_role_and_label(Role::Button, name).is_some()
     };
     let click = |window: &mut Harness<'_, App>, name: &str| {
         window.get_by_role_and_label(Role::Button, name).click();
-        window.run_steps(5);
+        window.run_steps(6);
     };
-    {
-        let mut window = window(folder.path(), None, SIZE);
-        window.state_mut().add_folder(&root);
-        window.state_mut().add_folder(&other);
-        until_covers(&mut window, "Dorohedoro");
-        picture(&mut window, "menu");
-        click(&mut window, "Favourites");
-        click(&mut window, "Hide categories");
-        // The one that is open stays in sight.
-        assert!(here(&window, "Favourites") && !here(&window, "For later"));
-        click(&mut window, "All series");
-        assert!(!here(&window, "Favourites"));
-        picture(&mut window, "menu folded");
-    }
-    // It stays so.
-    let mut window = window(folder.path(), None, vec2(720.0, 520.0));
-    until_covers(&mut window, "Akira");
-    click(&mut window, "Menu");
-    assert!(here(&window, "Show categories") && here(&window, "Hide folders"));
-    // However long the menu is, the settings are in sight.
-    let settings = window.get_by_role_and_label(Role::Button, "Settings");
-    assert!(settings.rect().bottom() < 520.0);
-    picture(&mut window, "menu small");
-    // A click beside the menu closes it and opens nothing.
-    self::click(&mut window, 600.0, 400.0);
+    click(&mut window, "Categories");
+    assert!(here(&window, "New category"));
+    picture(&mut window, "categories menu");
+    click(&mut window, "Shelf");
+    assert!(here(&window, "Berserk") && !here(&window, "Akira"));
+    // The dropdown says which is open.
+    assert!(!here(&window, "Categories") && here(&window, "Shelf"));
+    click(&mut window, "Shelf");
+    // Its line in the dropdown, under the button.
+    window
+        .get_all_by_role_and_label(Role::Button, "Shelf")
+        .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .unwrap()
+        .click_secondary();
     window.run_steps(4);
-    assert!(!here(&window, "Settings") && here(&window, "Akira"));
+    assert!(window.query_by_label("Change or delete").is_some());
+    window.key_press(Key::Escape);
+    window.run_steps(4);
+
+    click(&mut window, "All series");
+    click(&mut window, "Folders");
+    assert!(here(&window, "Add a folder") && here(&window, "Look for new chapters"));
+    // The folder, by the end of its path, with how many series it has.
+    let row = window
+        .query_all_by_role(Role::Button)
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.ends_with("Manga"))
+        })
+        .and_then(|n| n.accesskit_node().description());
+    assert_eq!(row.as_deref(), Some("3"));
+    picture(&mut window, "folders menu");
 }
 
 #[test]
@@ -2688,6 +2745,7 @@ fn profiles_have_their_own_manga_and_categories() {
     window.state_mut().add_folder(&other);
     until_covers(&mut window, "Dorohedoro");
     picture(&mut window, "profile second");
+    press(&mut window, "Categories");
     press(&mut window, "New category");
     let name = |w: &Harness<'_, App>| w.get_all_by_role(Role::TextInput).next().unwrap().rect();
     let at = name(&window).center();
@@ -3028,7 +3086,13 @@ fn several_series_are_changed_at_once() {
     click_with(&mut window, "Akira", Modifiers::COMMAND);
     click_with(&mut window, "Berserk", Modifiers::SHIFT);
     assert!(sees(&window, "2 selected"));
-    press(&mut window, Role::Button, "Categories");
+    // The one in the bar for what is selected, not the dropdown over the covers.
+    window
+        .get_all_by_role_and_label(Role::Button, "Categories")
+        .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .unwrap()
+        .click();
+    window.run_steps(6);
     picture(&mut window, "select categories");
     press(&mut window, Role::CheckBox, "Favourites");
     window.key_press(Key::Escape);
@@ -3255,7 +3319,7 @@ fn the_downloads_page_shows_every_series() {
     until(&mut window, "an empty queue", |w| {
         w.query_by_label("Nothing is downloading.").is_some()
     });
-    press(&mut window, "All series");
+    press(&mut window, "Library");
     // Still there, to look in later.
     assert!(
         window
@@ -4026,6 +4090,10 @@ fn a_category_downloads_new_chapters() {
     let mut window = window(folder.path(), None, SIZE);
     window.state_mut().add_folder(&root);
     until_covers(&mut window, "Chobits");
+    window
+        .get_by_role_and_label(Role::Button, "Categories")
+        .click();
+    window.run_steps(4);
     window
         .get_by_role_and_label(Role::Button, "New category")
         .click();
