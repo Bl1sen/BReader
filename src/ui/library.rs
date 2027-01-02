@@ -618,11 +618,17 @@ impl Page {
             opened
         };
         if let Some(title) = title {
-            if self.matcher.is_some() {
-                if theme::button(ui, Some(icons::BACK), "Back", false).clicked() {
-                    self.matcher = None;
-                }
-            } else if theme::button(ui, Some(icons::BACK), "Library", false).clicked() {
+            // A page of the bar along the bottom is left by the bar.
+            let from_bar = self.stats.is_some()
+                || self.finder
+                || self.downloading
+                || self.history.is_some()
+                || self.updates.is_some();
+            let back = !from_bar && theme::button(ui, Some(icons::BACK), "Back", false).clicked();
+            if back && self.matcher.is_some() {
+                // Back to the series, not the library.
+                self.matcher = None;
+            } else if back {
                 self.home();
             }
             let room = ui.available_width() - 68.0;

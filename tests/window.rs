@@ -2553,6 +2553,34 @@ fn a_setting_is_found_by_a_word() {
 }
 
 #[test]
+fn back_leaves_a_series() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    window.get_by_role_and_label(Role::Button, "Akira").click();
+    window.run_steps(6);
+    // The bar along the bottom has the only "Library".
+    assert_eq!(window.query_all_by_label("Library").count(), 1);
+    window.get_by_role_and_label(Role::Button, "Back").click();
+    window.run_steps(6);
+    assert!(
+        window
+            .query_by_role_and_label(Role::Button, "Chobits")
+            .is_some()
+    );
+
+    // A page of the bar needs no way back.
+    window
+        .get_by_role_and_label(Role::Button, "Updates")
+        .click();
+    window.run_steps(6);
+    assert!(window.query_by_label("Back").is_none());
+}
+
+#[test]
 fn shelves_are_tabs() {
     let _one = one_at_a_time();
     let folder = tempfile::tempdir().unwrap();
