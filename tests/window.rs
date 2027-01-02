@@ -2260,12 +2260,12 @@ fn everything_is_set_on_the_settings_page() {
         .get_by_role_and_label(Role::Switch, "Colours from covers")
         .click();
     window.run_steps(4);
-    assert!(!stored().follow);
+    assert!(stored().follow);
     window
         .get_by_role_and_label(Role::Button, "Reset look")
         .click();
     window.run_steps(4);
-    assert!(stored().follow);
+    assert!(!stored().follow);
     assert!(stored().crop, "only the look is reset");
 
     // A slider moves with the arrow keys.

@@ -239,6 +239,8 @@ pub struct Settings {
     /// From 1 to 10.
     pub scroll_speed: f32,
     /// The window takes its colours from the cover.
+    /// Named anew with the black look, so that it starts off once for everyone.
+    #[serde(rename = "cover_colours")]
     pub follow: bool,
     /// How many chapters are unread, on covers.
     pub badge_unread: bool,
@@ -317,7 +319,7 @@ impl Default for Settings {
             warmth: 0.0,
             strip_width: 62.0,
             scroll_speed: 3.0,
-            follow: true,
+            follow: false,
             badge_unread: true,
             badge_downloads: true,
             one_each: true,
@@ -2187,5 +2189,15 @@ mod tests {
     fn settings_from_an_older_version_still_open() {
         let settings: Settings = serde_json::from_str(r#"{"crop":true}"#).unwrap();
         assert!(settings.crop && settings.spot_webtoons);
+    }
+
+    #[test]
+    fn cover_colours_start_off() {
+        assert!(!Settings::default().follow);
+        // Turned on by the old default, it goes off once with the new look.
+        let settings: Settings = serde_json::from_str(r#"{"follow":true}"#).unwrap();
+        assert!(!settings.follow);
+        let kept: Settings = serde_json::from_str(r#"{"cover_colours":true}"#).unwrap();
+        assert!(kept.follow);
     }
 }

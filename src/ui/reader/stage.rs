@@ -657,7 +657,7 @@ fn failure(painter: &Painter, rect: Rect, page: usize, why: &str) {
     painter.rect(
         rect,
         2,
-        Color32::from_rgb(23, 26, 34),
+        theme::PANEL,
         Stroke::new(1.0, theme::white(0.16)),
         StrokeKind::Inside,
     );

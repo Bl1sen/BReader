@@ -24,7 +24,7 @@ const SPARE: usize = 150;
 /// Anything narrower, for its height, is a strip of which only the top is shown.
 const STRIP: f32 = 0.4;
 /// Beside a cover that does not fill its place.
-const AROUND: Color32 = Color32::from_rgb(27, 31, 42);
+const AROUND: Color32 = super::theme::CHOSEN;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum What {

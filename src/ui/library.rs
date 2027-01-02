@@ -2105,8 +2105,7 @@ pub fn cover(ui: &Ui, rect: Rect, texture: Option<egui::TextureId>, radius: u8) 
                 .add(RectShape::filled(rect, round, Color32::WHITE).with_texture(texture, whole));
         }
         None => {
-            ui.painter()
-                .rect_filled(rect, round, Color32::from_rgb(27, 31, 42));
+            ui.painter().rect_filled(rect, round, theme::CHOSEN);
         }
     }
 }

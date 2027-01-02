@@ -8,16 +8,22 @@ use eframe::egui::{
 };
 use std::sync::Arc;
 
-pub const PAGE: Color32 = Color32::from_rgb(9, 10, 14);
-pub const TEXT: Color32 = Color32::from_rgb(243, 245, 250);
-pub const SOFT: Color32 = Color32::from_rgb(223, 227, 238);
-pub const FAINT: Color32 = Color32::from_rgb(185, 191, 205);
+pub const PAGE: Color32 = Color32::BLACK;
+pub const TEXT: Color32 = Color32::from_rgb(237, 237, 237);
+pub const SOFT: Color32 = Color32::from_rgb(200, 200, 200);
+pub const FAINT: Color32 = Color32::from_rgb(160, 160, 160);
 /// Highlights, where no cover gives the colour.
-pub const ACCENT: Color32 = Color32::from_rgb(255, 200, 79);
-pub const ON_ACCENT: Color32 = Color32::from_rgb(20, 17, 10);
+pub const ACCENT: Color32 = Color32::from_rgb(122, 162, 255);
+pub const ON_ACCENT: Color32 = Color32::BLACK;
+/// Panels, menus and bars.
+pub const PANEL: Color32 = Color32::from_rgb(12, 12, 12);
+/// The thin edge around panels.
+pub const LINE: Color32 = Color32::from_rgba_premultiplied(31, 31, 31, 31);
+/// Under a chosen item.
+pub const CHOSEN: Color32 = Color32::from_rgb(26, 26, 26);
 /// Dark enough for white text over a white page: see the test below.
-const GLASS: Color32 = Color32::from_rgba_premultiplied(20, 23, 32, 226);
-const DENSE: Color32 = Color32::from_rgba_premultiplied(21, 24, 33, 240);
+const GLASS: Color32 = Color32::from_rgba_premultiplied(11, 11, 11, 235);
+const DENSE: Color32 = Color32::from_rgba_premultiplied(12, 12, 12, 245);
 
 const BOLD: &str = "bold";
 
@@ -86,37 +92,33 @@ pub fn install(ctx: &Context) {
         style.interaction.selectable_labels = false;
         let visuals = &mut style.visuals;
         visuals.panel_fill = PAGE;
-        visuals.window_fill = Color32::from_rgb(23, 26, 34);
-        visuals.window_corner_radius = CornerRadius::same(12);
+        visuals.window_fill = PANEL;
+        visuals.extreme_bg_color = PANEL;
+        visuals.window_corner_radius = CornerRadius::same(10);
         visuals.popup_shadow = egui::Shadow::NONE;
-        visuals.window_stroke = Stroke::new(1.0, white(0.16));
+        visuals.window_stroke = Stroke::new(1.0, LINE);
         visuals.widgets.noninteractive.fg_stroke.color = TEXT;
+        visuals.widgets.noninteractive.bg_stroke.color = LINE;
+        visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        visuals.widgets.hovered.weak_bg_fill = CHOSEN;
+        visuals.widgets.active.weak_bg_fill = CHOSEN;
+        visuals.selection.bg_fill = Color32::from_rgb(38, 52, 84);
+        visuals.selection.stroke.color = ACCENT;
     });
 }
 
-/// A slab of dark glass with light caught along its edge.
+/// A flat near-black panel with a thin edge.
 pub fn glass(painter: &Painter, rect: Rect, radius: u8, dense: bool) {
     let round = CornerRadius::same(radius);
     let shadow = RectShape::filled(
-        rect.translate(vec2(0.0, 8.0)).expand(4.0),
+        rect.translate(vec2(0.0, 6.0)).expand(2.0),
         round,
-        Color32::from_black_alpha(90),
+        Color32::from_black_alpha(140),
     )
-    .with_blur_width(28.0);
+    .with_blur_width(24.0);
     painter.add(shadow);
     painter.rect_filled(rect, round, if dense { DENSE } else { GLASS });
-    let inside = painter.with_clip_rect(rect.shrink(1.5));
-    let sheen = Rect::from_min_size(
-        rect.min + vec2(f32::from(radius), -8.0),
-        vec2(rect.width() - 2.0 * f32::from(radius), 14.0),
-    );
-    inside.add(RectShape::filled(sheen, 7, white(0.13)).with_blur_width(14.0));
-    painter.rect_stroke(
-        rect,
-        round,
-        Stroke::new(1.0, white(0.24)),
-        StrokeKind::Inside,
-    );
+    painter.rect_stroke(rect, round, Stroke::new(1.0, LINE), StrokeKind::Inside);
 }
 
 /// Keeps clicks on a panel from reaching the page under it.
@@ -130,13 +132,13 @@ pub fn unfocused() -> Sense {
     Sense::click_and_drag() - Sense::FOCUSABLE
 }
 
-/// The raised drop of glass under a chosen item.
+/// The dark grey under a chosen item.
 pub fn drop(painter: &Painter, rect: Rect, radius: u8) {
     painter.rect(
         rect,
         CornerRadius::same(radius),
-        white(0.18),
-        Stroke::new(1.0, white(0.34)),
+        CHOSEN,
+        Stroke::new(1.0, white(0.14)),
         StrokeKind::Inside,
     );
 }
@@ -152,7 +154,7 @@ pub fn describe(response: &Response, kind: Role, label: &str, on: Option<bool>) 
 /// Shows which control the keyboard is on.
 pub fn focus(ui: &Ui, response: &Response, radius: u8) {
     if response.has_focus() {
-        let stroke = Stroke::new(2.0, TEXT);
+        let stroke = Stroke::new(2.0, accent(ui.ctx()));
         ui.painter()
             .rect_stroke(response.rect, radius, stroke, StrokeKind::Outside);
     }
@@ -166,7 +168,7 @@ pub fn icon_button(ui: &mut Ui, icon: &str, label: &str, on: Option<bool>) -> Re
     if on == Some(true) {
         drop(ui.painter(), rect, 21);
     } else if response.hovered() {
-        ui.painter().rect_filled(rect, 21, white(0.12));
+        ui.painter().rect_filled(rect, 21, white(0.08));
     }
     let color = if on == Some(true) || response.hovered() {
         TEXT
@@ -181,7 +183,7 @@ pub fn icon_button(ui: &mut Ui, icon: &str, label: &str, on: Option<bool>) -> Re
 
 /// A button with words, and an icon before them if given. `main` marks the usual choice.
 pub fn button(ui: &mut Ui, icon: Option<&str>, label: &str, main: bool) -> Response {
-    let color = if main { ON_ACCENT } else { TEXT };
+    let color = if main { PAGE } else { TEXT };
     let font = if main { bold(15.0) } else { text(15.0) };
     let words = ui.painter().layout_no_wrap(label.to_owned(), font, color);
     let before = if icon.is_some() { 29.0 } else { 0.0 };
@@ -190,13 +192,10 @@ pub fn button(ui: &mut Ui, icon: Option<&str>, label: &str, main: bool) -> Respo
     describe(&response, Role::Button, label, None);
     let hover = response.hovered();
     let (fill, edge) = match (main, hover) {
-        (true, false) => (accent(ui.ctx()), white(0.5)),
-        (true, true) => (
-            accent(ui.ctx()).lerp_to_gamma(Color32::WHITE, 0.25),
-            white(0.6),
-        ),
-        (false, false) => (white(0.12), white(0.22)),
-        (false, true) => (white(0.22), white(0.34)),
+        (true, false) => (TEXT, TEXT),
+        (true, true) => (Color32::WHITE, Color32::WHITE),
+        (false, false) => (PANEL, white(0.16)),
+        (false, true) => (CHOSEN, white(0.26)),
     };
     ui.painter()
         .rect(rect, 21, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
@@ -227,7 +226,7 @@ pub fn chip(ui: &mut Ui, label: &str, on: bool) -> Response {
     if on {
         drop(ui.painter(), rect, 15);
     } else {
-        let strength = if response.hovered() { 0.22 } else { 0.1 };
+        let strength = if response.hovered() { 0.12 } else { 0.06 };
         ui.painter().rect_filled(rect, 15, white(strength));
     }
     let at = rect.center() - words.size() / 2.0;
@@ -294,7 +293,7 @@ pub fn choice<T: PartialEq + Copy>(
         let (area, _) = ui.allocate_exact_size(total, Sense::hover());
         if width.is_some() {
             ui.painter()
-                .rect_filled(area, 19, Color32::from_black_alpha(77));
+                .rect(area, 19, PANEL, Stroke::new(1.0, LINE), StrokeKind::Inside);
         }
         let mut left = area.left();
         for (option, width) in options.iter().zip(&widths) {
@@ -368,7 +367,7 @@ pub fn slider(
     } else {
         line.left() + share * line.width()
     };
-    ui.painter().rect_filled(line, 3, white(0.2));
+    ui.painter().rect_filled(line, 3, white(0.16));
     let mut full = line;
     if backwards {
         full.min.x = x;
@@ -493,6 +492,29 @@ mod tests {
             let text = brightness([FAINT.r(), FAINT.g(), FAINT.b()].map(|c| f32::from(c) / 255.0));
             let contrast = (text + 0.05) / (brightness(over_white) + 0.05);
             assert!(contrast >= 4.5, "{contrast}");
+        }
+    }
+
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let light = |c: Color32| brightness([c.r(), c.g(), c.b()].map(|c| f32::from(c) / 255.0));
+        let (a, b) = (light(a), light(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn oled_colours() {
+        assert_eq!(PAGE, Color32::BLACK);
+        assert_eq!(ACCENT, Color32::from_rgb(122, 162, 255));
+        for (name, front, back) in [
+            ("text", TEXT, PAGE),
+            ("faint", FAINT, PAGE),
+            ("faint on panels", FAINT, PANEL),
+            ("soft on chosen", SOFT, CHOSEN),
+            ("on accent", ON_ACCENT, ACCENT),
+            ("main button", PAGE, TEXT),
+        ] {
+            let contrast = contrast(front, back);
+            assert!(contrast >= 4.5, "{name}: {contrast}");
         }
     }
 }
