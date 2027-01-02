@@ -2553,6 +2553,81 @@ fn a_setting_is_found_by_a_word() {
 }
 
 #[test]
+fn a_dropdown_closes_with_escape_and_when_left() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let mut window = window(folder.path(), None, SIZE);
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    let open = |window: &Harness<'_, App>| window.query_by_label("New category").is_some();
+    window
+        .get_by_role_and_label(Role::Button, "Categories")
+        .click();
+    window.run_steps(4);
+    assert!(open(&window));
+    window.key_press(Key::Escape);
+    window.run_steps(4);
+    assert!(!open(&window), "Esc closes it");
+
+    // Left by the keyboard, it is not open again on coming back.
+    window
+        .get_by_role_and_label(Role::Button, "Categories")
+        .click();
+    window.run_steps(4);
+    window
+        .get_by_role_and_label(Role::Button, "Updates")
+        .focus();
+    window.run_steps(2);
+    window.key_press(Key::Enter);
+    window.run_steps(6);
+    assert!(window.query_by_label("Categories").is_none());
+    window
+        .get_by_role_and_label(Role::Button, "Library")
+        .click();
+    window.run_steps(6);
+    assert!(!open(&window), "it stayed closed");
+}
+
+#[test]
+fn a_long_category_name_leaves_room_for_the_tabs() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    {
+        let store = Store::open(&folder.path().join("reader.db")).unwrap();
+        let mut settings = Settings::default();
+        settings.categories.push(breader::store::Category {
+            name: "Everything I mean to read some day, sooner or later".into(),
+            rule: "Berserk".into(),
+            ..Default::default()
+        });
+        store.save_settings(&settings).unwrap();
+    }
+    let mut window = window(folder.path(), None, vec2(720.0, 520.0));
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Chobits");
+    window
+        .get_by_role_and_label(Role::Button, "Categories")
+        .click();
+    window.run_steps(4);
+    window.get_by_label_contains("Everything I mean").click();
+    window.run_steps(6);
+    picture(&mut window, "long category");
+    // The dropdown, not the heading of the same name.
+    let button = window
+        .query_all_by_role(Role::Button)
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with("Everything"))
+        })
+        .unwrap()
+        .rect();
+    assert!(button.width() < 220.0, "{} wide", button.width());
+}
+
+#[test]
 fn back_leaves_a_series() {
     let _one = one_at_a_time();
     let folder = tempfile::tempdir().unwrap();

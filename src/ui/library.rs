@@ -491,7 +491,9 @@ impl Page {
             }
         });
 
-        if self.at_home(series) {
+        if !self.at_home(series) {
+            tabs::close(ui.ctx());
+        } else {
             let area = Rect::from_min_size(
                 pos2(content.left(), window.top() + EDGE + BAR + 8.0),
                 vec2(width, tabs::HEIGHT),

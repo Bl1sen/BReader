@@ -10,8 +10,8 @@ use crate::{
     store::{Settings, Status},
 };
 use eframe::egui::{
-    Align, Layout, Popup, PopupCloseBehavior, Rect, RectAlign, Role, ScrollArea, Sense, Ui,
-    UiBuilder, WidgetInfo, vec2,
+    Align, Context, Id, Layout, Popup, PopupCloseBehavior, Rect, RectAlign, Role, ScrollArea,
+    Sense, Ui, UiBuilder, WidgetInfo, vec2,
 };
 
 /// The height of the row.
@@ -118,27 +118,68 @@ fn tab(ui: &mut Ui, name: &str, count: usize, on: bool) -> eframe::egui::Respons
     response
 }
 
-/// A button that opens a list under it.
+/// The longest name a dropdown shows, so that the tabs keep their room.
+const NAME: f32 = 150.0;
+
+/// A button that opens a list under it, with the name of what is open in it.
 fn dropdown(ui: &mut Ui, icon: &str, label: &str, on: bool) -> eframe::egui::Response {
-    let response = theme::button(ui, Some(icon), label, false);
-    if on {
-        let rect = response.rect;
-        ui.painter().rect_stroke(
-            rect,
-            rect.height() as u8 / 2,
-            eframe::egui::Stroke::new(1.0, theme::accent(ui.ctx())),
-            eframe::egui::StrokeKind::Inside,
-        );
-    }
+    let words = theme::one_line(ui, label, theme::text(15.0), theme::TEXT, NAME);
+    let size = vec2(words.size().x + 29.0 + 34.0, 42.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    theme::describe(&response, Role::Button, label, None);
+    let edge = if on {
+        theme::accent(ui.ctx())
+    } else if response.hovered() {
+        theme::white(0.26)
+    } else {
+        theme::white(0.16)
+    };
+    let fill = if response.hovered() {
+        theme::CHOSEN
+    } else {
+        theme::PANEL
+    };
+    ui.painter().rect(
+        rect,
+        21,
+        fill,
+        eframe::egui::Stroke::new(1.0, edge),
+        eframe::egui::StrokeKind::Inside,
+    );
+    let at = Rect::from_min_size(
+        rect.left_center() + vec2(16.0, -10.0),
+        eframe::egui::Vec2::splat(20.0),
+    );
+    icons::draw(ui.painter(), icon, at, theme::TEXT);
+    let at = rect.left_center() + vec2(46.0, -words.size().y / 2.0);
+    ui.painter().galley(at, words, theme::TEXT);
+    theme::focus(ui, &response, 21);
     response
 }
 
-/// The list under a dropdown. Whether it is open is kept here rather than as egui's one open
-/// popup, which a right-click menu inside it would take over and so close it.
+/// Which dropdown is open, if one is. It is kept here rather than as egui's one open popup,
+/// which a right-click menu inside it would take over and so close it.
+fn which() -> Id {
+    theme::id("tabs dropdown")
+}
+
+/// Whether a dropdown of the row is open.
+pub fn is_open(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<Option<Id>>(which()))
+        .flatten()
+        .is_some()
+}
+
+/// Closes the dropdown that is open: for Esc, or once the row is out of sight.
+pub fn close(ctx: &Context) {
+    ctx.data_mut(|d| d.insert_temp::<Option<Id>>(which(), None));
+}
+
+/// The list under a dropdown.
 fn open<R>(response: &eframe::egui::Response, content: impl FnOnce(&mut Ui) -> R) {
-    let id = response.id.with("open");
     let ctx = &response.ctx;
-    let mut open = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let now = ctx.data(|d| d.get_temp::<Option<Id>>(which())).flatten();
+    let mut open = now == Some(response.id);
     if response.clicked() {
         open = !open;
     }
@@ -153,13 +194,11 @@ fn open<R>(response: &eframe::egui::Response, content: impl FnOnce(&mut Ui) -> R
                 .max_height(LINES * 34.0)
                 .show(ui, content);
         });
-    ctx.data_mut(|d| d.insert_temp(id, open));
-}
-
-/// Closes a dropdown once something in it was chosen.
-fn shut(response: &eframe::egui::Response) {
-    let id = response.id.with("open");
-    response.ctx.data_mut(|d| d.insert_temp(id, false));
+    if open {
+        ctx.data_mut(|d| d.insert_temp(which(), Some(response.id)));
+    } else if now == Some(response.id) {
+        close(ctx);
+    }
 }
 
 fn categories(
@@ -199,7 +238,7 @@ fn categories(
         }
     });
     if chosen.is_some() {
-        shut(&response);
+        close(ui.ctx());
     }
 }
 
@@ -260,7 +299,7 @@ fn folders(
         }
     });
     if chosen.is_some() {
-        shut(&response);
+        close(ui.ctx());
     }
 }
 

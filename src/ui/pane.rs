@@ -464,8 +464,9 @@ impl Pane {
     fn browse(&mut self, action: Action, ctx: &Context) {
         let direction = match action {
             // Only the menu, and not the page under it as well.
-            Action::Back if egui::Popup::is_any_open(ctx) => {
+            Action::Back if egui::Popup::is_any_open(ctx) || super::tabs::is_open(ctx) => {
                 egui::Popup::close_all(ctx);
+                super::tabs::close(ctx);
                 return;
             }
             Action::Back => {
