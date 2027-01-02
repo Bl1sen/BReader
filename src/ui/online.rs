@@ -541,6 +541,11 @@ impl Page {
         self.views.clear();
     }
 
+    /// Whether chapters are selected, so that their bar is shown.
+    pub fn selecting(&self) -> bool {
+        matches!(self.views.last(), Some(View::Series(opened)) if opened.marks.is_on())
+    }
+
     /// Goes back by one view, or only forgets what is selected. Returns whether there was either.
     pub fn back(&mut self) -> bool {
         if let Some(View::Series(opened)) = self.views.last_mut()
@@ -559,15 +564,19 @@ impl Page {
 
     /// Title and buttons in the bar at the top.
     pub fn bar(&mut self, ui: &mut Ui, settings: &Settings) {
+        // The bar along the bottom goes back to the library, except from a series of it.
         let earlier = match self.views.len().checked_sub(2).map(|at| &self.views[at]) {
-            None => "Library".to_owned(),
-            Some(View::Sources) => "Sources".to_owned(),
-            Some(View::Stores) => "Extensions".to_owned(),
-            Some(View::Everywhere(_)) => "Search".to_owned(),
-            Some(View::Browse(browse)) => browse.source.name.clone(),
-            Some(View::Series(_) | View::Tune(_)) => "Back".to_owned(),
+            None if matches!(self.views.last(), Some(View::Series(_))) => Some("Back".to_owned()),
+            None => None,
+            Some(View::Sources) => Some("Sources".to_owned()),
+            Some(View::Stores) => Some("Extensions".to_owned()),
+            Some(View::Everywhere(_)) => Some("Search".to_owned()),
+            Some(View::Browse(browse)) => Some(browse.source.name.clone()),
+            Some(View::Series(_) | View::Tune(_)) => Some("Back".to_owned()),
         };
-        if theme::button(ui, Some(icons::BACK), &earlier, false).clicked() {
+        if let Some(earlier) = earlier
+            && theme::button(ui, Some(icons::BACK), &earlier, false).clicked()
+        {
             self.views.pop();
         }
         let state = self.online.state();
@@ -1054,7 +1063,7 @@ impl Page {
             .id_salt(salt)
             .auto_shrink(false)
             .show_viewport(ui, |ui, view| {
-                ui.set_height(before + grid.height() + 80.0);
+                ui.set_height(before + grid.height() + 80.0 + super::dock::HEIGHT);
                 let origin = ui.max_rect().min;
                 let line = Rect::from_min_size(origin + vec2(0.0, top), vec2(width, 42.0));
                 let mut line = ui.new_child(
@@ -1402,7 +1411,8 @@ impl Page {
                 }
                 let first = below + 54.0 - origin.y;
                 let step = ROW + 4.0;
-                ui.set_height(first + shown.len() as f32 * step + EDGE + marks.room());
+                let room = EDGE + marks.room() + super::dock::HEIGHT;
+                ui.set_height(first + shown.len() as f32 * step + room);
                 let place = |y: f32| ((y - first) / step).floor().max(0.0) as usize;
                 let seen = place(view.top()).saturating_sub(1)
                     ..(place(view.bottom()) + 2).min(shown.len());
@@ -1647,7 +1657,7 @@ pub fn page(ui: &mut Ui, name: &str, (width, top): (f32, f32), content: impl FnO
             ui.set_max_width(width);
             ui.add_space(top);
             content(ui);
-            ui.add_space(EDGE);
+            ui.add_space(EDGE + super::dock::HEIGHT);
         });
 }
 

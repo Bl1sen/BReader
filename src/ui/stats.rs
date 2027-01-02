@@ -69,7 +69,7 @@ pub fn show(ui: &mut Ui, stats: &Stats, library: &Library, span: &mut Span, widt
             ui.add_space(24.0);
             heading(ui, "Read most");
             most(ui, stats, library);
-            ui.add_space(30.0);
+            ui.add_space(30.0 + super::dock::HEIGHT);
         });
 }
 

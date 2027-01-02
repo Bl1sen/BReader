@@ -51,6 +51,25 @@ pub fn button(ui: &mut Ui, settings: &mut Settings) -> bool {
     more
 }
 
+/// The profile's line in a menu, with the list of profiles beside it. Returns whether their
+/// settings were asked for.
+pub fn menu_line(ui: &mut Ui, settings: &mut Settings) -> bool {
+    let label = format!("Profile {}", settings.profile_title());
+    let mut more = false;
+    let mut open = settings.profile;
+    ui.menu_button(label, |ui| {
+        for profile in &settings.profiles {
+            ui.radio_value(&mut open, profile.id, profile.title());
+        }
+        ui.separator();
+        more = ui.button("New or change").clicked();
+    })
+    .response
+    .on_hover_text("Each profile has its own manga and categories");
+    settings.open_profile(open);
+    more
+}
+
 /// The part of a menu that puts series into profiles.
 pub fn of_series(ui: &mut Ui, settings: &mut Settings, series: &[&Series]) {
     let homes = |s: &&Series| settings.homes_of_series(&s.key, s.folder);

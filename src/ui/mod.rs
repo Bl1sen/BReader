@@ -4,6 +4,7 @@ mod categories;
 mod chapters;
 mod controls;
 mod details;
+mod dock;
 mod everywhere;
 mod finder;
 mod graphics;

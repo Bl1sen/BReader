@@ -564,19 +564,27 @@ fn the_library_fits_a_small_window() {
         "A series with a rather long title that does not fit",
     );
     picture(&mut window, "library small");
-    for name in ["Menu", "Open a file", "Last read"] {
+    assert!(window.query_by_label("Menu").is_none());
+    for name in [
+        "Open a file",
+        "Last read",
+        "Library",
+        "Updates",
+        "History",
+        "Browse",
+        "More",
+    ] {
         let rect = window.get_by_label(name).rect();
         assert!(
-            rect.left() >= 0.0 && rect.right() <= 720.0,
+            rect.left() >= 0.0 && rect.right() <= 720.0 && rect.bottom() <= 520.0,
             "{name}: {rect}"
         );
     }
-    window.get_by_label("Menu").click();
-    window.run_steps(4);
-    assert!(window.query_by_label("Add a folder").is_some());
-    picture(&mut window, "shelves small");
+    more(&mut window, "Settings");
+    assert!(window.query_by_label("Look").is_some());
+    picture(&mut window, "settings from the bar");
     window.key_press(Key::Escape);
-    window.run_steps(2);
+    window.run_steps(4);
     window
         .get_by_label("A series with a rather long title that does not fit")
         .click();
@@ -923,7 +931,7 @@ fn stats_show_what_was_read() {
     let mut window = window(folder.path(), None, SIZE);
     window.state_mut().add_folder(&root);
     until_covers(&mut window, "Chobits");
-    window.get_by_label("Reading stats").click();
+    more(&mut window, "Reading stats");
     window.run_steps(4);
     assert!(window.query_by_label("Nothing to show yet").is_some());
     press(&mut window, Modifiers::NONE, Key::Escape);
@@ -956,7 +964,7 @@ fn stats_show_what_was_read() {
             )
             .unwrap();
     }
-    window.get_by_label("Reading stats").click();
+    more(&mut window, "Reading stats");
     window.run_steps(6);
     picture(&mut window, "stats");
     window.hover_at(pos2(700.0, 500.0));
@@ -974,7 +982,7 @@ fn stats_show_what_was_read() {
         )
         .unwrap();
     press(&mut window, Modifiers::NONE, Key::Escape);
-    window.get_by_label("Reading stats").click();
+    more(&mut window, "Reading stats");
     window.run_steps(6);
     window.get_by_label("All time").click();
     window.run_steps(4);
@@ -1553,7 +1561,7 @@ fn chapters_are_downloaded_and_chosen_by_translator() {
         window.get_by_role_and_label(Role::Button, name).click();
         window.run_steps(4);
     };
-    for name in ["Online sources", "Some Site", "Manga 5", "All translators"] {
+    for name in ["Browse", "Some Site", "Manga 5", "All translators"] {
         press(&mut window, name);
     }
     window.get_by_label("Other Group (1)").click();
@@ -2016,9 +2024,9 @@ fn series_are_described_sorted_into_categories_and_checked() {
     });
     window.run_steps(4);
     picture(&mut window, "details");
-    press(&mut window, "More");
+    press(&mut window, "Read more");
     picture(&mut window, "details-long");
-    press(&mut window, "Less");
+    press(&mut window, "Read less");
 
     // A genre leads to everything like it, also what only its own file knows about.
     press(&mut window, "Drama");
@@ -2050,7 +2058,7 @@ fn series_are_described_sorted_into_categories_and_checked() {
     press(&mut window, "Drama");
     assert!(here(&window, "Red Hill"));
 
-    press(&mut window, "Missing and duplicates");
+    more(&mut window, "Missing and duplicates");
     picture(&mut window, "finder");
     assert!(
         window
@@ -2082,7 +2090,7 @@ fn series_are_described_sorted_into_categories_and_checked() {
     assert!(listed(&window, "Missing (0)") && listed(&window, "There twice (1)"));
     assert!(!listed(&window, "hidden ("));
     assert!(!here(&window, "Blue Sea"));
-    press(&mut window, "Settings");
+    more(&mut window, "Settings");
     let tab = window.get_by_role_and_label(Role::Tab, "Library");
     tab.click();
     window.run_steps(6);
@@ -2145,8 +2153,7 @@ fn the_first_start_asks_for_a_folder_and_moves_everything_there() {
     let until_library = |window: &mut Harness<'_, Program>| {
         until(window, "the library", |w| {
             w.state().app().is_some_and(|a| !a.is_busy())
-                && w.query_by_role_and_label(Role::Button, "Settings")
-                    .is_some()
+                && w.query_by_role_and_label(Role::Button, "More").is_some()
         });
     };
 
@@ -2165,7 +2172,7 @@ fn the_first_start_asks_for_a_folder_and_moves_everything_there() {
     picture(&mut window, "save-folder");
 
     // Later, from the library, while it is in use.
-    press(&mut window, "Settings");
+    more(&mut window, "Settings");
     window.get_by_role_and_label(Role::Tab, "Library").click();
     window.run_steps(2);
     // Lower down than the window reaches.
@@ -2181,7 +2188,7 @@ fn the_first_start_asks_for_a_folder_and_moves_everything_there() {
     picture(&mut window, "change-folder");
     press(&mut window, "Go back");
     until_library(&mut window);
-    press(&mut window, "Settings");
+    more(&mut window, "Settings");
     window.get_by_role_and_label(Role::Tab, "Library").click();
     window.run_steps(2);
     press(&mut window, "Change save folder");
@@ -2489,9 +2496,7 @@ fn a_setting_is_found_by_a_word() {
     let mut window = window(folder.path(), None, SIZE);
     window.state_mut().add_folder(&root);
     until_covers(&mut window, "Chobits");
-    window
-        .get_by_role_and_label(Role::Button, "Settings")
-        .click();
+    more(&mut window, "Settings");
     window.run_steps(4);
     let here = |window: &Harness<'_, App>, role: Role, name: &str| {
         window.query_by_role_and_label(role, name).is_some()
@@ -2623,6 +2628,7 @@ fn profiles_have_their_own_manga_and_categories() {
         window.query_by_role_and_label(Role::Button, name).is_some()
     };
     let switch = |window: &mut Harness<'_, App>, from: &str, to: &str| {
+        press(window, "More");
         press(window, &format!("Profile {from}"));
         window.get_by_role_and_label(Role::RadioButton, to).click();
         window.run_steps(6);
@@ -2639,7 +2645,8 @@ fn profiles_have_their_own_manga_and_categories() {
     window.run_steps(3);
     assert!(here(&window, "Continue Berserk"));
 
-    // A new profile, from the shelves.
+    // A new profile, from the More menu.
+    press(&mut window, "More");
     press(&mut window, "Profile Main");
     picture(&mut window, "profile menu");
     press(&mut window, "New or change");
@@ -2702,6 +2709,7 @@ fn profiles_have_their_own_manga_and_categories() {
     assert!(here(&window, "Berserk") && !here(&window, "Dorohedoro"));
 
     // Deleting asks again, and loses no manga.
+    press(&mut window, "More");
     press(&mut window, "Profile Main");
     press(&mut window, "New or change");
     press(&mut window, "Delete Second");
@@ -3081,6 +3089,54 @@ fn several_series_are_changed_at_once() {
 }
 
 /// Opens a menu inside another one. The bar below and the page have buttons of the same name.
+/// Picks `name` from the More menu of the bar along the bottom.
+fn more<S>(window: &mut Harness<'_, S>, name: &str) {
+    window.get_by_role_and_label(Role::Button, "More").click();
+    window.run_steps(4);
+    window.get_by_label(name).click();
+    window.run_steps(6);
+}
+
+#[test]
+fn the_bottom_bar_reaches_every_page() {
+    let _one = one_at_a_time();
+    let folder = tempfile::tempdir().unwrap();
+    let root = small_library(folder.path());
+    let mut window = window(folder.path(), None, vec2(1200.0, 800.0));
+    window.state_mut().add_folder(&root);
+    until_covers(&mut window, "Akira");
+    picture(&mut window, "bottom bar");
+    let go = |window: &mut Harness<'_, App>, name: &str| {
+        window.get_by_role_and_label(Role::Button, name).click();
+        window.run_steps(6);
+    };
+    go(&mut window, "Updates");
+    assert!(
+        window
+            .query_by_label_contains("No new chapters yet")
+            .is_some()
+    );
+    go(&mut window, "History");
+    assert!(window.query_by_label("Nothing read yet.").is_some());
+    go(&mut window, "Browse");
+    assert!(window.query_by_label("Stores and extensions").is_some());
+    go(&mut window, "Library");
+    assert!(window.query_by_label("Akira").is_some());
+    window.get_by_role_and_label(Role::Button, "More").click();
+    window.run_steps(4);
+    picture(&mut window, "more menu");
+    window.key_press(Key::Escape);
+    window.run_steps(4);
+    more(&mut window, "Downloads");
+    assert!(window.query_by_label("Nothing is downloading.").is_some());
+    more(&mut window, "Reading stats");
+    assert!(window.query_by_label("Nothing to show yet").is_some());
+    more(&mut window, "Missing and duplicates");
+    assert!(window.query_by_label("Akira").is_none());
+    more(&mut window, "Settings");
+    assert!(window.query_by_label("Look").is_some());
+}
+
 fn from_menu(window: &mut Harness<'_, App>, name: &str) {
     let all: Vec<_> = window.get_all_by_label_contains(name).collect();
     // The line of a menu is lower than a button is high.
@@ -3188,7 +3244,7 @@ fn the_downloads_page_shows_every_series() {
             .and_then(|n| n.accesskit_node().description());
         said.is_some_and(|said| said.starts_with("Didn't download: "))
     };
-    press(&mut window, "Downloads");
+    more(&mut window, "Downloads");
     until(&mut window, "the failure", |w| failed(w));
     picture(&mut window, "downloads page");
     assert!(window.query_by_label("Lost Manga").is_some());
@@ -3203,7 +3259,7 @@ fn the_downloads_page_shows_every_series() {
     // Still there, to look in later.
     assert!(
         window
-            .query_by_role_and_label(Role::Button, "Downloads")
+            .query_by_role_and_label(Role::Button, "More")
             .is_some()
     );
     let left = Store::open(&database).unwrap().wanted().unwrap();
@@ -3296,9 +3352,7 @@ fn covers_count_unread_chapters() {
     };
     assert_eq!(said(&window).as_deref(), Some("2 unread"));
     picture(&mut window, "badges");
-    window
-        .get_by_role_and_label(Role::Button, "Settings")
-        .click();
+    more(&mut window, "Settings");
     window.run_steps(6);
     window.get_by_role_and_label(Role::Tab, "Library").click();
     window.run_steps(6);
@@ -3567,9 +3621,7 @@ fn read_downloads_are_deleted_when_chosen() {
     }
     let mut window = window(folder.path(), None, SIZE);
     window.run_steps(3);
-    window
-        .get_by_role_and_label(Role::Button, "Settings")
-        .click();
+    more(&mut window, "Settings");
     window.run_steps(6);
     window.get_by_role_and_label(Role::Tab, "Online").click();
     window.run_steps(6);
@@ -3775,14 +3827,10 @@ fn the_queue_is_paused_and_put_in_order() {
     }
     let mut window = window(folder.path(), None, SIZE);
     window.run_steps(3);
-    until(&mut window, "the sidebar", |w| {
-        w.query_by_role_and_label(Role::Button, "Downloads")
-            .is_some()
+    until(&mut window, "the bar", |w| {
+        w.query_by_role_and_label(Role::Button, "More").is_some()
     });
-    window
-        .get_by_role_and_label(Role::Button, "Downloads")
-        .click();
-    window.run_steps(6);
+    more(&mut window, "Downloads");
     until(&mut window, "the queue", |w| {
         w.query_by_label("Second Manga").is_some()
     });
@@ -4234,8 +4282,11 @@ fn several_series_are_moved_to_a_source() {
             .get_by_role_and_label(Role::CheckBox, "Select Some Manga")
             .click();
         window.run_steps(4);
-        window.get_by_role_and_label(Role::Button, "More").click();
-        window.run_steps(4);
+        // With room enough, it is in the bar itself.
+        if window.query_by_label("Move to a source").is_none() {
+            window.get_by_role_and_label(Role::Button, "More").click();
+            window.run_steps(4);
+        }
         window.get_by_label("Move to a source").click();
         window.run_steps(4);
         picture(window, "move several");

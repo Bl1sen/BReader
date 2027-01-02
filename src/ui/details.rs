@@ -17,7 +17,7 @@ use crate::{
 use eframe::egui::{self, OpenUrl, RichText, Ui, vec2};
 use std::sync::Arc;
 
-/// Lines of a description before "More".
+/// Lines of a description before "Read more".
 const LINES: usize = 4;
 const TAGS: usize = 6;
 
@@ -93,7 +93,7 @@ pub fn show(ui: &mut Ui, series: &Series, shown: &mut Shown, wish: &mut Wish) ->
         let long = text.elided || shown.all && text.rows.len() > LINES;
         ui.label(text);
         if long {
-            let label = if shown.all { "Less" } else { "More" };
+            let label = if shown.all { "Read less" } else { "Read more" };
             if theme::chip(ui, label, false).clicked() {
                 shown.all = !shown.all;
             }

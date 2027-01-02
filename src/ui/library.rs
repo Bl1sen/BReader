@@ -6,7 +6,7 @@ use super::{
     chapters,
     controls::{Action, Kind, input, shown},
     details::{self, Do, Matcher},
-    everywhere, finder, history, icons, online,
+    dock, everywhere, finder, history, icons, online,
     pane::{self, Place},
     pictures::{Pictures, What},
     profiles, queue,
@@ -33,11 +33,8 @@ use std::{path::PathBuf, sync::Arc};
 
 pub const EDGE: f32 = 18.0;
 const BAR: f32 = 56.0;
-const SIDE: f32 = 260.0;
 /// The height of a line in the left menu.
 const ROW: f32 = 35.0;
-/// Narrower windows show the shelves only when asked to.
-const ROOMY: f32 = 980.0;
 const GAP: f32 = 16.0;
 /// Room under a cover for its title.
 pub const WORDS: f32 = 62.0;
@@ -94,7 +91,6 @@ pub struct Page {
     /// Folder and key of the series that is open.
     series: Option<(i64, String)>,
     /// The shelves are open in a narrow window.
-    side: bool,
     /// The statistics are open.
     pub stats: Option<Stats>,
     /// The history is open.
@@ -322,7 +318,6 @@ impl Page {
             profile: None,
             search: String::new(),
             series: None,
-            side: false,
             stats: None,
             span: Span::default(),
             finder: false,
@@ -411,10 +406,8 @@ impl Page {
             self.books.clear();
         }
 
-        let roomy = window.width() >= ROOMY;
-        let left = if roomy { SIDE + 2.0 * EDGE } else { EDGE };
         let content = Rect::from_min_max(
-            pos2(window.left() + left, window.top()),
+            pos2(window.left() + EDGE, window.top()),
             pos2(window.right() - 6.0, window.bottom()),
         );
         let width = window.right() - EDGE - content.left();
@@ -500,34 +493,23 @@ impl Page {
             }
         });
 
-        if roomy || self.side {
-            let top = if roomy { EDGE } else { EDGE + BAR + 12.0 };
-            let area = Rect::from_min_max(
-                window.min + vec2(EDGE, top),
-                pos2(window.left() + EDGE + SIDE, window.bottom() - EDGE),
-            );
-            if !roomy {
-                // A click beside the menu only closes it.
-                let id = ui.scope_id().with("beside the menu");
-                if ui.interact(window, id, theme::unfocused()).clicked() {
-                    self.side = false;
-                }
-                let dark = Color32::from_black_alpha(110);
-                ui.painter().rect_filled(window, 0, dark);
-            }
-            self.shelves(ui, area, library, settings, busy, &mut wish);
+        // The bar for what is selected takes its place.
+        let selecting = self.marks.is_on() || self.books.is_on() || self.online.selecting();
+        if !selecting {
+            self.dock(ui, window, library, settings, &mut wish);
+        }
+        if let Some((done, all)) = busy {
+            making(ui, window, done, all);
         }
         let bar = Rect::from_min_size(pos2(content.left(), window.top() + EDGE), vec2(width, BAR));
-        self.bar(ui, bar, library, settings, roomy, &mut wish);
+        self.bar(ui, bar, library, settings, &mut wish);
         self.pictures.end();
         wish
     }
 
     /// Closes what was opened last.
     pub fn back(&mut self, ctx: &Context) {
-        if self.side {
-            self.side = false;
-        } else if self.marks.clear() || self.books.clear() {
+        if self.marks.clear() || self.books.clear() {
             // Only that.
         } else if !self.online.back()
             && !std::mem::take(&mut self.finder)
@@ -544,7 +526,6 @@ impl Page {
     /// Shows the page with extension stores.
     pub fn stores(&mut self) {
         self.home();
-        self.side = false;
         self.online.open_stores();
     }
 
@@ -571,7 +552,6 @@ impl Page {
         area: Rect,
         library: &Library,
         settings: &mut Settings,
-        roomy: bool,
         wish: &mut Wish,
     ) {
         theme::solid(ui, area, "bar");
@@ -583,9 +563,6 @@ impl Page {
                 .layout(Layout::left_to_right(Align::Center)),
         );
         let ui = &mut ui;
-        if !roomy && theme::icon_button(ui, icons::MENU, "Menu", Some(self.side)).clicked() {
-            self.side = !self.side;
-        }
         if self.online.is_open() {
             self.online.bar(ui, settings);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -761,13 +738,11 @@ impl Page {
                 let on = self.online.is_open();
                 let row = Row::new(icons::WORLD, "Online sources").on(on);
                 if row.show(ui).clicked() {
-                    self.side = false;
                     self.online.open();
                 }
                 let on = self.stats.is_some() && !on;
                 let row = Row::new(icons::BARS, "Reading stats").on(on);
                 if row.show(ui).clicked() {
-                    self.side = false;
                     self.online.close();
                     self.home();
                     *wish = Wish::ask(pane::Wish::Stats);
@@ -779,14 +754,12 @@ impl Page {
                     row = row.count(fresh);
                 }
                 if row.show(ui).clicked() {
-                    self.side = false;
                     self.online.close();
                     self.home();
                     *wish = Wish::ask(pane::Wish::Updates);
                 }
                 let on = self.history.is_some() && !self.online.is_open();
                 if Row::new(icons::AGAIN, "History").on(on).show(ui).clicked() {
-                    self.side = false;
                     self.online.close();
                     self.home();
                     *wish = Wish::ask(pane::Wish::History);
@@ -797,7 +770,6 @@ impl Page {
                     row = row.count(found);
                 }
                 if row.show(ui).clicked() {
-                    self.side = false;
                     self.online.close();
                     self.home();
                     self.finder = true;
@@ -810,7 +782,6 @@ impl Page {
                         row = row.count(coming);
                     }
                     if row.show(ui).clicked() {
-                        self.side = false;
                         self.online.close();
                         self.home();
                         self.downloading = true;
@@ -925,15 +896,61 @@ impl Page {
         let mut row = Row::new(icons::GEAR, "Settings");
         row.end = shown(input(settings, Action::Options, Kind::Key));
         if row.show(ui).clicked() {
-            self.side = false;
             *wish = Wish::Do(Action::Options);
+        }
+    }
+
+    /// The bar along the bottom, and what its places open.
+    fn dock(
+        &mut self,
+        ui: &mut Ui,
+        window: Rect,
+        library: &Library,
+        settings: &mut Settings,
+        wish: &mut Wish,
+    ) {
+        let more = self.stats.is_some() || self.finder || self.downloading;
+        let now = if self.online.is_open() {
+            Some(dock::Place::Browse)
+        } else if self.updates.is_some() {
+            Some(dock::Place::Updates)
+        } else if self.history.is_some() {
+            Some(dock::Place::History)
+        } else if more {
+            None
+        } else {
+            Some(dock::Place::Library)
+        };
+        let more = more && !self.online.is_open();
+        let counts = dock::Counts {
+            updates: updates::unread(library),
+            downloads: queue::count(&self.downloads),
+            found: finder::count(library, settings),
+        };
+        let keys = shown(input(settings, Action::Options, Kind::Key));
+        let Some(chosen) = dock::show(ui, window, now, more, counts, settings, &keys) else {
+            return;
+        };
+        if !matches!(chosen, dock::Chosen::Profiles | dock::Chosen::Settings) {
+            self.online.close();
+            self.home();
+        }
+        match chosen {
+            dock::Chosen::Go(dock::Place::Library) => {}
+            dock::Chosen::Go(dock::Place::Updates) => *wish = Wish::ask(pane::Wish::Updates),
+            dock::Chosen::Go(dock::Place::History) => *wish = Wish::ask(pane::Wish::History),
+            dock::Chosen::Go(dock::Place::Browse) => self.online.open(),
+            dock::Chosen::Downloads => self.downloading = true,
+            dock::Chosen::Stats => *wish = Wish::ask(pane::Wish::Stats),
+            dock::Chosen::Finder => self.finder = true,
+            dock::Chosen::Profiles => *wish = Wish::Profiles,
+            dock::Chosen::Settings => *wish = Wish::Do(Action::Options),
         }
     }
 
     fn change(&mut self, edit: Edit) {
         self.home();
         self.online.close();
-        self.side = false;
         self.edit = Some(edit);
     }
 
@@ -942,7 +959,6 @@ impl Page {
         self.marks.clear();
         self.home();
         self.online.close();
-        self.side = false;
     }
 
     fn all(
@@ -998,7 +1014,7 @@ impl Page {
             .id_salt((self.shelf, &self.search))
             .auto_shrink(false)
             .show_viewport(ui, |ui, view| {
-                ui.set_height(before + grid.height() + EDGE + self.marks.room());
+                ui.set_height(before + grid.height() + EDGE + self.marks.room() + dock::HEIGHT);
                 let origin = ui.max_rect().min;
                 if going {
                     heading(ui, origin + vec2(2.0, top), "Continue reading");
@@ -1185,7 +1201,6 @@ impl Page {
         }
         if let Some(only_pinned) = look {
             settings.only_pinned = only_pinned;
-            self.side = false;
             self.online.search_everywhere(&words, settings);
         }
     }
@@ -1308,7 +1323,7 @@ impl Page {
             .id_salt((series.folder, &series.key))
             .auto_shrink(false)
             .show_viewport(ui, |ui, view| {
-                ui.set_height(before + grid.height() + EDGE + self.books.room());
+                ui.set_height(before + grid.height() + EDGE + self.books.room() + dock::HEIGHT);
                 let origin = ui.max_rect().min;
                 let rect = Rect::from_min_size(origin + vec2(0.0, top), vec2(big, head));
                 let size = pixels(ui, rect);
@@ -1894,6 +1909,21 @@ pub fn place_for(ui: &Ui) -> Place {
     } else {
         Place::Here
     }
+}
+
+/// "Making covers", just over the bar along the bottom.
+fn making(ui: &Ui, window: Rect, done: usize, all: usize) {
+    let middle = pos2(window.center().x, window.bottom() - dock::HEIGHT - 4.0);
+    let line = Rect::from_center_size(middle, vec2(220.0, 3.0));
+    ui.painter().text(
+        line.center_top() - vec2(0.0, 6.0),
+        Align2::CENTER_BOTTOM,
+        format!("Making covers, {done} of {all}"),
+        theme::text(13.0),
+        theme::FAINT,
+    );
+    let accent = theme::accent(ui.ctx());
+    progress(ui, line, done as f32 / all.max(1) as f32, accent);
 }
 
 fn file_button(ui: &mut Ui, wish: &mut Wish) {
